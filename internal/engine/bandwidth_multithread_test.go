@@ -536,3 +536,115 @@ func TestDownloadInitial429BackoffBeyondDownloadSecondsUsesSetupTimeout(t *testi
 		}
 	})
 }
+
+func TestSpeedMultiTargetPoolRotationAndFailover(t *testing.T) {
+	if !IsDynamicSpeedURL("DYNAMIC:ALL") || !IsDynamicSpeedURL(" dynamic:all ") || IsDynamicSpeedURL("https://example.com") {
+		t.Fatal("IsDynamicSpeedURL mismatch")
+	}
+
+	const capBytes int64 = 64 << 10
+	var dlHits1, dlHits2 atomic.Int32
+	dlSrv1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dlHits1.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(make([]byte, capBytes))
+	}))
+	defer dlSrv1.Close()
+	dlSrv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dlHits2.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(make([]byte, capBytes))
+	}))
+	defer dlSrv2.Close()
+
+	eng := New(Config{
+		Targets: []Target{
+			{Purpose: PurposeDownload, URL: dlSrv1.URL, SizeBytes: capBytes},
+			{Purpose: PurposeDownload, URL: dlSrv2.URL, SizeBytes: capBytes},
+		},
+		DownloadSeconds: 3,
+		DownloadThreads: 1,
+	}, nil)
+
+	m1 := runOne(t, eng, &fakePath{}, ItemDownload)
+	m2 := runOne(t, eng, &fakePath{}, ItemDownload)
+	if m1.Status != model.StatusSuccess || m2.Status != model.StatusSuccess {
+		t.Fatalf("pool download statuses = %+v / %+v", m1, m2)
+	}
+	if dlHits1.Load() != 1 || dlHits2.Load() != 1 {
+		t.Fatalf("expected round-robin across 2 download targets, got hits=%d/%d", dlHits1.Load(), dlHits2.Load())
+	}
+
+	// Target failover: first target returns 503 with 0 bytes, second succeeds.
+	var deadHits, goodHits atomic.Int32
+	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		deadHits.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer badSrv.Close()
+	goodSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		goodHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(make([]byte, capBytes))
+	}))
+	defer goodSrv.Close()
+
+	engFailover := New(Config{
+		Targets: []Target{
+			{Purpose: PurposeDownload, URL: badSrv.URL, SizeBytes: capBytes},
+			{Purpose: PurposeDownload, URL: goodSrv.URL, SizeBytes: capBytes},
+		},
+		DownloadSeconds: 3,
+		DownloadThreads: 1,
+	}, nil)
+	mf := runOne(t, engFailover, &fakePath{}, ItemDownload)
+	if mf.Status != model.StatusSuccess || mf.PayloadBytes != capBytes {
+		t.Fatalf("download failover = %+v", mf)
+	}
+	if deadHits.Load() != 1 || goodHits.Load() != 1 {
+		t.Fatalf("expected failover from bad target to good target, hits=%d/%d", deadHits.Load(), goodHits.Load())
+	}
+
+	// Node failure must NOT retry other targets in the pool.
+	deadNode := &fakePath{tcpErr: nodeUnavailable(errors.New("node unreachable"))}
+	mNodeFail := runOne(t, engFailover, deadNode, ItemDownload)
+	if mNodeFail.Status != model.StatusFailed || mNodeFail.FailureOwner != model.OwnerNode {
+		t.Fatalf("node failure = %+v", mNodeFail)
+	}
+
+	// Upload pool rotation + failover.
+	oldChunk := uploadChunkBytes
+	uploadChunkBytes = 32 << 10
+	t.Cleanup(func() { uploadChunkBytes = oldChunk })
+
+	var ulHits1, ulHits2 atomic.Int32
+	ulSrv1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ulHits1.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ulSrv1.Close()
+	ulSrv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ulHits2.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ulSrv2.Close()
+
+	engUL := New(Config{
+		Targets: []Target{
+			{Purpose: PurposeUpload, URL: ulSrv1.URL, SizeBytes: 32 << 10},
+			{Purpose: PurposeUpload, URL: ulSrv2.URL, SizeBytes: 32 << 10},
+		},
+		UploadSeconds: 3,
+		UploadThreads: 1,
+	}, nil)
+	u1 := runOne(t, engUL, &fakePath{}, ItemUpload)
+	u2 := runOne(t, engUL, &fakePath{}, ItemUpload)
+	if u1.Status != model.StatusSuccess || u2.Status != model.StatusSuccess {
+		t.Fatalf("pool upload statuses = %+v / %+v", u1, u2)
+	}
+	if ulHits1.Load() != 1 || ulHits2.Load() != 1 {
+		t.Fatalf("expected round-robin across 2 upload targets, got hits=%d/%d", ulHits1.Load(), ulHits2.Load())
+	}
+}

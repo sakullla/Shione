@@ -219,6 +219,10 @@ type Measurement struct {
 	// distinguish an empty result from a failure reason.
 	HasText bool   `json:"has_text,omitempty"`
 	Text    string `json:"text,omitempty"`
+	// ScriptColor and ScriptBackground carry optional visual color hints
+	// returned by MiaoSpeed/koipy scripts (e.g. "#ffffff", "#22c55e", "rgb(...)").
+	ScriptColor      string `json:"script_color,omitempty"`
+	ScriptBackground string `json:"script_background,omitempty"`
 
 	Message string `json:"message,omitempty"`
 	// Reason and ReasonEN are the user-facing explanation of a failed or

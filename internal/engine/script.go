@@ -4,15 +4,26 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"net"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/dop251/goja"
 
 	"github.com/tideecho/tideecho/internal/model"
+)
+
+const (
+	scriptNetcatMaxBytes = 16 << 10
+	scriptNetcatIdleRead = 200 * time.Millisecond
+	scriptFetchMaxRetry  = 5
+	scriptMaxColorLen    = 64
 )
 
 // A custom detection script is a JavaScript program executed by the pure-Go
@@ -215,17 +226,53 @@ func (r *run) runScript(ctx context.Context, item model.TestItem) model.Measurem
 		m = fail(base, model.OwnerNode, "script request through node failed: "+runErr.Error()+"; "+label)
 	case runErr != nil:
 		m = fail(base, model.OwnerScript, "script failed: "+runErr.Error()+"; "+label)
-	case !result.hasExport:
-		m = fail(base, model.OwnerScript, "script has no Export() function; "+label)
+	case !result.hasEntry:
+		msg := result.missingMsg
+		if msg == "" {
+			msg = "script has no Export() or handler() function"
+		}
+		m = fail(base, model.OwnerScript, msg+"; "+label)
+	case result.mode == model.ScriptFormatMiaoSpeed:
+		m = base
+		m.Status = result.status
+		m.HasText = result.text != ""
+		m.Text = result.text
+		m.ScriptColor = result.color
+		m.ScriptBackground = result.background
+		switch m.Status {
+		case model.StatusSuccess:
+			if result.hasValue {
+				m.HasValue = true
+				m.Value = result.value
+				m.Unit = model.UnitMillisecond
+			}
+			m.Message = label
+		case model.StatusPartial, model.StatusUnknown:
+			m.Message = label
+		case model.StatusRestricted:
+			m.FailureOwner = model.OwnerScript
+			m.Message = "script reported a restriction; " + label
+		case model.StatusTimeout:
+			m.FailureOwner = model.OwnerScript
+			m.Message = "script reported timeout: " + result.text + "; " + label
+		default:
+			m.Status = model.StatusFailed
+			m.FailureOwner = model.OwnerScript
+			m.Message = "script reported failure: " + result.text + "; " + label
+		}
 	case result.restricted:
 		m = base
 		m.Status = model.StatusRestricted
 		m.FailureOwner = model.OwnerScript
 		m.HasText = result.text != ""
 		m.Text = result.text
+		m.ScriptColor = result.color
+		m.ScriptBackground = result.background
 		m.Message = "script reported a restriction; " + label
 	case result.success:
 		m = okText(base, result.text)
+		m.ScriptColor = result.color
+		m.ScriptBackground = result.background
 		if result.hasValue {
 			m.HasValue = true
 			m.Value = result.value
@@ -234,8 +281,10 @@ func (r *run) runScript(ctx context.Context, item model.TestItem) model.Measurem
 		m.Message = label
 	default:
 		m = fail(base, model.OwnerScript, "script reported failure: "+result.text+"; "+label)
+		m.ScriptColor = result.color
+		m.ScriptBackground = result.background
 	}
-	if result.nodeFailure && (m.FailureOwner == model.OwnerScript || m.FailureOwner == model.OwnerNone) {
+	if result.nodeFailure && m.Status == model.StatusFailed && (m.FailureOwner == model.OwnerScript || m.FailureOwner == model.OwnerNone) {
 		// The script observed a node failure through its request API; the
 		// failure belongs to the node, not to the script.
 		m = fail(m, model.OwnerNode, "script request could not connect through the node: "+m.Message)
@@ -256,12 +305,17 @@ func (r *run) scriptTimeout(entry scriptEntry) time.Duration {
 var errScriptTimeout = errors.New("script execution timed out")
 
 type scriptResult struct {
+	mode        string
+	status      model.MeasurementStatus
 	success     bool
 	restricted  bool
 	text        string
+	color       string
+	background  string
 	hasValue    bool
 	value       float64
-	hasExport   bool
+	hasEntry    bool
+	missingMsg  string
 	nodeFailure bool
 }
 
@@ -270,8 +324,8 @@ type scriptResult struct {
 func (r *run) executeScript(parent context.Context, entry scriptEntry) (scriptResult, error) {
 	timeout := r.scriptTimeout(entry)
 	// The script's request API inherits this context, so the deadline and
-	// cancellation interrupt blocking __request calls too (not only the JS
-	// interpreter).
+	// cancellation interrupt blocking __request/fetch/netcat calls too (not only
+	// the JS interpreter).
 	scriptCtx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	type outcome struct {
@@ -288,7 +342,7 @@ func (r *run) executeScript(parent context.Context, entry scriptEntry) (scriptRe
 				done <- outcome{err: fmt.Errorf("script panic: %v", rec)}
 			}
 		}()
-		res, err := vm.run(rt, entry.program)
+		res, err := vm.run(rt, entry.program, entry.script.Format)
 		res.nodeFailure = res.nodeFailure || vm.nodeFailure
 		// A blocked request cancelled by the script deadline is a script
 		// timeout, even if the request surfaced its own error first.
@@ -320,48 +374,118 @@ type scriptVM struct {
 	maxOutput   int
 	nodeFailure bool
 	// deadlineHit records that the script context's deadline fired while a
-	// __request was blocked. It lets the host attribute the outcome to the
+	// network call was blocked. It lets the host attribute the outcome to the
 	// script timeout instead of whatever the transport happened to return
 	// first when the deadline and the request error race.
 	deadlineHit bool
 	rt          *goja.Runtime
-	// ctx is the script deadline/cancellation context; __request derives its
-	// request context from it so blocking network calls can be interrupted.
+	// ctx is the script deadline/cancellation context; network calls derive
+	// their request context from it so blocking calls can be interrupted.
 	ctx context.Context
 }
 
-func (vm *scriptVM) run(rt *goja.Runtime, program *goja.Program) (scriptResult, error) {
+func (vm *scriptVM) run(rt *goja.Runtime, program *goja.Program, scriptFormat string) (scriptResult, error) {
 	var res scriptResult
-	if _, err := rt.RunProgram(program); err != nil {
-		return res, err
-	}
-	// Defense in depth: each fresh runtime has only plain JS values (the one
-	// host bridge returns maps of scalars), and the global Function
-	// constructor is replaced with undefined. The goja eval primitive remains
-	// available to the language; isolation rests on the bridge exposing no Go
-	// object to traverse, not on blocking every language construct.
+	vm.rt = rt
+	// Defense in depth: each fresh runtime has only plain JS values (host
+	// bridges return plain maps of scalars), and the global Function
+	// constructor is replaced with undefined before executing user code.
 	if err := rt.Set("Function", goja.Undefined()); err != nil {
 		return res, err
 	}
-	vm.rt = rt
+	if err := vm.installGlobals(rt); err != nil {
+		return res, err
+	}
+	if _, err := rt.RunProgram(program); err != nil {
+		return res, err
+	}
+	// Re-assert Function=undefined in case top-level code did not shadow it.
+	if err := rt.Set("Function", goja.Undefined()); err != nil {
+		return res, err
+	}
+
+	global := rt.GlobalObject()
+	format := model.NormalizeScriptFormat(scriptFormat)
+
+	exportFn, hasExport := goja.AssertFunction(global.Get("Export"))
+	handlerFn, hasHandler := goja.AssertFunction(global.Get("handler"))
+
+	switch format {
+	case model.ScriptFormatShione:
+		if !hasExport {
+			res.missingMsg = "script has no Export() function"
+			return res, nil
+		}
+		return vm.runExport(rt, global, exportFn)
+	case model.ScriptFormatMiaoSpeed:
+		if !hasHandler {
+			res.missingMsg = "script has no handler() function"
+			return res, nil
+		}
+		return vm.runHandler(rt, handlerFn)
+	default:
+		if hasExport {
+			return vm.runExport(rt, global, exportFn)
+		}
+		if hasHandler {
+			return vm.runHandler(rt, handlerFn)
+		}
+		res.missingMsg = "script has no Export() or handler() function"
+		return res, nil
+	}
+}
+
+func (vm *scriptVM) installGlobals(rt *goja.Runtime) error {
 	if err := rt.Set("__request", func(args ...goja.Value) goja.Value {
 		return rt.ToValue(vm.request(args))
 	}); err != nil {
-		return res, err
+		return err
 	}
-	global := rt.GlobalObject()
+	if err := rt.Set("fetch", func(args ...goja.Value) goja.Value {
+		return vm.fetch(args)
+	}); err != nil {
+		return err
+	}
+	if err := rt.Set("netcat", func(args ...goja.Value) goja.Value {
+		return rt.ToValue(vm.netcat(args))
+	}); err != nil {
+		return err
+	}
+	if err := rt.Set("safeParse", func(args ...goja.Value) goja.Value {
+		return scriptSafeParse(rt, args)
+	}); err != nil {
+		return err
+	}
+	if err := rt.Set("get", func(args ...goja.Value) goja.Value {
+		return scriptGet(rt, args)
+	}); err != nil {
+		return err
+	}
+	noop := func(args ...goja.Value) goja.Value { return goja.Undefined() }
+	if err := rt.Set("print", noop); err != nil {
+		return err
+	}
+	console := map[string]interface{}{
+		"log":   noop,
+		"info":  noop,
+		"warn":  noop,
+		"error": noop,
+		"debug": noop,
+	}
+	return rt.Set("console", console)
+}
+
+func (vm *scriptVM) runExport(rt *goja.Runtime, global *goja.Object, fn goja.Callable) (scriptResult, error) {
+	var res scriptResult
+	res.mode = model.ScriptFormatShione
 	ctxObj := rt.NewObject()
-	ctxObj.Set("base_url", vm.engine.Config.BaseURL)
+	_ = ctxObj.Set("base_url", vm.engine.Config.BaseURL)
 	if v := global.Get("setup"); v != nil && !goja.IsUndefined(v) && !goja.IsNull(v) {
 		if setupFn, ok := goja.AssertFunction(v); ok {
 			if _, err := setupFn(goja.Undefined(), ctxObj); err != nil {
 				return res, err
 			}
 		}
-	}
-	fn, ok := goja.AssertFunction(global.Get("Export"))
-	if !ok {
-		return res, nil
 	}
 	value, err := fn(goja.Undefined(), ctxObj)
 	if err != nil {
@@ -370,7 +494,7 @@ func (vm *scriptVM) run(rt *goja.Runtime, program *goja.Program) (scriptResult, 
 	if value == nil || goja.IsUndefined(value) || goja.IsNull(value) {
 		return res, errors.New("Export() returned no result")
 	}
-	res.hasExport = true
+	res.hasEntry = true
 	obj := value.ToObject(rt)
 	if obj == nil {
 		return res, errors.New("Export() must return an object")
@@ -380,8 +504,10 @@ func (vm *scriptVM) run(rt *goja.Runtime, program *goja.Program) (scriptResult, 
 	if text := obj.Get("text"); text != nil && !goja.IsUndefined(text) && !goja.IsNull(text) {
 		res.text = truncate(text.String(), vm.maxOutput)
 	}
+	res.color = boundedColorProp(obj, "color")
+	res.background = boundedColorProp(obj, "background")
 	if raw := obj.Get("value"); raw != nil && !goja.IsUndefined(raw) && !goja.IsNull(raw) {
-		f, ok := raw.Export().(float64)
+		f, ok := exportFloat(raw)
 		if !ok {
 			return res, errors.New("Export() value must be a number")
 		}
@@ -392,6 +518,529 @@ func (vm *scriptVM) run(rt *goja.Runtime, program *goja.Program) (scriptResult, 
 		res.value = f
 	}
 	return res, nil
+}
+
+func (vm *scriptVM) runHandler(rt *goja.Runtime, fn goja.Callable) (scriptResult, error) {
+	var res scriptResult
+	res.mode = model.ScriptFormatMiaoSpeed
+	value, err := fn(goja.Undefined())
+	if err != nil {
+		return res, err
+	}
+	if value == nil || goja.IsUndefined(value) || goja.IsNull(value) {
+		return res, errors.New("handler() returned no result")
+	}
+	res.hasEntry = true
+	if s, ok := value.Export().(string); ok {
+		res.text = truncate(strings.TrimSpace(s), vm.maxOutput)
+		res.status = model.StatusSuccess
+		res.success = true
+		return res, nil
+	}
+	obj := value.ToObject(rt)
+	if obj == nil {
+		res.text = truncate(strings.TrimSpace(value.String()), vm.maxOutput)
+		res.status = model.StatusSuccess
+		res.success = true
+		return res, nil
+	}
+	if text := obj.Get("text"); text != nil && !goja.IsUndefined(text) && !goja.IsNull(text) {
+		res.text = truncate(strings.TrimSpace(text.String()), vm.maxOutput)
+	}
+	res.color = boundedColorProp(obj, "color")
+	res.background = boundedColorProp(obj, "background")
+	if raw := obj.Get("value"); raw != nil && !goja.IsUndefined(raw) && !goja.IsNull(raw) {
+		if f, ok := exportFloat(raw); ok && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			res.hasValue = true
+			res.value = f
+		}
+	}
+	res.status = ClassifyScriptResult(res.text, res.background)
+	res.success = res.status == model.StatusSuccess
+	res.restricted = res.status == model.StatusRestricted
+	return res, nil
+}
+
+// fetch implements the MiaoSpeed/koipy fetch(url, opts) global strictly through
+// vm.path. Zero direct dialing is permitted.
+func (vm *scriptVM) fetch(args []goja.Value) goja.Value {
+	rawURL := strings.TrimSpace(jsArgString(args, 0))
+	if rawURL == "" {
+		return goja.Null()
+	}
+	if _, err := parseHTTPURL(rawURL); err != nil {
+		return goja.Null()
+	}
+	if vm.path == nil {
+		return goja.Null()
+	}
+	method := "GET"
+	headers := map[string]string{}
+	var body string
+	var noRedir bool
+	retries := 1
+	timeout := vm.engine.Config.SingleTimeout
+
+	if len(args) > 1 && args[1] != nil && !goja.IsUndefined(args[1]) && !goja.IsNull(args[1]) {
+		if opts := args[1].ToObject(vm.rt); opts != nil {
+			if m := strings.ToUpper(strings.TrimSpace(jsObjString(opts, "method"))); m != "" {
+				method = m
+			}
+			if hv := opts.Get("headers"); hv != nil && !goja.IsUndefined(hv) && !goja.IsNull(hv) {
+				if hm, ok := hv.Export().(map[string]interface{}); ok {
+					for k, v := range hm {
+						if k != "" && v != nil {
+							headers[k] = fmt.Sprint(v)
+						}
+					}
+				}
+			}
+			if bv := opts.Get("body"); bv != nil && !goja.IsUndefined(bv) && !goja.IsNull(bv) {
+				body = bv.String()
+			}
+			if boolProp(opts, "noRedir") || boolProp(opts, "no_redir") {
+				noRedir = true
+			} else if fr := opts.Get("followRedirects"); fr != nil && !goja.IsUndefined(fr) && !goja.IsNull(fr) && !fr.ToBoolean() {
+				noRedir = true
+			}
+			if rv := opts.Get("retry"); rv != nil && !goja.IsUndefined(rv) && !goja.IsNull(rv) {
+				if f, ok := exportFloat(rv); ok {
+					retries = int(f)
+				}
+			}
+			if tv := opts.Get("timeout"); tv != nil && !goja.IsUndefined(tv) && !goja.IsNull(tv) {
+				if f, ok := exportFloat(tv); ok && f > 0 {
+					timeout = time.Duration(f) * time.Millisecond
+				}
+			}
+		}
+	}
+	if retries < 1 {
+		retries = 1
+	}
+	if retries > scriptFetchMaxRetry {
+		retries = scriptFetchMaxRetry
+	}
+	reqCtx := vm.ctx
+	if reqCtx == nil {
+		reqCtx = context.Background()
+	}
+	timeout = clampToContextDeadline(reqCtx, timeout, vm.engine.Config.SingleTimeout)
+	maxBytes := int64(vm.maxOutput) * 8
+	if maxBytes < DefaultServiceMaxBytes {
+		maxBytes = DefaultServiceMaxBytes
+	}
+	follow := !noRedir
+	req := FetchRequest{
+		URL:             rawURL,
+		Method:          method,
+		Header:          headers,
+		Body:            body,
+		NoRedirect:      noRedir,
+		FollowRedirects: &follow,
+		MaxBytes:        maxBytes,
+		Timeout:         timeout,
+	}
+
+	for attempt := 0; attempt < retries; attempt++ {
+		if reqCtx.Err() != nil {
+			if errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
+				vm.deadlineHit = true
+			}
+			return goja.Null()
+		}
+		attemptTimeout := clampToContextDeadline(reqCtx, timeout, vm.engine.Config.SingleTimeout)
+		req.Timeout = attemptTimeout
+		attemptCtx, cancel := context.WithTimeout(reqCtx, attemptTimeout)
+		res, err := vm.engine.Config.Prober.Fetch(attemptCtx, vm.path, req)
+		cancel()
+		if err != nil {
+			if errors.Is(reqCtx.Err(), context.DeadlineExceeded) && res.NodeErr == nil {
+				vm.deadlineHit = true
+			}
+			if res.NodeErr != nil {
+				vm.nodeFailure = true
+			}
+			continue
+		}
+		headersOut := make(map[string]interface{}, len(res.Header)*2)
+		for k, v := range res.Header {
+			headersOut[k] = v
+			lower := strings.ToLower(k)
+			if _, exists := headersOut[lower]; !exists {
+				headersOut[lower] = v
+			}
+		}
+		finalURL := res.FinalURL
+		if finalURL == "" {
+			finalURL = rawURL
+		}
+		return vm.rt.ToValue(map[string]interface{}{
+			"statusCode": int64(res.StatusCode),
+			"status":     int64(res.StatusCode),
+			"body":       res.Body,
+			"headers":    headersOut,
+			"url":        finalURL,
+			"ok":         res.StatusCode >= 200 && res.StatusCode < 300,
+		})
+	}
+	return goja.Null()
+}
+
+// netcat implements the MiaoSpeed/koipy netcat(addr, payload, opts) global
+// strictly through vm.path.DialContext. Zero direct dialing is permitted.
+func (vm *scriptVM) netcat(args []goja.Value) map[string]interface{} {
+	rawAddr := strings.TrimSpace(jsArgString(args, 0))
+	if rawAddr == "" {
+		return map[string]interface{}{"data": "", "error": "netcat requires an address"}
+	}
+	addr := rawAddr
+	if idx := strings.Index(addr, "://"); idx >= 0 {
+		scheme := strings.ToLower(addr[:idx])
+		if scheme != "tcp" {
+			return map[string]interface{}{"data": "", "error": "unsupported netcat scheme: " + scheme}
+		}
+		addr = addr[idx+3:]
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || strings.TrimSpace(host) == "" || strings.TrimSpace(port) == "" {
+		return map[string]interface{}{"data": "", "error": "invalid netcat address"}
+	}
+	if vm.path == nil {
+		return map[string]interface{}{"data": "", "error": "no node path"}
+	}
+	payload := jsArgString(args, 1)
+	timeout := vm.engine.Config.SingleTimeout
+	maxBytes := scriptNetcatMaxBytes
+	if len(args) > 2 && args[2] != nil && !goja.IsUndefined(args[2]) && !goja.IsNull(args[2]) {
+		if opts := args[2].ToObject(vm.rt); opts != nil {
+			if tv := opts.Get("timeout"); tv != nil && !goja.IsUndefined(tv) && !goja.IsNull(tv) {
+				if f, ok := exportFloat(tv); ok && f > 0 {
+					timeout = time.Duration(f) * time.Millisecond
+				}
+			}
+			if mv := opts.Get("maxBytes"); mv != nil && !goja.IsUndefined(mv) && !goja.IsNull(mv) {
+				if f, ok := exportFloat(mv); ok && f > 0 {
+					if int(f) < maxBytes {
+						maxBytes = int(f)
+					}
+				}
+			}
+		}
+	}
+	reqCtx := vm.ctx
+	if reqCtx == nil {
+		reqCtx = context.Background()
+	}
+	timeout = clampToContextDeadline(reqCtx, timeout, vm.engine.Config.SingleTimeout)
+	dialCtx, cancel := context.WithTimeout(reqCtx, timeout)
+	defer cancel()
+
+	conn, err := vm.path.DialContext(dialCtx, "tcp", net.JoinHostPort(host, port))
+	if err != nil {
+		if errors.Is(err, ErrNodeUnavailable) {
+			vm.nodeFailure = true
+		} else if errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
+			vm.deadlineHit = true
+		}
+		return map[string]interface{}{"data": "", "error": err.Error()}
+	}
+	defer conn.Close()
+
+	deadline := time.Now().Add(timeout)
+	if dl, ok := reqCtx.Deadline(); ok && dl.Before(deadline) {
+		deadline = dl
+	}
+	_ = conn.SetDeadline(deadline)
+
+	if payload != "" {
+		if _, err := io.WriteString(conn, payload); err != nil {
+			if errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
+				vm.deadlineHit = true
+			}
+			return map[string]interface{}{"data": "", "error": err.Error()}
+		}
+	}
+
+	var buf []byte
+	chunk := make([]byte, 4096)
+	var readErr error
+	for len(buf) < maxBytes {
+		want := maxBytes - len(buf)
+		if want > len(chunk) {
+			want = len(chunk)
+		}
+		if len(buf) > 0 {
+			idle := time.Now().Add(scriptNetcatIdleRead)
+			if idle.After(deadline) {
+				idle = deadline
+			}
+			_ = conn.SetReadDeadline(idle)
+		}
+		n, err := conn.Read(chunk[:want])
+		if n > 0 {
+			buf = append(buf, chunk[:n]...)
+		}
+		if err != nil {
+			readErr = err
+			break
+		}
+	}
+	if len(buf) > 0 {
+		return map[string]interface{}{"data": string(buf)}
+	}
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		if errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
+			vm.deadlineHit = true
+		}
+		return map[string]interface{}{"data": "", "error": readErr.Error()}
+	}
+	return map[string]interface{}{"data": ""}
+}
+
+func scriptSafeParse(rt *goja.Runtime, args []goja.Value) goja.Value {
+	if len(args) == 0 || args[0] == nil || goja.IsUndefined(args[0]) || goja.IsNull(args[0]) {
+		return goja.Null()
+	}
+	raw, ok := args[0].Export().(string)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return goja.Null()
+	}
+	var out any
+	if err := json.Unmarshal([]byte(raw), &out); err != nil || out == nil {
+		return goja.Null()
+	}
+	return rt.ToValue(out)
+}
+
+func scriptGet(rt *goja.Runtime, args []goja.Value) goja.Value {
+	hasDefault := len(args) >= 3 && args[2] != nil && !goja.IsUndefined(args[2])
+	defVal := goja.Undefined()
+	if hasDefault {
+		defVal = args[2]
+	}
+	if len(args) < 2 || args[0] == nil || goja.IsUndefined(args[0]) || goja.IsNull(args[0]) {
+		return defVal
+	}
+	path := strings.TrimSpace(jsArgString(args, 1))
+	if path == "" {
+		return defVal
+	}
+	segments := splitGetPath(path)
+	if len(segments) == 0 {
+		return defVal
+	}
+	cur := args[0]
+	for _, seg := range segments {
+		if cur == nil || goja.IsUndefined(cur) || goja.IsNull(cur) {
+			return defVal
+		}
+		obj := cur.ToObject(rt)
+		if obj == nil {
+			return defVal
+		}
+		cur = obj.Get(seg)
+	}
+	if cur == nil || goja.IsUndefined(cur) {
+		return defVal
+	}
+	if goja.IsNull(cur) {
+		if hasDefault {
+			return defVal
+		}
+		return goja.Null()
+	}
+	return cur
+}
+
+func splitGetPath(path string) []string {
+	var out []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() > 0 {
+			out = append(out, cur.String())
+			cur.Reset()
+		}
+	}
+	for i := 0; i < len(path); i++ {
+		switch path[i] {
+		case '.':
+			flush()
+		case '[':
+			flush()
+			end := strings.IndexByte(path[i+1:], ']')
+			if end < 0 {
+				cur.WriteByte('[')
+				continue
+			}
+			inner := strings.Trim(strings.TrimSpace(path[i+1:i+1+end]), `"'`)
+			if inner != "" {
+				out = append(out, inner)
+			}
+			i += end + 1
+		default:
+			cur.WriteByte(path[i])
+		}
+	}
+	flush()
+	return out
+}
+
+// ClassifyScriptResult infers a Shione MeasurementStatus from MiaoSpeed/koipy
+// script text and background color hints while preserving caller-provided text
+// and color metadata.
+func ClassifyScriptResult(text, background string) model.MeasurementStatus {
+	t := strings.TrimSpace(text)
+	tl := strings.ToLower(t)
+	switch {
+	case t == "", tl == "n/a", tl == "na", tl == "unknown",
+		strings.HasPrefix(tl, "n/a"), strings.Contains(t, "未知"):
+		return model.StatusUnknown
+	case strings.Contains(t, "超时") || strings.Contains(tl, "timeout"):
+		return model.StatusTimeout
+	case strings.Contains(t, "失败") || strings.Contains(t, "错误") ||
+		strings.Contains(tl, "failed") || strings.Contains(tl, "error"):
+		return model.StatusFailed
+	case strings.Contains(t, "未解锁") || strings.Contains(t, "受限") ||
+		strings.Contains(t, "禁止") || strings.Contains(t, "不可用") ||
+		strings.Contains(t, "不允许") || strings.Contains(t, "屏蔽") ||
+		strings.Contains(t, "拒绝") || strings.Contains(t, "不支持") ||
+		strings.Contains(tl, "restricted") || strings.Contains(tl, "blocked") ||
+		strings.Contains(tl, "denied") || tl == "no" || strings.HasPrefix(tl, "no("):
+		return model.StatusRestricted
+	case strings.HasPrefix(t, "仅") || strings.Contains(t, "仅自制") ||
+		strings.Contains(t, "仅网页") || strings.Contains(t, "仅限") ||
+		strings.Contains(t, "部分") || strings.Contains(tl, "originals") ||
+		strings.Contains(tl, "partial") || strings.Contains(tl, "web only"):
+		return model.StatusPartial
+	case strings.Contains(t, "解锁") || strings.Contains(t, "允许") ||
+		strings.Contains(t, "可用") || strings.Contains(t, "原生") ||
+		strings.Contains(tl, "unlocked") || tl == "yes" ||
+		strings.HasPrefix(tl, "yes(") || tl == "ok" || strings.HasPrefix(tl, "ok("):
+		return model.StatusSuccess
+	}
+	if r, g, b, ok := parseCSSColorRGB(background); ok {
+		maxC := max(r, max(g, b))
+		minC := min(r, min(g, b))
+		if maxC-minC <= 20 {
+			return model.StatusUnknown
+		}
+		if g > r+25 && g > b+25 {
+			return model.StatusSuccess
+		}
+		if r > 150 && g > 110 && b < 130 && r >= g-30 {
+			return model.StatusPartial
+		}
+		if r > g+35 && r > b+35 {
+			return model.StatusRestricted
+		}
+	}
+	return model.StatusSuccess
+}
+
+func parseCSSColorRGB(raw string) (int, int, int, bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return 0, 0, 0, false
+	}
+	switch s {
+	case "green", "lime", "lightgreen", "forestgreen", "mediumseagreen":
+		return 34, 197, 94, true
+	case "yellow", "gold", "orange", "amber", "khaki":
+		return 234, 179, 8, true
+	case "red", "crimson", "tomato", "firebrick", "indianred":
+		return 239, 68, 68, true
+	case "gray", "grey", "darkgray", "darkgrey", "lightgray", "lightgrey", "silver":
+		return 148, 163, 184, true
+	}
+	if strings.HasPrefix(s, "#") {
+		hexStr := s[1:]
+		switch len(hexStr) {
+		case 3:
+			r, err1 := strconv.ParseInt(strings.Repeat(hexStr[0:1], 2), 16, 32)
+			g, err2 := strconv.ParseInt(strings.Repeat(hexStr[1:2], 2), 16, 32)
+			b, err3 := strconv.ParseInt(strings.Repeat(hexStr[2:3], 2), 16, 32)
+			if err1 == nil && err2 == nil && err3 == nil {
+				return int(r), int(g), int(b), true
+			}
+		case 6, 8:
+			r, err1 := strconv.ParseInt(hexStr[0:2], 16, 32)
+			g, err2 := strconv.ParseInt(hexStr[2:4], 16, 32)
+			b, err3 := strconv.ParseInt(hexStr[4:6], 16, 32)
+			if err1 == nil && err2 == nil && err3 == nil {
+				return int(r), int(g), int(b), true
+			}
+		}
+		return 0, 0, 0, false
+	}
+	if (strings.HasPrefix(s, "rgb(") || strings.HasPrefix(s, "rgba(")) && strings.HasSuffix(s, ")") {
+		inner := s[strings.IndexByte(s, '(')+1 : len(s)-1]
+		parts := strings.Split(inner, ",")
+		if len(parts) >= 3 {
+			r, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+			g, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+			b, err3 := strconv.Atoi(strings.TrimSpace(parts[2]))
+			if err1 == nil && err2 == nil && err3 == nil {
+				return r, g, b, true
+			}
+		}
+	}
+	return 0, 0, 0, false
+}
+
+func clampToContextDeadline(ctx context.Context, want, fallback time.Duration) time.Duration {
+	if want <= 0 {
+		want = fallback
+	}
+	if want <= 0 {
+		want = DefaultSingleTimeout
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		rem := time.Until(dl)
+		if rem <= 0 {
+			return time.Millisecond
+		}
+		if rem < want {
+			return rem
+		}
+	}
+	return want
+}
+
+func jsArgString(args []goja.Value, idx int) string {
+	if len(args) <= idx || args[idx] == nil || goja.IsUndefined(args[idx]) || goja.IsNull(args[idx]) {
+		return ""
+	}
+	return args[idx].String()
+}
+
+func jsObjString(obj *goja.Object, name string) string {
+	v := obj.Get(name)
+	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+		return ""
+	}
+	return v.String()
+}
+
+func boundedColorProp(obj *goja.Object, name string) string {
+	s := strings.TrimSpace(jsObjString(obj, name))
+	if len(s) > scriptMaxColorLen {
+		s = s[:scriptMaxColorLen]
+	}
+	return s
+}
+
+func exportFloat(v goja.Value) (float64, bool) {
+	switch x := v.Export().(type) {
+	case float64:
+		return x, true
+	case int64:
+		return float64(x), true
+	case int:
+		return float64(x), true
+	default:
+		return 0, false
+	}
 }
 
 // request is the only network bridge. It returns only plain Go values

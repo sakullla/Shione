@@ -473,3 +473,62 @@ proxies:
 		t.Fatal("system resolver used")
 	}
 }
+
+func TestParamsValidateBackendModePipelineAndPinNodeServerExport(t *testing.T) {
+	for _, mode := range []string{"", model.BackendModeParallel, model.BackendModePipeline, model.BackendModeSerial} {
+		if err := (Params{BackendMode: mode}).Validate(); err != nil {
+			t.Fatalf("Params{BackendMode: %q}.Validate() = %v, want nil", mode, err)
+		}
+	}
+	if err := (Params{BackendMode: "invalid"}).Validate(); err == nil {
+		t.Fatal("expected invalid backend_mode to fail validation")
+	}
+
+	// Verify exported PinNodeServer + ServerEntry.BatchServer with a mihomo:// token.
+	sys := trapSystem(t)
+	ns, asked := startUDPDNS(t, map[string]string{"compat-node.test": "198.51.100.66"})
+	tok, err := engine.EncodeMihomoDNSToken(&model.ResolverProfile{
+		Nameserver: []string{"udp://" + ns},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prof, err := engine.ParseMihomoDNSToken(tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver, err := engine.NewServerResolver(prof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := model.ProxyNode{
+		InstanceID: "n1",
+		Name:       "CompatNode",
+		Protocol:   "trojan",
+		Server:     "compat-node.test",
+		Port:       443,
+		Config: map[string]any{
+			"name":   "CompatNode",
+			"type":   "trojan",
+			"server": "compat-node.test",
+			"port":   443,
+		},
+	}
+	pinned, entry, err := PinNodeServer(context.Background(), resolver, nil, node, 0)
+	if err != nil {
+		t.Fatalf("PinNodeServer: %v", err)
+	}
+	if pinned.Config["server"] != "198.51.100.66" || pinned.Config["sni"] != "compat-node.test" {
+		t.Fatalf("pinned config = %v", pinned.Config)
+	}
+	srv, ips := entry.BatchServer(node.Server)
+	if srv != "compat-node.test" || len(ips) != 1 || ips[0] != "198.51.100.66" {
+		t.Fatalf("BatchServer = (%q, %v)", srv, ips)
+	}
+	if asked("compat-node.test") == 0 {
+		t.Fatal("expected DNS server to be queried")
+	}
+	if sys.calls.Load() != 0 {
+		t.Fatal("system resolver used")
+	}
+}

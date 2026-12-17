@@ -2,9 +2,12 @@ package engine
 
 import (
 	"context"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -234,5 +237,327 @@ func TestScriptRunAuditRecord(t *testing.T) {
 	}
 	if !strings.Contains(run.Version, "sha256:") || run.Status != model.StatusSuccess || run.Duration < 0 {
 		t.Fatalf("audit record = %+v", run)
+	}
+}
+
+func TestMiaoSpeedHandlerStringAndObjectNormalization(t *testing.T) {
+	cases := []struct {
+		name       string
+		src        string
+		wantStatus model.MeasurementStatus
+		wantText   string
+		wantColor  string
+		wantBG     string
+	}{
+		{
+			name:       "plain_string",
+			src:        `function handler(){ print("debug"); console.log("ok"); return "解锁(US)"; }`,
+			wantStatus: model.StatusSuccess,
+			wantText:   "解锁(US)",
+		},
+		{
+			name:       "object_unlock_green",
+			src:        `function handler(){ return { text: "解锁(JP)", color: "#ffffff", background: "#22c55e" }; }`,
+			wantStatus: model.StatusSuccess,
+			wantText:   "解锁(JP)",
+			wantColor:  "#ffffff",
+			wantBG:     "#22c55e",
+		},
+		{
+			name:       "object_partial_yellow",
+			src:        `function handler(){ return { text: "仅自制(SG)", color: "#111", background: "#f59e0b" }; }`,
+			wantStatus: model.StatusPartial,
+			wantText:   "仅自制(SG)",
+			wantColor:  "#111",
+			wantBG:     "#f59e0b",
+		},
+		{
+			name:       "object_restricted_red",
+			src:        `function handler(){ return { text: "未解锁", color: "#fff", background: "#ef4444" }; }`,
+			wantStatus: model.StatusRestricted,
+			wantText:   "未解锁",
+			wantColor:  "#fff",
+			wantBG:     "#ef4444",
+		},
+		{
+			name:       "object_failed",
+			src:        `function handler(){ return { text: "请求失败", color: "#fff", background: "#dc2626" }; }`,
+			wantStatus: model.StatusFailed,
+			wantText:   "请求失败",
+			wantColor:  "#fff",
+			wantBG:     "#dc2626",
+		},
+		{
+			name:       "object_unknown_na",
+			src:        `function handler(){ return { text: "N/A", background: "#94a3b8" }; }`,
+			wantStatus: model.StatusUnknown,
+			wantText:   "N/A",
+			wantBG:     "#94a3b8",
+		},
+		{
+			name:       "object_color_only_inference",
+			src:        `function handler(){ return { text: "JP", background: "rgb(239, 68, 68)" }; }`,
+			wantStatus: model.StatusRestricted,
+			wantText:   "JP",
+			wantBG:     "rgb(239, 68, 68)",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := testScript(tc.name, true, time.Second, tc.src)
+			eng := NewWithScripts(Config{}, []ScriptSource{src})
+			got := eng.RunNode(context.Background(), socksPath(t, newTestSocks5(t), false),
+				Batch{Selection: selectionOf("script." + tc.name)})
+			if len(got) != 1 {
+				t.Fatalf("measurements = %d", len(got))
+			}
+			m := got[0]
+			if m.Status != tc.wantStatus || m.Text != tc.wantText || m.ScriptColor != tc.wantColor || m.ScriptBackground != tc.wantBG {
+				t.Fatalf("got status=%s text=%q color=%q bg=%q; want status=%s text=%q color=%q bg=%q",
+					m.Status, m.Text, m.ScriptColor, m.ScriptBackground,
+					tc.wantStatus, tc.wantText, tc.wantColor, tc.wantBG)
+			}
+		})
+	}
+}
+
+func TestMiaoSpeedFetchProxiedOptionsRetryAndHelpers(t *testing.T) {
+	socks := newTestSocks5(t)
+	var postBody string
+	var gotHeader string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/redir":
+			w.Header().Set("Location", "/final")
+			w.WriteHeader(http.StatusFound)
+		case "/json":
+			gotHeader = r.Header.Get("X-Probe")
+			b, _ := io.ReadAll(r.Body)
+			postBody = string(b)
+			w.Header().Set("X-Region", "JP")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"meta":{"country":"JP","items":[{"ok":true,"zero":0,"empty":"","flag":false,"nilVal":null}]}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	src := testScript("ms-fetch", true, 3*time.Second, `
+		function handler() {
+			var r1 = fetch("`+srv.URL+`/redir", { noRedir: true });
+			if (!r1 || r1.statusCode !== 302 || r1.headers["location"] !== "/final") {
+				return { text: "失败: bad redir", background: "#ef4444" };
+			}
+			var r2 = fetch("`+srv.URL+`/json", {
+				method: "POST",
+				headers: { "X-Probe": "shione-js" },
+				body: "hello-post",
+				retry: 2,
+				timeout: 2000
+			});
+			if (!r2 || r2.statusCode !== 200) {
+				return { text: "失败: post", background: "#ef4444" };
+			}
+			var data = safeParse(r2.body);
+			var bad = safeParse("{invalid");
+			if (bad !== null) {
+				return { text: "失败: safeParse", background: "#ef4444" };
+			}
+			var country = get(data, "meta.country", "XX");
+			var zero = get(data, "meta.items[0].zero", 99);
+			var flag = get(data, "meta.items.0.flag", true);
+			var empty = get(data, "meta.items[0].empty", "nonempty");
+			var missing = get(data, "meta.none.here", "fb");
+			var nilFallback = get(data, "meta.items[0].nilVal", "nilfb");
+			if (zero !== 0 || flag !== false || empty !== "" || missing !== "fb" || nilFallback !== "nilfb") {
+				return { text: "失败: get", background: "#ef4444" };
+			}
+			return { text: "解锁(" + country + ")", color: "#ffffff", background: "#22c55e" };
+		}
+	`)
+	eng := NewWithScripts(Config{}, []ScriptSource{src})
+	got := eng.RunNode(context.Background(), socksPath(t, socks, false),
+		Batch{Selection: selectionOf("script.ms-fetch")})
+	if len(got) != 1 || got[0].Status != model.StatusSuccess || got[0].Text != "解锁(JP)" || got[0].ScriptBackground != "#22c55e" {
+		t.Fatalf("ms-fetch result = %+v", got)
+	}
+	if postBody != "hello-post" || gotHeader != "shione-js" {
+		t.Fatalf("postBody=%q header=%q", postBody, gotHeader)
+	}
+	if socks.hits(strings.TrimPrefix(srv.URL, "http://")) < 2 {
+		t.Fatalf("expected fetch calls to traverse SOCKS node path, hits=%d", socks.hits(strings.TrimPrefix(srv.URL, "http://")))
+	}
+
+	// Verify retry behavior when first attempt fails with transport error.
+	var calls atomic.Int32
+	retrySrc := testScript("ms-retry", true, 2*time.Second, `
+		function handler() {
+			var r = fetch("http://retry.test/ok", { retry: 3 });
+			if (!r || r.statusCode !== 200) { return { text: "失败", background: "#ef4444" }; }
+			return "解锁";
+		}
+	`)
+	engRetry := NewWithScripts(Config{
+		Prober: &fakeProber{handler: func(FetchRequest) (FetchResult, error) {
+			if calls.Add(1) < 3 {
+				return FetchResult{Err: io.ErrUnexpectedEOF}, io.ErrUnexpectedEOF
+			}
+			return FetchResult{StatusCode: 200, Body: "ok"}, nil
+		}},
+	}, []ScriptSource{retrySrc})
+	gotRetry := engRetry.RunNode(context.Background(), socksPath(t, socks, false),
+		Batch{Selection: selectionOf("script.ms-retry")})
+	if len(gotRetry) != 1 || gotRetry[0].Status != model.StatusSuccess || calls.Load() != 3 {
+		t.Fatalf("retry result = %+v calls=%d", gotRetry, calls.Load())
+	}
+}
+
+func TestMiaoSpeedNetcatProxiedAndBounded(t *testing.T) {
+	socks := newTestSocks5(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				buf := make([]byte, 64)
+				_, _ = c.Read(buf)
+				_, _ = c.Write([]byte("SSH-2.0-OpenSSH_9.9\r\n"))
+				// Keep open briefly like a real SSH server to verify idle-read return.
+				time.Sleep(300 * time.Millisecond)
+			}(conn)
+		}
+	}()
+
+	src := testScript("ms-nc", true, 3*time.Second, `
+		function handler() {
+			var bad = netcat("unix:///tmp/nope", "");
+			if (!bad || !bad.error) { return { text: "失败: scheme", background: "#ef4444" }; }
+			var r = netcat("tcp://`+ln.Addr().String()+`", "SSH-2.0-Shione\r\n", { timeout: 2000 });
+			if (!r || r.error || String(r.data).indexOf("SSH-2.0-") !== 0) {
+				return { text: "失败: " + (r && r.error), background: "#ef4444" };
+			}
+			return { text: "允许(SSH)", background: "#22c55e" };
+		}
+	`)
+	eng := NewWithScripts(Config{}, []ScriptSource{src})
+	got := eng.RunNode(context.Background(), socksPath(t, socks, false),
+		Batch{Selection: selectionOf("script.ms-nc")})
+	if len(got) != 1 || got[0].Status != model.StatusSuccess || got[0].Text != "允许(SSH)" {
+		t.Fatalf("netcat result = %+v", got)
+	}
+	if socks.hits(ln.Addr().String()) != 1 {
+		t.Fatalf("netcat did not traverse SOCKS node path, hits=%d", socks.hits(ln.Addr().String()))
+	}
+}
+
+func TestScriptFormatExplicitSelectionAndBounds(t *testing.T) {
+	dualSource := `
+		function Export() { return { success: true, text: "from-export" }; }
+		function handler() { return { text: "from-handler", background: "#22c55e" }; }
+	`
+	msOnly := `function handler() { return { text: "only-handler", background: "#22c55e" }; }`
+	shioneOnly := `function Export() { return { success: true, text: "only-export" }; }`
+
+	sources := []ScriptSource{
+		{Script: model.Script{ID: "auto-dual", Name: "auto", Kind: model.ScriptCustom, Format: model.ScriptFormatAuto, Enabled: true, ItemID: "script.auto-dual"}, Source: dualSource},
+		{Script: model.Script{ID: "ms-dual", Name: "ms", Kind: model.ScriptCustom, Format: model.ScriptFormatMiaoSpeed, Enabled: true, ItemID: "script.ms-dual"}, Source: dualSource},
+		{Script: model.Script{ID: "shione-miss", Name: "sm", Kind: model.ScriptCustom, Format: model.ScriptFormatShione, Enabled: true, ItemID: "script.shione-miss"}, Source: msOnly},
+		{Script: model.Script{ID: "ms-miss", Name: "mm", Kind: model.ScriptCustom, Format: model.ScriptFormatMiaoSpeed, Enabled: true, ItemID: "script.ms-miss"}, Source: shioneOnly},
+		{Script: model.Script{ID: "ms-long", Name: "ml", Kind: model.ScriptCustom, Format: model.ScriptFormatMiaoSpeed, Enabled: true, ItemID: "script.ms-long"}, Source: `function handler(){ return "x".repeat(200); }`},
+	}
+	eng := NewWithScripts(Config{ScriptMaxOutput: 32}, sources)
+	got := eng.RunNode(context.Background(), socksPath(t, newTestSocks5(t), false),
+		Batch{Selection: selectionOf("script.auto-dual", "script.ms-dual", "script.shione-miss", "script.ms-miss", "script.ms-long")})
+	byID := map[string]model.Measurement{}
+	for _, m := range got {
+		byID[m.ItemID] = m
+	}
+	if byID["script.auto-dual"].Text != "from-export" {
+		t.Fatalf("auto-dual = %+v", byID["script.auto-dual"])
+	}
+	if byID["script.ms-dual"].Text != "from-handler" || byID["script.ms-dual"].ScriptBackground != "#22c55e" {
+		t.Fatalf("ms-dual = %+v", byID["script.ms-dual"])
+	}
+	if byID["script.shione-miss"].Status != model.StatusFailed || byID["script.shione-miss"].FailureOwner != model.OwnerScript {
+		t.Fatalf("shione-miss = %+v", byID["script.shione-miss"])
+	}
+	if byID["script.ms-miss"].Status != model.StatusFailed || byID["script.ms-miss"].FailureOwner != model.OwnerScript {
+		t.Fatalf("ms-miss = %+v", byID["script.ms-miss"])
+	}
+	if !strings.HasSuffix(byID["script.ms-long"].Text, "...(truncated)") {
+		t.Fatalf("ms-long not truncated: %q", byID["script.ms-long"].Text)
+	}
+}
+
+func TestMiaoSpeedFetchAndNetcatHonorScriptTimeoutAndReadCap(t *testing.T) {
+	socks := newTestSocks5(t)
+
+	// Blocking fetch is interrupted at script timeout.
+	slowHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(3 * time.Second):
+		}
+	}))
+	defer slowHTTP.Close()
+
+	srcSlowFetch := testScript("ms-slow-fetch", true, 150*time.Millisecond, `
+		function handler() {
+			var r = fetch("`+slowHTTP.URL+`", { timeout: 5000 });
+			return r ? "ok" : "N/A";
+		}
+	`)
+	engFetch := NewWithScripts(Config{}, []ScriptSource{srcSlowFetch})
+	start := time.Now()
+	gotFetch := engFetch.RunNode(context.Background(), socksPath(t, socks, false),
+		Batch{Selection: selectionOf("script.ms-slow-fetch")})
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("slow fetch did not abort on script timeout: took %s", elapsed)
+	}
+	if len(gotFetch) != 1 || gotFetch[0].Status != model.StatusTimeout || gotFetch[0].FailureOwner != model.OwnerScript {
+		t.Fatalf("slow fetch result = %+v", gotFetch)
+	}
+
+	// Netcat output is capped at 16 KiB even when the server streams more.
+	bigLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bigLn.Close()
+	go func() {
+		for {
+			c, err := bigLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_, _ = conn.Write([]byte(strings.Repeat("A", 32<<10)))
+			}(c)
+		}
+	}()
+
+	srcCap := testScript("ms-nc-cap", true, 2*time.Second, `
+		function handler() {
+			var r = netcat("`+bigLn.Addr().String()+`", "", { timeout: 2000 });
+			if (!r || r.error) { return { text: "失败", background: "#ef4444" }; }
+			return "len=" + r.data.length;
+		}
+	`)
+	engCap := NewWithScripts(Config{}, []ScriptSource{srcCap})
+	gotCap := engCap.RunNode(context.Background(), socksPath(t, socks, false),
+		Batch{Selection: selectionOf("script.ms-nc-cap")})
+	if len(gotCap) != 1 || gotCap[0].Status != model.StatusSuccess || gotCap[0].Text != "len=16384" {
+		t.Fatalf("netcat 16KiB cap result = %+v", gotCap)
 	}
 }

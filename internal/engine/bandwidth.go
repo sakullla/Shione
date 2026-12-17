@@ -429,14 +429,31 @@ type workerOutcome struct {
 
 // downloadItem streams the download target through the node across N concurrent
 // goroutines sharing a single byte cap, duration cap and mutex-safe speedMeter.
+// When multiple valid download targets are configured, invocations rotate across
+// the pool and fail over to the next candidate if a target fails before any
+// bytes are transferred.
 // The measurement value is the aggregate average Mbps; Stats carries peak,
 // min/max per-second samples and total bytes; Samples are the aggregate
 // per-second observations.
-func downloadItem(ctx context.Context, r *run, item model.TestItem) (measurement model.Measurement) {
-	target := r.engine.target(PurposeDownload)
-	if target == nil {
+func downloadItem(ctx context.Context, r *run, item model.TestItem) model.Measurement {
+	candidates := r.engine.speedTargets(PurposeDownload)
+	if len(candidates) == 0 {
 		return fail(r.base(item), model.OwnerBackend, "no download target configured")
 	}
+	if len(candidates) == 1 {
+		return downloadWithTarget(ctx, r, item, candidates[0])
+	}
+	var last model.Measurement
+	for _, target := range candidates {
+		last = downloadWithTarget(ctx, r, item, target)
+		if last.Status == model.StatusSuccess || last.PayloadBytes > 0 || last.FailureOwner != model.OwnerTarget || ctx.Err() != nil {
+			return last
+		}
+	}
+	return last
+}
+
+func downloadWithTarget(ctx context.Context, r *run, item model.TestItem, target *Target) (measurement model.Measurement) {
 	maxBytes := target.SizeBytes
 	if maxBytes <= 0 {
 		maxBytes = DefaultDownloadBytes
@@ -863,11 +880,28 @@ func (b *downloadBody) Read(p []byte) (int, error) {
 // across N concurrent goroutines looping keep-alive chunked HTTP POST requests
 // (up to uploadChunkBytes per request) until the configured UploadSeconds
 // duration expires or the shared per-node byte/quota cap is reached.
-func uploadItem(ctx context.Context, r *run, item model.TestItem) (measurement model.Measurement) {
-	target := r.engine.target(PurposeUpload)
-	if target == nil {
+// When multiple valid upload targets are configured, invocations rotate across
+// the pool and fail over to the next candidate if a target fails before any
+// bytes are transferred.
+func uploadItem(ctx context.Context, r *run, item model.TestItem) model.Measurement {
+	candidates := r.engine.speedTargets(PurposeUpload)
+	if len(candidates) == 0 {
 		return fail(r.base(item), model.OwnerBackend, "no upload target configured")
 	}
+	if len(candidates) == 1 {
+		return uploadWithTarget(ctx, r, item, candidates[0])
+	}
+	var last model.Measurement
+	for _, target := range candidates {
+		last = uploadWithTarget(ctx, r, item, target)
+		if last.Status == model.StatusSuccess || last.PayloadBytes > 0 || last.FailureOwner != model.OwnerTarget || ctx.Err() != nil {
+			return last
+		}
+	}
+	return last
+}
+
+func uploadWithTarget(ctx context.Context, r *run, item model.TestItem, target *Target) (measurement model.Measurement) {
 	maxBytes := target.SizeBytes
 	if maxBytes <= 0 {
 		maxBytes = DefaultUploadBytes

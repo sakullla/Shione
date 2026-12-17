@@ -460,3 +460,104 @@ func TestServerResolverProxyPolicyAndBootstrapAndSystemMix(t *testing.T) {
 		t.Fatal("system resolver used")
 	}
 }
+
+func TestMihomoDNSTokenEncodeParseAndResolve(t *testing.T) {
+	// Nil / inactive profile encodes to empty string without error.
+	if tok, err := EncodeMihomoDNSToken(nil); err != nil || tok != "" {
+		t.Fatalf("nil encode = (%q, %v)", tok, err)
+	}
+	if tok, err := EncodeMihomoDNSToken(&model.ResolverProfile{}); err != nil || tok != "" {
+		t.Fatalf("empty encode = (%q, %v)", tok, err)
+	}
+
+	useHosts := true
+	orig := &model.ResolverProfile{
+		Hosts: map[string][]string{
+			"single.test": {"198.51.100.10"},
+			"multi.test":  {"198.51.100.11", "2001:db8::11"},
+		},
+		UseHosts:              &useHosts,
+		IPv6:                  true,
+		Nameserver:            []string{"https://1.1.1.1/dns-query"},
+		ProxyServerNameserver: []string{"223.5.5.5"},
+		DefaultNameserver:     []string{"119.29.29.29"},
+		NameserverPolicy: map[string][]string{
+			"+.example.test": {"8.8.8.8"},
+		},
+		ProxyServerNameserverPolicy: map[string][]string{
+			"+.proxy.test": {"1.0.0.1"},
+		},
+		FakeIPRanges: []string{"198.18.0.0/15", "fc00::/18"},
+	}
+	tok, err := EncodeMihomoDNSToken(orig)
+	if err != nil {
+		t.Fatalf("EncodeMihomoDNSToken: %v", err)
+	}
+	if !IsMihomoDNSToken(tok) {
+		t.Fatalf("expected mihomo:// prefix, got %q", tok)
+	}
+	parsed, err := ParseMihomoDNSToken(tok)
+	if err != nil {
+		t.Fatalf("ParseMihomoDNSToken: %v", err)
+	}
+	if parsed == nil || !parsed.Active() || !parsed.IPv6 || !parsed.HostsEnabled() {
+		t.Fatalf("parsed profile = %+v", parsed)
+	}
+	if got := parsed.Hosts["single.test"]; len(got) != 1 || got[0] != "198.51.100.10" {
+		t.Fatalf("parsed single host = %v", got)
+	}
+	if got := parsed.Hosts["multi.test"]; len(got) != 2 || got[1] != "2001:db8::11" {
+		t.Fatalf("parsed multi host = %v", got)
+	}
+	if len(parsed.ProxyServerNameserver) != 1 || parsed.ProxyServerNameserver[0] != "223.5.5.5" {
+		t.Fatalf("parsed proxy-server-nameserver = %v", parsed.ProxyServerNameserver)
+	}
+	if len(parsed.ProxyServerNameserverPolicy["+.proxy.test"]) != 1 || parsed.ProxyServerNameserverPolicy["+.proxy.test"][0] != "1.0.0.1" {
+		t.Fatalf("parsed policy = %v", parsed.ProxyServerNameserverPolicy)
+	}
+	if len(parsed.FakeIPRanges) != 2 {
+		t.Fatalf("parsed fake-ip ranges = %v", parsed.FakeIPRanges)
+	}
+
+	// URL-safe unpadded base64 without explicit dns.enable still parses as enabled.
+	rawYAML := "dns:\n  nameserver:\n    - 8.8.4.4\nhosts:\n  edge.test: 198.51.100.77\n"
+	urlTok := "MIHOMO://" + base64.RawURLEncoding.EncodeToString([]byte(rawYAML))
+	p2, err := ParseMihomoDNSToken(urlTok)
+	if err != nil || p2 == nil || len(p2.Nameserver) != 1 || p2.Nameserver[0] != "8.8.4.4" || p2.Hosts["edge.test"][0] != "198.51.100.77" {
+		t.Fatalf("ParseMihomoDNSToken(rawurl) = (%+v, %v)", p2, err)
+	}
+
+	// ResolverProfileFromDNSServers combines hosts-only mihomo token with plain DNS fallback.
+	hostsOnlyTok, err := EncodeMihomoDNSToken(&model.ResolverProfile{
+		Hosts: map[string][]string{"h.test": {"198.51.100.2"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	combined, err := ResolverProfileFromDNSServers([]string{hostsOnlyTok, "1.1.1.1"})
+	if err != nil || combined == nil || len(combined.Hosts["h.test"]) != 1 || len(combined.Nameserver) != 1 || combined.Nameserver[0] != "1.1.1.1" {
+		t.Fatalf("combined ResolverProfileFromDNSServers = (%+v, %v)", combined, err)
+	}
+	plainOnly, err := ResolverProfileFromDNSServers([]string{"1.1.1.1", "8.8.8.8"})
+	if err != nil || plainOnly == nil || len(plainOnly.Nameserver) != 2 {
+		t.Fatalf("plain ResolverProfileFromDNSServers = (%+v, %v)", plainOnly, err)
+	}
+
+	// Oversized token rejected on encode and decode.
+	hugeHosts := map[string][]string{}
+	for i := 0; i < 1500; i++ {
+		hugeHosts["host-"+strings.Repeat("a", 20)+"-"+string(rune('a'+(i%26)))+string(rune('a'+((i/26)%26)))+string(rune('a'+((i/676)%26)))+".test"] = []string{"198.51.100.1"}
+	}
+	if _, err := EncodeMihomoDNSToken(&model.ResolverProfile{Hosts: hugeHosts}); err == nil {
+		t.Fatal("expected oversized EncodeMihomoDNSToken to fail")
+	}
+	if _, err := ParseMihomoDNSToken("mihomo://" + strings.Repeat("A", MaxMihomoDNSTokenBytes+16)); err == nil {
+		t.Fatal("expected oversized ParseMihomoDNSToken to fail")
+	}
+	if _, err := ParseMihomoDNSToken("https://1.1.1.1/dns-query"); err == nil {
+		t.Fatal("expected non-mihomo token to fail")
+	}
+	if _, err := ParseMihomoDNSToken("mihomo://!!!not-base64!!!"); err == nil {
+		t.Fatal("expected invalid base64 to fail")
+	}
+}

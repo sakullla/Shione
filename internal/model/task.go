@@ -242,27 +242,32 @@ func (p Progress) Percent() float64 {
 // BackendMode controls how a task executes across multiple selected backends.
 const (
 	BackendModeParallel = "parallel"
+	BackendModePipeline = "pipeline"
 	BackendModeSerial   = "serial"
 )
 
 // ValidBackendMode reports whether mode is empty (default/parallel),
-// "parallel", or "serial".
+// "parallel", "pipeline", or "serial".
 func ValidBackendMode(mode string) bool {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "", BackendModeParallel, BackendModeSerial:
+	case "", BackendModeParallel, BackendModePipeline, BackendModeSerial:
 		return true
 	default:
 		return false
 	}
 }
 
-// NormalizeBackendMode normalizes a multi-backend dispatch mode to "parallel"
-// or "serial", defaulting empty or unknown values to "parallel".
+// NormalizeBackendMode normalizes a multi-backend dispatch mode to "parallel",
+// "pipeline", or "serial", defaulting empty or unknown values to "parallel".
 func NormalizeBackendMode(mode string) string {
-	if strings.ToLower(strings.TrimSpace(mode)) == BackendModeSerial {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case BackendModeSerial:
 		return BackendModeSerial
+	case BackendModePipeline:
+		return BackendModePipeline
+	default:
+		return BackendModeParallel
 	}
-	return BackendModeParallel
 }
 
 // SubscriptionUserInfo holds parsed traffic and expiration metadata from a

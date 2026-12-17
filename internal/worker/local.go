@@ -251,12 +251,12 @@ func (e *LocalExecutor) runNode(ctx context.Context, req ExecRequest, node model
 	if req.Resolver != nil {
 		fakeIPRanges = req.Resolver.FakeIPRanges
 	}
-	pinned, entry, err := pinNodeServer(ctx, servers, fakeIPRanges, node, resolveTimeout(req.Params))
+	pinned, entry, err := PinNodeServer(ctx, servers, fakeIPRanges, node, resolveTimeout(req.Params))
 	if err != nil {
 		return resolveFailedMeasurements(req, node, err), nil
 	}
 	node = pinned
-	server, serverIPs = entry.batchServer(node.Server)
+	server, serverIPs = entry.BatchServer(node.Server)
 	path, release, err := e.opts.Paths.Build(node)
 	if err != nil {
 		return failedNodeMeasurements(req, node, err), nil

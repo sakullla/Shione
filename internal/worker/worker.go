@@ -98,7 +98,7 @@ func (p Params) Validate() error {
 		return fmt.Errorf("sort_by: unsupported sort order %q", p.SortBy)
 	}
 	if !model.ValidBackendMode(p.BackendMode) {
-		return fmt.Errorf("backend_mode: must be parallel or serial")
+		return fmt.Errorf("backend_mode: must be parallel, pipeline or serial")
 	}
 	return nil
 }

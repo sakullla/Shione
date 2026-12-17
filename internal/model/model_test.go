@@ -685,7 +685,7 @@ func TestTaskStatusQueueBackendModeAndSubInfo(t *testing.T) {
 	}
 
 	// BackendMode helpers.
-	for _, valid := range []string{"", "parallel", "serial", " SERIAL ", "Parallel"} {
+	for _, valid := range []string{"", "parallel", "pipeline", " PIPELINE ", "serial", " SERIAL ", "Parallel"} {
 		if !ValidBackendMode(valid) {
 			t.Fatalf("ValidBackendMode(%q) = false, want true", valid)
 		}
@@ -693,7 +693,9 @@ func TestTaskStatusQueueBackendModeAndSubInfo(t *testing.T) {
 	if ValidBackendMode("round_robin") {
 		t.Fatal("ValidBackendMode(round_robin) = true, want false")
 	}
-	if NormalizeBackendMode(" SERIAL ") != BackendModeSerial || NormalizeBackendMode("") != BackendModeParallel {
+	if NormalizeBackendMode(" SERIAL ") != BackendModeSerial ||
+		NormalizeBackendMode(" PIPELINE ") != BackendModePipeline ||
+		NormalizeBackendMode("") != BackendModeParallel {
 		t.Fatal("NormalizeBackendMode mismatch")
 	}
 
@@ -898,5 +900,61 @@ func TestReportPreferencesWatermarkAndColorPreset(t *testing.T) {
 		if err := bad.Validate(); err == nil {
 			t.Fatalf("invalid ReportPreferences accepted: %+v", bad)
 		}
+	}
+}
+
+func TestMeasurementScriptColorsAndScriptFormat(t *testing.T) {
+	// Measurement ScriptColor/ScriptBackground omitempty & round-trip.
+	plain := Measurement{TaskID: "t1", NodeID: "n1", BackendID: "b1", ItemID: "script.s1", Status: StatusSuccess}
+	rawPlain, err := json.Marshal(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawPlain), "script_color") || strings.Contains(string(rawPlain), "script_background") {
+		t.Fatalf("empty script colors should be omitted: %s", rawPlain)
+	}
+
+	colored := plain
+	colored.ScriptColor = "#ffffff"
+	colored.ScriptBackground = "#22c55e"
+	rawColored, err := json.Marshal(colored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dec Measurement
+	if err := json.Unmarshal(rawColored, &dec); err != nil {
+		t.Fatal(err)
+	}
+	if dec.ScriptColor != "#ffffff" || dec.ScriptBackground != "#22c55e" {
+		t.Fatalf("round-trip script colors = %q/%q", dec.ScriptColor, dec.ScriptBackground)
+	}
+
+	// Script Format helpers and JSON compatibility.
+	for _, valid := range []string{"", "auto", " AUTO ", "shione", "Shione", "miaospeed", " MIAOSPEED "} {
+		if !ValidScriptFormat(valid) {
+			t.Fatalf("ValidScriptFormat(%q) = false, want true", valid)
+		}
+	}
+	if ValidScriptFormat("lua") {
+		t.Fatal("ValidScriptFormat(lua) = true, want false")
+	}
+	if NormalizeScriptFormat("auto") != ScriptFormatAuto ||
+		NormalizeScriptFormat(" SHIONE ") != ScriptFormatShione ||
+		NormalizeScriptFormat(" MiaoSpeed ") != ScriptFormatMiaoSpeed ||
+		NormalizeScriptFormat("unknown") != ScriptFormatAuto {
+		t.Fatal("NormalizeScriptFormat mismatch")
+	}
+
+	s := Script{ID: "nf", Name: "Netflix", Kind: ScriptCustom, Format: ScriptFormatMiaoSpeed, Enabled: true, ItemID: "script.nf"}
+	rawScript, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decScript Script
+	if err := json.Unmarshal(rawScript, &decScript); err != nil {
+		t.Fatal(err)
+	}
+	if decScript.Format != ScriptFormatMiaoSpeed {
+		t.Fatalf("decoded Script.Format = %q, want %q", decScript.Format, ScriptFormatMiaoSpeed)
 	}
 }

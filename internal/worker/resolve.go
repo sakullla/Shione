@@ -33,35 +33,38 @@ func resolveTimeout(p Params) time.Duration {
 	return d
 }
 
-// pinNodeServer resolves the node server with the subscription's hosts/dns
+// PinNodeServer resolves the node server with the subscription's hosts/dns
 // settings (when servers != nil) and always enforces active Fake-IP protection
 // against 198.18.0.0/15, fc00::/18 and subscription-declared fakeIPRanges.
 //
 // When servers != nil, the node's server is replaced by the chosen address
-// (preserving the original domain for TLS/HTTP identity), and serverEntry
+// (preserving the original domain for TLS/HTTP identity), and ServerEntry
 // carries the resolved addresses or hosts-mapped domain. When servers == nil
 // (or only hosts domain mapping applied), the system resolver is checked for
 // Fake-IP pollution: if every returned IP is a Fake-IP, dialing is rejected
 // with model.ResolveCauseFakeIP; if mixed, Fake-IPs are stripped and a real IP
 // is pinned (unless TLS name preservation forbids pinning); if no Fake-IP is
 // seen or system lookup fails, the node configuration stays unchanged.
-func pinNodeServer(ctx context.Context, servers *engine.ServerResolver, fakeIPRanges []string, node model.ProxyNode, timeout time.Duration) (pinned model.ProxyNode, entry serverEntry, err error) {
+func PinNodeServer(ctx context.Context, servers *engine.ServerResolver, fakeIPRanges []string, node model.ProxyNode, timeout time.Duration) (pinned model.ProxyNode, entry ServerEntry, err error) {
+	if timeout <= 0 {
+		timeout = minResolveTimeout
+	}
 	host := strings.TrimSpace(fmt.Sprint(nonNilValue(node.Config["server"])))
 	if host == "" {
 		host = strings.TrimSpace(node.Server)
 	}
 	if host == "" {
-		return node, serverEntry{}, nil
+		return node, ServerEntry{}, nil
 	}
 	extraFakeIPs := engine.ParseFakeIPPrefixes(fakeIPRanges)
 	if ip, ipErr := netip.ParseAddr(strings.Trim(host, "[]")); ipErr == nil {
 		if engine.IsFakeIP(ip.Unmap(), extraFakeIPs) {
-			return node, serverEntry{}, &engine.ResolveError{
+			return node, ServerEntry{}, &engine.ResolveError{
 				Cause: model.ResolveCauseFakeIP,
 				Err:   errors.New("node server is a fake-ip address"),
 			}
 		}
-		return node, serverEntry{}, nil
+		return node, ServerEntry{}, nil
 	}
 	canPin := !nodes.PinLosesTLSName(node.Config)
 	rctx, cancel := context.WithTimeout(ctx, timeout)
@@ -71,7 +74,7 @@ func pinNodeServer(ctx context.Context, servers *engine.ServerResolver, fakeIPRa
 	if servers != nil {
 		res, err := servers.Resolve(rctx, host)
 		if err != nil {
-			return node, serverEntry{}, err
+			return node, ServerEntry{}, err
 		}
 		if len(res.IPs) > 0 {
 			ips := make([]string, 0, len(res.IPs))
@@ -79,11 +82,11 @@ func pinNodeServer(ctx context.Context, servers *engine.ServerResolver, fakeIPRa
 				ips = append(ips, addr.String())
 			}
 			if !canPin {
-				return node, serverEntry{IPs: ips}, nil
+				return node, ServerEntry{IPs: ips}, nil
 			}
 			ip := chooseServerIP(res.IPs, fmt.Sprint(nonNilValue(node.Config["ip-version"])))
 			node.Config = nodes.PinServer(node.Config, ip.String(), host)
-			return node, serverEntry{IPs: ips}, nil
+			return node, ServerEntry{IPs: ips}, nil
 		}
 		if res.Host != "" && !strings.EqualFold(res.Host, host) {
 			targetHost = res.Host
@@ -94,7 +97,7 @@ func pinNodeServer(ctx context.Context, servers *engine.ServerResolver, fakeIPRa
 	// host TUN/Fake-IP pollution via the system resolver.
 	realIPs, filtered, err := guardSystemFakeIP(rctx, targetHost, extraFakeIPs)
 	if err != nil {
-		return node, serverEntry{}, err
+		return node, ServerEntry{}, err
 	}
 	if filtered > 0 && len(realIPs) > 0 {
 		ips := make([]string, 0, len(realIPs))
@@ -105,15 +108,15 @@ func pinNodeServer(ctx context.Context, servers *engine.ServerResolver, fakeIPRa
 			ip := chooseServerIP(realIPs, fmt.Sprint(nonNilValue(node.Config["ip-version"])))
 			node.Config = nodes.PinServer(node.Config, ip.String(), host)
 		} else if !strings.EqualFold(targetHost, host) {
-			return node, serverEntry{Host: targetHost, IPs: ips}, nil
+			return node, ServerEntry{Host: targetHost, IPs: ips}, nil
 		}
-		return node, serverEntry{IPs: ips}, nil
+		return node, ServerEntry{IPs: ips}, nil
 	}
 	if servers != nil && !strings.EqualFold(targetHost, host) && canPin {
 		node.Config = nodes.PinServer(node.Config, targetHost, host)
-		return node, serverEntry{Host: targetHost}, nil
+		return node, ServerEntry{Host: targetHost}, nil
 	}
-	return node, serverEntry{}, nil
+	return node, ServerEntry{}, nil
 }
 
 func guardSystemFakeIP(ctx context.Context, host string, extra []netip.Prefix) ([]netip.Addr, int, error) {
@@ -131,16 +134,16 @@ func guardSystemFakeIP(ctx context.Context, host string, extra []netip.Prefix) (
 	return real, filtered, nil
 }
 
-// serverEntry is what the node entry item should report after pinning: the
+// ServerEntry is what the node entry item should report after pinning: the
 // resolved addresses, or the host the kernel dials when only a hosts domain
 // mapping applied. The zero value keeps the node's own server.
-type serverEntry struct {
+type ServerEntry struct {
 	Host string
 	IPs  []string
 }
 
-// batchServer returns the server and addresses for engine.Batch.
-func (e serverEntry) batchServer(original string) (string, []string) {
+// BatchServer returns the server and addresses for engine.Batch.
+func (e ServerEntry) BatchServer(original string) (string, []string) {
 	if e.Host != "" {
 		return e.Host, e.IPs
 	}

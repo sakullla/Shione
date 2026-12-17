@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tideecho/tideecho/internal/model"
@@ -137,14 +138,25 @@ type Batch struct {
 	Selected  []string
 }
 
+// DynamicSpeedURL is the sentinel download URL indicating dynamic selection
+// from a configured pool of speed targets (koipy / MiaoSpeed DYNAMIC:ALL).
+const DynamicSpeedURL = "DYNAMIC:ALL"
+
+// IsDynamicSpeedURL reports whether raw is the DYNAMIC:ALL pool sentinel.
+func IsDynamicSpeedURL(raw string) bool {
+	return strings.EqualFold(strings.TrimSpace(raw), DynamicSpeedURL)
+}
+
 // Engine holds detector configuration and compiled scripts. Once configured, it
 // can run concurrent batches with independent node paths and measurement state.
 type Engine struct {
 	Config  Config
 	Scripts []model.Script
 
-	registry     map[string]scriptEntry
-	customProbes map[string]model.CustomProbe
+	registry          map[string]scriptEntry
+	customProbes      map[string]model.CustomProbe
+	downloadTargetSeq atomic.Uint64
+	uploadTargetSeq   atomic.Uint64
 }
 
 // New creates an Engine. Scripts are offered only when Enabled is true;
@@ -581,6 +593,34 @@ func (e *Engine) targets(purpose targetPurpose) []*Target {
 		}
 	}
 	return out
+}
+
+// speedTargets returns all valid targets for a bandwidth purpose rotated by
+// the per-purpose round-robin counter so multi-target pools spread load evenly
+// across nodes while preserving single-target behavior when only one target exists.
+func (e *Engine) speedTargets(purpose targetPurpose) []*Target {
+	list := e.targets(purpose)
+	if len(list) <= 1 {
+		return list
+	}
+	var seq uint64
+	switch purpose {
+	case PurposeDownload:
+		seq = e.downloadTargetSeq.Add(1) - 1
+	case PurposeUpload:
+		seq = e.uploadTargetSeq.Add(1) - 1
+	default:
+		return list
+	}
+	start := int(seq % uint64(len(list)))
+	if start == 0 {
+		return list
+	}
+	rotated := make([]*Target, len(list))
+	for i := range list {
+		rotated[i] = list[(start+i)%len(list)]
+	}
+	return rotated
 }
 
 // findServiceTarget resolves the configured target for a service item.
