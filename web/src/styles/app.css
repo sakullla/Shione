@@ -44,6 +44,32 @@
   --info-soft: rgba(37, 99, 235, 0.10);
   --info-line: rgba(37, 99, 235, 0.26);
 
+  /* Calibrated 6-tier speed heatmap tokens (aligned 1:1 with internal/report/theme.go) */
+  --heat-s0-bg: #eef2f6;
+  --heat-s0-fg: #334155;
+  --heat-s0-bar: #94a3b8;
+  --heat-s0-top: #64748b;
+  --heat-s1-bg: #dff2fe;
+  --heat-s1-fg: #075985;
+  --heat-s1-bar: #38bdf8;
+  --heat-s1-top: #0284c7;
+  --heat-s2-bg: #d1fae5;
+  --heat-s2-fg: #065f46;
+  --heat-s2-bar: #34d399;
+  --heat-s2-top: #059669;
+  --heat-s3-bg: #fef08a;
+  --heat-s3-fg: #713f12;
+  --heat-s3-bar: #fbbf24;
+  --heat-s3-top: #d97706;
+  --heat-s4-bg: #fed7aa;
+  --heat-s4-fg: #7c2d12;
+  --heat-s4-bar: #fb923c;
+  --heat-s4-top: #ea580c;
+  --heat-s5-bg: #fec3d2;
+  --heat-s5-fg: #881337;
+  --heat-s5-bar: #f43f6e;
+  --heat-s5-top: #c81e4b;
+
   /* Crisp layered crystal elevation */
   --highlight-top: rgba(255, 255, 255, 0.92);
   --shadow-xs: 0 1px 2px rgba(15, 27, 56, 0.04), 0 1px 1px rgba(15, 27, 56, 0.02);
@@ -101,6 +127,32 @@
   --info: #60a5fa;
   --info-soft: rgba(96, 165, 250, 0.14);
   --info-line: rgba(96, 165, 250, 0.30);
+
+  /* Dark-calibrated 6-tier speed heatmap tokens */
+  --heat-s0-bg: #162132;
+  --heat-s0-fg: #cbd5e1;
+  --heat-s0-bar: #64748b;
+  --heat-s0-top: #94a3b8;
+  --heat-s1-bg: #0c2d44;
+  --heat-s1-fg: #7dd3fc;
+  --heat-s1-bar: #38bdf8;
+  --heat-s1-top: #bae6fd;
+  --heat-s2-bg: #083429;
+  --heat-s2-fg: #6ee7b7;
+  --heat-s2-bar: #34d399;
+  --heat-s2-top: #a7f3d0;
+  --heat-s3-bg: #362609;
+  --heat-s3-fg: #fde047;
+  --heat-s3-bar: #fbbf24;
+  --heat-s3-top: #fef08a;
+  --heat-s4-bg: #3d200c;
+  --heat-s4-fg: #fdba74;
+  --heat-s4-bar: #fb923c;
+  --heat-s4-top: #fed7aa;
+  --heat-s5-bg: #44132a;
+  --heat-s5-fg: #f9a8d4;
+  --heat-s5-bar: #f472b6;
+  --heat-s5-top: #fbcfe8;
 
   --highlight-top: rgba(186, 230, 253, 0.085);
   --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.32);

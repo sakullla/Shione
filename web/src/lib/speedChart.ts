@@ -1,5 +1,11 @@
 // Pure data normalization & geometry helpers for the interactive SVG SpeedChart.
 
+import {
+  mbpsToDisplayValue,
+  normalizeSpeedUnit,
+  type SpeedUnit,
+} from "./speedUnit.ts";
+
 export interface RawSample {
   offset: number;
   value: number;
@@ -33,7 +39,9 @@ export interface SpeedSeries {
   points: NormalizedPoint[];
   avgMbps: number;
   peakMbps: number;
+  minMbps: number;
   stddevMbps: number | null;
+  durationSec: number;
   threads: number;
   payloadBytes: number;
 }
@@ -57,7 +65,7 @@ function toSeconds(offset: number, fallbackIdx: number): number {
 export function normalizeSpeedSeries(
   m?: SpeedMeasurementLike | null
 ): SpeedSeries | null {
-  if (!m || !Array.isArray(m.samples) || m.samples.length < 2) {
+  if (!m || !Array.isArray(m.samples) || m.samples.length < 1) {
     return null;
   }
   // Failed, timed-out, restricted, or value-less speed measurements must degrade
@@ -79,10 +87,14 @@ export function normalizeSpeedSeries(
       mbps,
     });
   }
-  if (points.length < 2) return null;
+  if (points.length < 1) return null;
   points.sort((a, b) => a.sec - b.sec);
 
   const sampleMax = points.reduce((acc, p) => Math.max(acc, p.mbps), 0);
+  const sampleMin = points.reduce(
+    (acc, p) => Math.min(acc, p.mbps),
+    points[0].mbps
+  );
   const sampleAvg =
     points.reduce((acc, p) => acc + p.mbps, 0) / points.length;
 
@@ -100,16 +112,30 @@ export function normalizeSpeedSeries(
         ? Math.max(toMbps(m.stats.max, m.unit), sampleMax)
         : sampleMax;
 
+  const minMbps =
+    m.stats &&
+    typeof m.stats.min === "number" &&
+    Number.isFinite(m.stats.min) &&
+    m.stats.min >= 0 &&
+    (m.stats.min > 0 || sampleMin === 0)
+      ? Math.min(toMbps(m.stats.min, m.unit), sampleMin)
+      : sampleMin;
+
   const stddevMbps =
     m.stats && typeof m.stats.stddev === "number" && Number.isFinite(m.stats.stddev) && m.stats.stddev >= 0
       ? toMbps(m.stats.stddev, m.unit)
       : null;
 
+  const lastSec = points[points.length - 1].sec;
+  const durationSec = lastSec > 0 ? Number(lastSec.toFixed(1)) : points.length;
+
   return {
     points,
     avgMbps,
     peakMbps,
+    minMbps,
     stddevMbps,
+    durationSec,
     threads: m.threads && m.threads > 0 ? Math.floor(m.threads) : 1,
     payloadBytes:
       typeof m.payload_bytes === "number" && m.payload_bytes > 0
@@ -126,7 +152,8 @@ export interface ChartBounds {
 }
 
 export function computeChartBounds(
-  seriesList: readonly (SpeedSeries | null | undefined)[]
+  seriesList: readonly (SpeedSeries | null | undefined)[],
+  speedUnit?: SpeedUnit
 ): ChartBounds {
   let minSec = Infinity;
   let maxSec = 0;
@@ -143,16 +170,28 @@ export function computeChartBounds(
   }
 
   if (!Number.isFinite(minSec)) minSec = 0;
-  if (maxSec <= minSec) maxSec = minSec + 1;
+  if (maxSec <= minSec) {
+    if (minSec > 0) {
+      minSec = 0;
+    } else {
+      maxSec = minSec + 1;
+    }
+  }
 
-  // Nice rounded upper bound for Y axis (at least 1 Mbps)
-  const padded = rawMax <= 0 ? 10 : rawMax * 1.15;
+  // When a display unit is provided (e.g. MB/s), compute nice rounded ticks in
+  // display space and convert back to internal Mbps so Y-axis labels stay clean.
+  const unit = speedUnit ? normalizeSpeedUnit(speedUnit) : "Mbps";
+  const rawDisplayMax =
+    unit === "MB/s" ? mbpsToDisplayValue(rawMax, "MB/s") : rawMax;
+  const minDisplayCeil = unit === "MB/s" ? 1 : 1;
+  const padded = rawDisplayMax <= 0 ? (unit === "MB/s" ? 2 : 10) : rawDisplayMax * 1.15;
   const magnitude = Math.pow(10, Math.floor(Math.log10(padded)));
   const normalized = padded / magnitude;
   const step =
     normalized <= 1.2 ? 1.2 : normalized <= 2 ? 2 : normalized <= 5 ? 5 : 10;
-  const maxMbps = Math.max(1, Number((step * magnitude).toFixed(2)));
-  const yTicks = [0, Number((maxMbps / 2).toFixed(1)), Number(maxMbps.toFixed(1))];
+  const maxDisplay = Math.max(minDisplayCeil, Number((step * magnitude).toFixed(2)));
+  const maxMbps = unit === "MB/s" ? Number((maxDisplay * 8).toFixed(4)) : maxDisplay;
+  const yTicks = [0, Number((maxMbps / 2).toFixed(4)), Number(maxMbps.toFixed(4))];
 
   return { minSec, maxSec, maxMbps, yTicks };
 }
@@ -164,6 +203,8 @@ export function buildSvgPath(
 ): {
   linePath: string;
   areaPath: string;
+  splinePath: string;
+  splineAreaPath: string;
   coords: { x: number; y: number; sec: number; mbps: number }[];
 } {
   const secSpan = Math.max(0.001, bounds.maxSec - bounds.minSec);
@@ -182,14 +223,52 @@ export function buildSvgPath(
   });
 
   if (coords.length === 0) {
-    return { linePath: "", areaPath: "", coords: [] };
+    return {
+      linePath: "",
+      areaPath: "",
+      splinePath: "",
+      splineAreaPath: "",
+      coords: [],
+    };
+  }
+
+  const baselineY = Number((plot.y + plot.height).toFixed(2));
+  if (coords.length === 1) {
+    const pt = coords[0];
+    const x0 = Number(plot.x.toFixed(2));
+    const x1 = Number((plot.x + plot.width).toFixed(2));
+    const linePath = `M${x0},${pt.y} L${x1},${pt.y}`;
+    const areaPath = `${linePath} L${x1},${baselineY} L${x0},${baselineY} Z`;
+    return {
+      linePath,
+      areaPath,
+      splinePath: linePath,
+      splineAreaPath: areaPath,
+      coords,
+    };
   }
 
   const linePath = coords
     .map((c, idx) => `${idx === 0 ? "M" : "L"}${c.x},${c.y}`)
     .join(" ");
-  const baselineY = Number((plot.y + plot.height).toFixed(2));
   const areaPath = `${linePath} L${coords[coords.length - 1].x},${baselineY} L${coords[0].x},${baselineY} Z`;
 
-  return { linePath, areaPath, coords };
+  // Smooth clamped Catmull-Rom spline clamped within [plot.y, baselineY]
+  const clampY = (y: number) =>
+    Number(Math.max(plot.y, Math.min(baselineY, y)).toFixed(2));
+  let splinePath = `M${coords[0].x},${coords[0].y}`;
+  for (let i = 0; i < coords.length - 1; i++) {
+    const p0 = coords[Math.max(0, i - 1)];
+    const p1 = coords[i];
+    const p2 = coords[i + 1];
+    const p3 = coords[Math.min(coords.length - 1, i + 2)];
+    const cp1x = Number((p1.x + (p2.x - p0.x) / 6).toFixed(2));
+    const cp1y = clampY(p1.y + (p2.y - p0.y) / 6);
+    const cp2x = Number((p2.x - (p3.x - p1.x) / 6).toFixed(2));
+    const cp2y = clampY(p2.y - (p3.y - p1.y) / 6);
+    splinePath += ` C${cp1x},${cp1y} ${cp2x},${cp2y} ${p2.x},${p2.y}`;
+  }
+  const splineAreaPath = `${splinePath} L${coords[coords.length - 1].x},${baselineY} L${coords[0].x},${baselineY} Z`;
+
+  return { linePath, areaPath, splinePath, splineAreaPath, coords };
 }

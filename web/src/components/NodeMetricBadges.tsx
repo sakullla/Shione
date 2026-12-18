@@ -1,5 +1,11 @@
 import React from "react";
 import { formatMetricCell, readableReason, type Tone } from "@/lib/format";
+import {
+  DEFAULT_SPEED_UNIT,
+  formatSpeedNumber,
+  speedHeatTier,
+  type SpeedUnit,
+} from "@/lib/speedUnit";
 import type { Measurement } from "@/types/api";
 
 export interface ColumnPeaks {
@@ -105,63 +111,112 @@ export function LatencyBadge({
   );
 }
 
+export function SpeedHeatBadge({
+  mbps,
+  speedUnit = DEFAULT_SPEED_UNIT,
+  isPeak = false,
+  compact = false,
+}: {
+  mbps: number;
+  speedUnit?: SpeedUnit;
+  isPeak?: boolean;
+  compact?: boolean;
+}) {
+  const tier = speedHeatTier(mbps);
+  const numStr = formatSpeedNumber(mbps, speedUnit);
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-md font-semibold leading-none tabular-nums ${
+        compact ? "px-1.5 py-0.5 text-[11px]" : "px-2 py-1 text-[12px]"
+      }`}
+      style={{
+        backgroundColor: `var(--heat-s${tier}-bg)`,
+        color: `var(--heat-s${tier}-fg)`,
+      }}
+    >
+      {isPeak && (
+        <span
+          aria-hidden="true"
+          className="h-1.5 w-1.5 shrink-0 rounded-full"
+          style={{ backgroundColor: `var(--heat-s${tier}-top)` }}
+        />
+      )}
+      <span>
+        {numStr}
+        <span className="ml-0.5 text-[10px] font-medium opacity-80">
+          {speedUnit}
+        </span>
+      </span>
+    </span>
+  );
+}
+
 export function BandwidthBar({
   mbps,
   maxMbps,
   direction = "download",
   threads,
+  speedUnit = DEFAULT_SPEED_UNIT,
+  showThreads = false,
   compact = false,
 }: {
   mbps: number;
   maxMbps: number;
   direction?: "download" | "upload";
   threads?: number;
+  speedUnit?: SpeedUnit;
+  showThreads?: boolean;
   compact?: boolean;
 }) {
-  const label = mbps >= 100 ? mbps.toFixed(0) : mbps.toFixed(1);
+  const label = formatSpeedNumber(mbps, speedUnit);
   const pct =
     maxMbps > 0 ? Math.max(8, Math.min(100, Math.round((mbps / maxMbps) * 100))) : 50;
   const isPeak = maxMbps > 0 && mbps >= maxMbps * 0.995 && mbps > 0;
-  const tone: Tone = mbps >= 50 ? "ok" : mbps >= 10 ? "info" : "warn";
+  const tier = speedHeatTier(mbps);
   const fillStyle =
     direction === "upload"
       ? {
           width: `${pct}%`,
-          background: "linear-gradient(90deg, var(--ok), var(--brand-2))",
+          background: `var(--heat-s${tier}-bar)`,
         }
       : {
           width: `${pct}%`,
-          background: "linear-gradient(90deg, var(--brand), var(--brand-2))",
+          background: `var(--heat-s${tier}-bar)`,
         };
 
   return (
     <div
-      className={`inline-flex flex-col gap-1.5 tabular-nums ${
-        compact ? "min-w-[82px]" : "min-w-[104px]"
+      className={`inline-flex flex-col gap-1 tabular-nums ${
+        compact ? "min-w-[78px]" : "min-w-[96px]"
       }`}
     >
       <div className="flex items-center gap-1 leading-none">
         {isPeak && (
           <span
             aria-hidden="true"
-            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--brand)] shadow-[0_0_6px_var(--brand)]"
+            className="h-1.5 w-1.5 shrink-0 rounded-full"
+            style={{ backgroundColor: `var(--heat-s${tier}-top)` }}
           />
         )}
         <span
-          className={`text-[12px] font-semibold ${
-            isPeak ? "text-[var(--brand-ink)]" : TONE_TEXT[tone]
-          }`}
+          className="rounded px-1.5 py-0.5 text-[12px] font-semibold"
+          style={{
+            backgroundColor: `var(--heat-s${tier}-bg)`,
+            color: `var(--heat-s${tier}-fg)`,
+          }}
         >
           {label}
-          <span className="ml-0.5 text-[10px] font-medium opacity-75">Mbps</span>
+          <span className="ml-0.5 text-[10px] font-medium opacity-80">
+            {speedUnit}
+          </span>
         </span>
-        {(threads ?? 0) > 1 && (
+        {showThreads && (threads ?? 0) > 1 && (
           <span className="rounded-full border border-[var(--line)] bg-[var(--surface-2)] px-1.5 py-px font-mono text-[9px] font-semibold text-[var(--muted)]">
             {threads}T
           </span>
         )}
       </div>
-      <span className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-3)]/70">
+      <span className="h-1 w-full overflow-hidden rounded-full bg-[var(--surface-3)]/70">
         <span
           className="block h-full rounded-full transition-[width] duration-300"
           style={fillStyle}
@@ -174,13 +229,15 @@ export function BandwidthBar({
 export function MetricCellView({
   measurement,
   peaks,
+  speedUnit = DEFAULT_SPEED_UNIT,
   compact = false,
 }: {
   measurement?: Measurement | null;
   peaks?: ColumnPeaks;
+  speedUnit?: SpeedUnit;
   compact?: boolean;
 }) {
-  const cell = formatMetricCell(measurement);
+  const cell = formatMetricCell(measurement, { speedUnit });
   const titleText = cell.sub || readableReason(measurement) || undefined;
 
   if (
@@ -215,6 +272,7 @@ export function MetricCellView({
             maxMbps={maxRef}
             direction={isUp ? "upload" : "download"}
             threads={measurement.threads}
+            speedUnit={speedUnit}
             compact={compact}
           />
         </div>

@@ -7,22 +7,63 @@ import {
 } from "./speedChart.ts";
 
 describe("normalizeSpeedSeries", () => {
-  it("returns null when samples are missing or fewer than 2 valid points", () => {
+  it("returns null when samples are missing or have zero valid points", () => {
     assert.equal(normalizeSpeedSeries(null), null);
     assert.equal(normalizeSpeedSeries({ samples: [] }), null);
     assert.equal(
-      normalizeSpeedSeries({ samples: [{ offset: 1e9, value: 50 }] }),
-      null
-    );
-    assert.equal(
       normalizeSpeedSeries({
-        samples: [
-          { offset: 1e9, value: Number.NaN },
-          { offset: 2e9, value: 40 },
-        ],
+        samples: [{ offset: 1e9, value: Number.NaN }],
       }),
       null
     );
+  });
+
+  it("supports 1-point series with minMbps, durationSec, and valid flat SVG geometry", () => {
+    const one = normalizeSpeedSeries({
+      status: "success",
+      unit: "Mbps",
+      has_value: true,
+      value: 80,
+      samples: [{ offset: 1_000_000_000, value: 80 }],
+    });
+    assert.ok(one);
+    assert.equal(one.points.length, 1);
+    assert.equal(one.avgMbps, 80);
+    assert.equal(one.peakMbps, 80);
+    assert.equal(one.minMbps, 80);
+    assert.equal(one.durationSec, 1);
+
+    const boundsMBs = computeChartBounds([one], "MB/s");
+    assert.ok(boundsMBs.maxMbps >= 80);
+    assert.equal(boundsMBs.minSec, 0);
+    assert.equal(boundsMBs.maxSec, 1);
+
+    const built = buildSvgPath(one.points, boundsMBs, {
+      x: 40,
+      y: 12,
+      width: 300,
+      height: 100,
+    });
+    assert.equal(built.coords.length, 1);
+    assert.ok(!built.linePath.includes("NaN"));
+    assert.ok(!built.splinePath.includes("NaN"));
+    assert.ok(!built.areaPath.includes("NaN"));
+
+    // Also filters NaN out when 1 valid sample remains
+    const filteredOne = normalizeSpeedSeries({
+      status: "success",
+      unit: "Mbps",
+      has_value: true,
+      value: 40,
+      samples: [
+        { offset: 1e9, value: Number.NaN },
+        { offset: 2e9, value: 40 },
+      ],
+    });
+    assert.ok(filteredOne);
+    assert.equal(filteredOne.points.length, 1);
+    assert.equal(filteredOne.minMbps, 40);
+    assert.equal(filteredOne.durationSec, 2);
   });
 
   it("returns null for failed, restricted, timeout, or has_value=false measurements even with >= 2 samples", () => {
@@ -89,6 +130,8 @@ describe("normalizeSpeedSeries", () => {
     ]);
     assert.equal(series.avgMbps, 120.5);
     assert.equal(series.peakMbps, 140);
+    assert.equal(series.minMbps, 95);
+    assert.equal(series.durationSec, 3);
     assert.equal(series.stddevMbps, 18.4);
     assert.equal(series.threads, 4);
     assert.equal(series.payloadBytes, 52428800);

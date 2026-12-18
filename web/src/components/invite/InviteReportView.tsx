@@ -40,6 +40,7 @@ import {
   buildPngReportUrl,
   computeFallbackTotalPages,
 } from "@/lib/pngReport";
+import { DEFAULT_SPEED_UNIT, type SpeedUnit } from "@/lib/speedUnit";
 import { getTelegramBridge, haptic } from "@/lib/telegram";
 import type { TaskStreamMode } from "@/lib/taskStream";
 import { computeColumnPeaks } from "@/components/NodeMetricBadges";
@@ -65,7 +66,14 @@ import {
   describeInviteError,
   type InviteErrorInfo,
 } from "@/components/invite/InviteStates";
-import type { InviteContext, TaskResult, TaskStatus } from "@/types/api";
+import type {
+  InviteContext,
+  ReportColorPreset,
+  ReportStyle,
+  SingleNodeView,
+  TaskResult,
+  TaskStatus,
+} from "@/types/api";
 
 type InviteReportTab = "png" | "table" | "compare" | "topology";
 
@@ -118,8 +126,20 @@ export function InviteReportView({
   const [activeBackendTab, setActiveBackendTab] = useState<string>("");
   const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
 
+  // Global report display speed unit (synced across table, KPI, SpeedChart, CSV & PNG Studio)
+  const [speedUnit, setSpeedUnit] = useState<SpeedUnit>(DEFAULT_SPEED_UNIT);
+
   // PNG Studio state
   const [pngTheme, setPngTheme] = useState<string>(theme);
+  const [pngStyle, setPngStyle] = useState<ReportStyle>("modern");
+  const [pngSingleNodeView, setPngSingleNodeView] =
+    useState<SingleNodeView>("card");
+  const [pngColorPreset, setPngColorPreset] =
+    useState<ReportColorPreset>("default");
+  const [pngWatermarkEnabled, setPngWatermarkEnabled] =
+    useState<boolean>(false);
+  const [pngWatermarkText, setPngWatermarkText] = useState<string>("");
+  const [pngWatermarkOpacity, setPngWatermarkOpacity] = useState<number>(10);
   const [pngScale, setPngScale] = useState<number>(2);
   const [pngSortBy, setPngSortBy] = useState<string>("");
   const [pngMaskIP, setPngMaskIP] = useState<boolean>(false);
@@ -130,6 +150,7 @@ export function InviteReportView({
     title: "",
     brand: "",
     footer: "",
+    watermarkText: "",
   });
   const [pngHideCols, setPngHideCols] = useState<string[]>([]);
   const [pngPageSize, setPngPageSize] = useState<number>(0);
@@ -190,11 +211,13 @@ export function InviteReportView({
           title: pngTitle.trim(),
           brand: pngBrand.trim(),
           footer: pngFooter.trim(),
+          watermarkText: pngWatermarkText.trim(),
         };
         if (
           prev.title === next.title &&
           prev.brand === next.brand &&
-          prev.footer === next.footer
+          prev.footer === next.footer &&
+          prev.watermarkText === next.watermarkText
         ) {
           return prev;
         }
@@ -202,7 +225,7 @@ export function InviteReportView({
       });
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [pngTitle, pngBrand, pngFooter]);
+  }, [pngTitle, pngBrand, pngFooter, pngWatermarkText]);
 
   // Keep activeBackend valid when result arrives
   const activeBackend = useMemo(() => {
@@ -345,6 +368,15 @@ export function InviteReportView({
       `/v1/telegram/invites/${encodeURIComponent(cleanId)}/report.png`,
       {
         theme: pngTheme,
+        style: pngStyle,
+        speedUnit,
+        singleNodeView: pngSingleNodeView,
+        colorPreset: pngColorPreset,
+        watermarkEnabled: pngWatermarkEnabled,
+        watermarkText: pngWatermarkEnabled
+          ? debouncedPngText.watermarkText
+          : undefined,
+        watermarkOpacity: pngWatermarkEnabled ? pngWatermarkOpacity : undefined,
         scale: pngScale,
         lang,
         maskIP: pngMaskIP,
@@ -362,6 +394,12 @@ export function InviteReportView({
     cleanId,
     isTaskTerminal,
     pngTheme,
+    pngStyle,
+    speedUnit,
+    pngSingleNodeView,
+    pngColorPreset,
+    pngWatermarkEnabled,
+    pngWatermarkOpacity,
     pngScale,
     lang,
     pngMaskIP,
@@ -562,7 +600,7 @@ export function InviteReportView({
                   onClick={() => {
                     downloadTextFile(
                       `shione-invite-${cleanId.slice(0, 8)}.csv`,
-                      buildCSV(result),
+                      buildCSV(result, speedUnit),
                       "text/csv;charset=utf-8"
                     );
                   }}
@@ -605,6 +643,8 @@ export function InviteReportView({
         isActive={isTaskActive}
         pending={kpiPending}
         fallbackTotalNodes
+        speedUnit={speedUnit}
+        onSpeedUnitChange={setSpeedUnit}
       />
 
       {/* View Switcher + Multi-Backend Tabs */}
@@ -711,6 +751,29 @@ export function InviteReportView({
             setPngTheme(v);
             setPngPage(1);
           }}
+          pngStyle={pngStyle}
+          onPngStyleChange={(v) => {
+            setPngStyle(v);
+            setPngPage(1);
+          }}
+          pngSpeedUnit={speedUnit}
+          onPngSpeedUnitChange={setSpeedUnit}
+          pngSingleNodeView={pngSingleNodeView}
+          onPngSingleNodeViewChange={(v) => {
+            setPngSingleNodeView(v);
+            setPngPage(1);
+          }}
+          isSingleNode={
+            (result?.node_order?.length || taskStatus?.progress?.nodes_total || 0) === 1
+          }
+          pngColorPreset={pngColorPreset}
+          onPngColorPresetChange={setPngColorPreset}
+          pngWatermarkEnabled={pngWatermarkEnabled}
+          onPngWatermarkEnabledChange={setPngWatermarkEnabled}
+          pngWatermarkText={pngWatermarkText}
+          onPngWatermarkTextChange={setPngWatermarkText}
+          pngWatermarkOpacity={pngWatermarkOpacity}
+          onPngWatermarkOpacityChange={setPngWatermarkOpacity}
           pngScale={pngScale}
           onPngScaleChange={(v) => {
             setPngScale(v);
@@ -785,6 +848,8 @@ export function InviteReportView({
             }}
             onSortDirChange={setSortDir}
             onSelectNode={setDrawerNodeId}
+            speedUnit={speedUnit}
+            onSpeedUnitChange={setSpeedUnit}
             counts={{
               all: rows.length,
               healthy: kpis.healthy,
@@ -832,6 +897,8 @@ export function InviteReportView({
               setActiveBackendTab(bid);
               setDrawerNodeId(nodeId);
             }}
+            speedUnit={speedUnit}
+            onSpeedUnitChange={setSpeedUnit}
             counts={compareCounts}
           />
         )}
@@ -860,6 +927,8 @@ export function InviteReportView({
         backendNames={result?.backend_names}
         activeBackend={activeBackend}
         onSelectBackend={hasMultiBackend ? setActiveBackendTab : undefined}
+        speedUnit={speedUnit}
+        onSpeedUnitChange={setSpeedUnit}
       />
 
       {/* Shared Fullscreen PNG Lightbox */}

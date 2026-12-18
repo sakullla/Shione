@@ -148,4 +148,16 @@ describe("koipy and compat validation error translations", () => {
       /connection token is required/i
     );
   });
+
+  it("translates report preference enum validation errors", () => {
+    setLang("zh");
+    assert.match(friendlyMessage("speed_unit: must be MB/s or Mbps"), /MB\/s.*Mbps/);
+    assert.match(friendlyMessage("style: must be modern, classic, or minimal"), /现代热力/);
+    assert.match(friendlyMessage("single_node_view: must be card or table"), /详单卡片/);
+
+    setLang("en");
+    assert.match(friendlyMessage("speed_unit: must be MB/s or Mbps"), /Speed unit must be MB\/s or Mbps/);
+    assert.match(friendlyMessage("style: must be modern, classic, or minimal"), /Report style must be modern, classic, or minimal/);
+    assert.match(friendlyMessage("single_node_view: must be card or table"), /Single-node view must be card or table/);
+  });
 });

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildPngReportUrl,
   computeFallbackTotalPages,
+  mergeReportPrefsForSave,
   parsePngPaginationHeaders,
   shouldClampPageToFirst,
 } from "./pngReport.ts";
@@ -50,6 +51,79 @@ describe("buildPngReportUrl", () => {
     assert.equal(parsed.searchParams.get("view"), "topology");
     assert.equal(parsed.searchParams.get("page"), "1");
     assert.equal(parsed.searchParams.get("page_size"), "0");
+  });
+
+  it("forwards style, speed_unit, single_node_view, color_preset, and watermark query params", () => {
+    const url = buildPngReportUrl("/v1/tasks/t_2/report.png", {
+      theme: "ocean",
+      scale: 2,
+      lang: "en",
+      maskIP: true,
+      hideColumns: ["speed_max", "speed_series"],
+      page: 1,
+      pageSize: 0,
+      style: "classic",
+      speedUnit: "MB/s",
+      singleNodeView: "table",
+      colorPreset: "vivid",
+      watermarkEnabled: true,
+      watermarkText: "Shione Lab",
+      watermarkOpacity: 15,
+    });
+    const parsed = new URL(url, "http://localhost");
+    assert.equal(parsed.searchParams.get("style"), "classic");
+    assert.equal(parsed.searchParams.get("speed_unit"), "MB/s");
+    assert.equal(parsed.searchParams.get("single_node_view"), "table");
+    assert.equal(parsed.searchParams.get("color_preset"), "vivid");
+    assert.equal(parsed.searchParams.get("watermark_enabled"), "true");
+    assert.equal(parsed.searchParams.get("watermark_text"), "Shione Lab");
+    assert.equal(parsed.searchParams.get("watermark_opacity"), "15");
+    assert.equal(parsed.searchParams.get("hide_columns"), "speed_max,speed_series");
+
+    // SharePage omits watermark options so query params stay clean
+    const shareUrl = buildPngReportUrl("/v1/shares/tok/report.png", {
+      theme: "light",
+      scale: 2,
+      lang: "zh",
+      maskIP: true,
+      hideColumns: [],
+      page: 1,
+      pageSize: 0,
+      style: "modern",
+      speedUnit: "Mbps",
+    });
+    const shareParsed = new URL(shareUrl, "http://localhost");
+    assert.equal(shareParsed.searchParams.get("watermark_enabled"), null);
+    assert.equal(shareParsed.searchParams.get("watermark_text"), null);
+    assert.equal(shareParsed.searchParams.get("watermark_opacity"), null);
+  });
+
+  it("mergeReportPrefsForSave preserves unrelated existing report_prefs fields", () => {
+    const merged = mergeReportPrefsForSave(
+      {
+        theme: "light",
+        latency_thresholds: [80, 180, 320],
+        speed_thresholds: [20, 80, 200],
+        view_mode: "matrix",
+        watermark_enabled: true,
+        watermark_text: "KeepMe",
+      },
+      {
+        theme: "dark",
+        style: "classic",
+        speed_unit: "MB/s",
+        single_node_view: "table",
+      }
+    );
+    assert.equal(merged.theme, "dark");
+    assert.equal(merged.style, "classic");
+    assert.equal(merged.speed_unit, "MB/s");
+    assert.equal(merged.single_node_view, "table");
+    assert.deepEqual(merged.latency_thresholds, [80, 180, 320]);
+    assert.deepEqual(merged.speed_thresholds, [20, 80, 200]);
+    assert.equal(merged.view_mode, "matrix");
+    assert.equal(merged.watermark_enabled, true);
+    assert.equal(merged.watermark_text, "KeepMe");
   });
 
   it("returns empty string when basePath is empty", () => {

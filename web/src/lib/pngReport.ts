@@ -14,9 +14,53 @@ export interface PngReportUrlOptions {
   pageSize: number;
   viewMode?: PngViewMode;
   sortBy?: string;
+  style?: string;
+  speedUnit?: string;
+  singleNodeView?: string;
+  colorPreset?: string;
+  watermarkEnabled?: boolean;
+  watermarkText?: string;
+  watermarkOpacity?: number;
   title?: string;
   brand?: string;
   footer?: string;
+}
+
+export interface ReportPrefsLike {
+  scale?: number;
+  theme?: string;
+  style?: string;
+  speed_unit?: string;
+  single_node_view?: string;
+  title?: string;
+  brand?: string;
+  footer?: string;
+  hide_columns?: string[];
+  sort_by?: string;
+  mask_ip?: boolean;
+  page_size?: number;
+  view_mode?: string;
+  watermark_enabled?: boolean;
+  watermark_text?: string;
+  watermark_opacity?: number;
+  color_preset?: string;
+  latency_thresholds?: number[];
+  speed_thresholds?: number[];
+}
+
+/**
+ * mergeReportPrefsForSave overlays updated PNG Studio fields onto existing
+ * stored report_prefs without wiping unrelated fields such as custom
+ * latency_thresholds, speed_thresholds, or view_mode.
+ */
+export function mergeReportPrefsForSave<T extends ReportPrefsLike>(
+  existing: T | null | undefined,
+  patch: Partial<T>
+): T {
+  return {
+    ...(existing || ({} as T)),
+    ...patch,
+  };
 }
 
 export interface HeadersLike {
@@ -81,6 +125,21 @@ export function buildPngReportUrl(
   params.set("page", String(normalizedPage));
   if (viewMode === "topology") {
     params.set("view", "topology");
+  }
+  if (opts.style) params.set("style", opts.style);
+  if (opts.speedUnit) params.set("speed_unit", opts.speedUnit);
+  if (opts.singleNodeView) params.set("single_node_view", opts.singleNodeView);
+  if (opts.colorPreset) params.set("color_preset", opts.colorPreset);
+  if (typeof opts.watermarkEnabled === "boolean") {
+    params.set("watermark_enabled", String(opts.watermarkEnabled));
+  }
+  if (opts.watermarkText) params.set("watermark_text", opts.watermarkText);
+  if (
+    typeof opts.watermarkOpacity === "number" &&
+    Number.isFinite(opts.watermarkOpacity) &&
+    opts.watermarkOpacity > 0
+  ) {
+    params.set("watermark_opacity", String(Math.round(opts.watermarkOpacity)));
   }
   if (opts.sortBy) params.set("sort_by", opts.sortBy);
   if (opts.title) params.set("title", opts.title);

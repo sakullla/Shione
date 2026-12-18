@@ -8,12 +8,16 @@ import {
 } from "lucide-react";
 import { t } from "@/i18n";
 import {
-  formatCompactMbps,
   type NormalizedReportRow,
   type ReportKpis,
   type ReportMeasurementLike,
   type ReportNetworkLike,
 } from "@/lib/reportMetrics";
+import {
+  DEFAULT_SPEED_UNIT,
+  formatSpeedCompactNumber,
+  type SpeedUnit,
+} from "@/lib/speedUnit";
 
 export interface ReportKpiStripProps<
   M extends ReportMeasurementLike = ReportMeasurementLike,
@@ -25,6 +29,8 @@ export interface ReportKpiStripProps<
   pending?: boolean;
   /** When true and no download speed is present, show total nodes in the 4th tile. */
   fallbackTotalNodes?: boolean;
+  speedUnit?: SpeedUnit;
+  onSpeedUnitChange?: (unit: SpeedUnit) => void;
 }
 
 export function ReportKpiStrip<
@@ -36,6 +42,8 @@ export function ReportKpiStrip<
   isActive = false,
   pending = false,
   fallbackTotalNodes = false,
+  speedUnit = DEFAULT_SPEED_UNIT,
+  onSpeedUnitChange,
 }: ReportKpiStripProps<M, N>) {
   const avgLatencyMs = useMemo(() => {
     if (!rows || rows.length === 0) return null;
@@ -196,19 +204,34 @@ export function ReportKpiStrip<
           aria-hidden="true"
           className="absolute inset-x-0 top-0 h-[2.5px] bg-gradient-to-r from-[var(--brand-2)] to-[var(--brand-3)] opacity-85"
         />
-        <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--muted)]">
-          <span className="flex h-5.5 w-5.5 items-center justify-center rounded-lg bg-[var(--info-soft)] text-[var(--brand-2)]">
-            <Gauge className="h-3.5 w-3.5" />
+        <div className="flex items-center justify-between gap-1.5 text-[11.5px] font-semibold text-[var(--muted)]">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="flex h-5.5 w-5.5 items-center justify-center rounded-lg bg-[var(--info-soft)] text-[var(--brand-2)]">
+              <Gauge className="h-3.5 w-3.5" />
+            </span>
+            <span>
+              {fallbackTotalNodes && kpis.peakMbps <= 0 && kpis.peakUploadMbps <= 0
+                ? t("节点总数")
+                : t("峰值下载")}
+            </span>
           </span>
-          <span>
-            {fallbackTotalNodes && kpis.peakMbps <= 0
-              ? t("节点总数")
-              : t("峰值下载")}
-          </span>
+          {onSpeedUnitChange &&
+            (kpis.peakMbps > 0 || kpis.peakUploadMbps > 0 || !fallbackTotalNodes) && (
+              <button
+                type="button"
+                onClick={() =>
+                  onSpeedUnitChange(speedUnit === "MB/s" ? "Mbps" : "MB/s")
+                }
+                title={t("点击切换速度单位")}
+                className="rounded-md border border-[var(--line)] bg-[var(--surface-2)]/75 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--ink-2)] transition-colors hover:border-[var(--brand-line)] hover:text-[var(--brand-ink)]"
+              >
+                {speedUnit}
+              </button>
+            )}
         </div>
         {pending ? (
           <div className="skeleton-box mt-2.5 h-7 w-24 rounded-lg" />
-        ) : fallbackTotalNodes && kpis.peakMbps <= 0 ? (
+        ) : fallbackTotalNodes && kpis.peakMbps <= 0 && kpis.peakUploadMbps <= 0 ? (
           <div className="mt-2 text-2xl font-bold tracking-tight tabular-nums text-[var(--ink)]">
             {kpis.total || "—"}
           </div>
@@ -216,17 +239,43 @@ export function ReportKpiStrip<
           <>
             <div className="mt-2 flex items-baseline gap-1 tabular-nums">
               <span className="text-2xl font-bold tracking-tight text-[var(--ink)]">
-                {kpis.peakMbps > 0 ? formatCompactMbps(kpis.peakMbps) : "—"}
+                {kpis.peakDownloadBurstMbps > 0 || kpis.peakMbps > 0
+                  ? formatSpeedCompactNumber(
+                      Math.max(kpis.peakDownloadBurstMbps || 0, kpis.peakMbps),
+                      speedUnit
+                    )
+                  : "—"}
               </span>
-              {kpis.peakMbps > 0 && (
+              {(kpis.peakDownloadBurstMbps > 0 || kpis.peakMbps > 0) && (
                 <span className="text-xs font-medium text-[var(--muted)]">
-                  Mbps
+                  {speedUnit}
                 </span>
               )}
             </div>
-            {kpis.peakUploadMbps > 0 && (
-              <div className="mt-1.5 text-[11px] text-[var(--muted)] tabular-nums">
-                ↑ {formatCompactMbps(kpis.peakUploadMbps)} Mbps
+            {(kpis.peakUploadMbps > 0 ||
+              (kpis.peakDownloadBurstMbps > kpis.peakMbps * 1.05 &&
+                kpis.peakMbps > 0)) && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-2 text-[11px] text-[var(--muted)] tabular-nums">
+                {kpis.peakDownloadBurstMbps > kpis.peakMbps * 1.05 &&
+                  kpis.peakMbps > 0 && (
+                    <span>
+                      {t("均速")} {formatSpeedCompactNumber(kpis.peakMbps, speedUnit)}{" "}
+                      {speedUnit}
+                    </span>
+                  )}
+                {(kpis.peakUploadBurstMbps > 0 || kpis.peakUploadMbps > 0) && (
+                  <span>
+                    ↑{" "}
+                    {formatSpeedCompactNumber(
+                      Math.max(
+                        kpis.peakUploadBurstMbps || 0,
+                        kpis.peakUploadMbps
+                      ),
+                      speedUnit
+                    )}{" "}
+                    {speedUnit}
+                  </span>
+                )}
               </div>
             )}
           </>

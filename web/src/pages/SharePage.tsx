@@ -49,6 +49,7 @@ import {
   buildPngReportUrl,
   computeFallbackTotalPages,
 } from "@/lib/pngReport";
+import { DEFAULT_SPEED_UNIT, type SpeedUnit } from "@/lib/speedUnit";
 import {
   mergeTaskMeasurements,
   subscribeTaskStream,
@@ -74,8 +75,11 @@ import {
 } from "@/components/ui";
 import type {
   Measurement,
+  ReportColorPreset,
+  ReportStyle,
   SharedMeta,
   SharedTaskView,
+  SingleNodeView,
   TaskResult,
   TaskStatus,
 } from "@/types/api";
@@ -104,8 +108,16 @@ export function SharePage({ token }: { token: string }) {
   const [activeBackendTab, setActiveBackendTab] = useState<string>("");
   const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
 
-  // PNG Studio state (MaskIP is strictly enforced by server for shares)
+  // Global display speed unit (synced across table, KPI, SpeedChart, CSV & PNG Studio)
+  const [speedUnit, setSpeedUnit] = useState<SpeedUnit>(DEFAULT_SPEED_UNIT);
+
+  // PNG Studio state (MaskIP and server watermark protection are strictly enforced for shares)
   const [pngTheme, setPngTheme] = useState<string>(theme);
+  const [pngStyle, setPngStyle] = useState<ReportStyle>("modern");
+  const [pngSingleNodeView, setPngSingleNodeView] =
+    useState<SingleNodeView>("card");
+  const [pngColorPreset, setPngColorPreset] =
+    useState<ReportColorPreset>("default");
   const [pngScale, setPngScale] = useState<number>(2);
   const [pngSortBy, setPngSortBy] = useState<string>("");
   const [pngTitle, setPngTitle] = useState<string>("");
@@ -353,6 +365,10 @@ export function SharePage({ token }: { token: string }) {
       `/v1/shares/${encodeURIComponent(cleanToken)}/report.png`,
       {
         theme: pngTheme,
+        style: pngStyle,
+        speedUnit,
+        singleNodeView: pngSingleNodeView,
+        colorPreset: pngColorPreset,
         scale: pngScale,
         lang,
         maskIP: true,
@@ -369,6 +385,10 @@ export function SharePage({ token }: { token: string }) {
   }, [
     cleanToken,
     pngTheme,
+    pngStyle,
+    speedUnit,
+    pngSingleNodeView,
+    pngColorPreset,
     pngScale,
     lang,
     pngHideCols,
@@ -619,7 +639,7 @@ export function SharePage({ token }: { token: string }) {
                         onClick={() =>
                           downloadTextFile(
                             `shione-share-${cleanToken.slice(0, 8)}.csv`,
-                            buildCSV(result),
+                            buildCSV(result, speedUnit),
                             "text/csv;charset=utf-8"
                           )
                         }
@@ -659,6 +679,8 @@ export function SharePage({ token }: { token: string }) {
               rows={rows}
               isActive={isActive}
               pending={!result && isActive}
+              speedUnit={speedUnit}
+              onSpeedUnitChange={setSpeedUnit}
             />
 
             {/* View Switcher + Multi-Backend Tabs */}
@@ -720,6 +742,8 @@ export function SharePage({ token }: { token: string }) {
                 }}
                 onSortDirChange={setSortDir}
                 onSelectNode={setDrawerNodeId}
+                speedUnit={speedUnit}
+                onSpeedUnitChange={setSpeedUnit}
                 counts={{
                   all: rows.length,
                   healthy: kpis.healthy,
@@ -762,6 +786,8 @@ export function SharePage({ token }: { token: string }) {
                   setActiveBackendTab(bid);
                   setDrawerNodeId(nodeId);
                 }}
+                speedUnit={speedUnit}
+                onSpeedUnitChange={setSpeedUnit}
                 counts={compareCounts}
               />
             )}
@@ -791,6 +817,24 @@ export function SharePage({ token }: { token: string }) {
                   setPngTheme(v);
                   setPngPage(1);
                 }}
+                pngStyle={pngStyle}
+                onPngStyleChange={(v) => {
+                  setPngStyle(v);
+                  setPngPage(1);
+                }}
+                pngSpeedUnit={speedUnit}
+                onPngSpeedUnitChange={setSpeedUnit}
+                pngSingleNodeView={pngSingleNodeView}
+                onPngSingleNodeViewChange={(v) => {
+                  setPngSingleNodeView(v);
+                  setPngPage(1);
+                }}
+                isSingleNode={
+                  (result?.node_order?.length || status?.progress?.nodes_total || 0) === 1
+                }
+                pngColorPreset={pngColorPreset}
+                onPngColorPresetChange={setPngColorPreset}
+                hideWatermarkControls
                 pngScale={pngScale}
                 onPngScaleChange={(v) => {
                   setPngScale(v);
@@ -846,6 +890,8 @@ export function SharePage({ token }: { token: string }) {
               backendNames={result?.backend_names}
               activeBackend={activeBackend}
               onSelectBackend={hasMultiBackend ? setActiveBackendTab : undefined}
+              speedUnit={speedUnit}
+              onSpeedUnitChange={setSpeedUnit}
             />
 
             <PngLightbox

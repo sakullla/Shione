@@ -254,6 +254,71 @@ describe("filterAndSortReportRows", () => {
     assert.equal(byItemDownload[0].nodeId, "n2"); // 220 Mbps
     assert.equal(byItemDownload[1].nodeId, "n1"); // 100 Mbps
   });
+
+  it("extracts peak speeds and sorts by download_peak, upload_peak, and item_peak:*", () => {
+    const peakResult: ReportResultLike = {
+      backends: ["b1"],
+      node_order: ["p1", "p2", "p3"],
+      node_names: { p1: "Steady", p2: "Bursty", p3: "Failed" },
+      selected_items: ["bandwidth.download", "bandwidth.upload"],
+      measurements: [
+        {
+          node_id: "p1",
+          backend_id: "b1",
+          item_id: "bandwidth.download",
+          kind: "download",
+          unit: "Mbps",
+          status: "success",
+          has_value: true,
+          value: 180,
+          stats: { peak: 200 },
+        },
+        {
+          node_id: "p2",
+          backend_id: "b1",
+          item_id: "bandwidth.download",
+          kind: "download",
+          unit: "Mbps",
+          status: "success",
+          has_value: true,
+          value: 140,
+          stats: { peak: 360 },
+        },
+        {
+          node_id: "p3",
+          backend_id: "b1",
+          item_id: "bandwidth.download",
+          kind: "download",
+          unit: "Mbps",
+          status: "timeout",
+          has_value: false,
+          value: 0,
+        },
+      ],
+    };
+    const rows = normalizeReportRows(peakResult, "b1", false);
+    assert.equal(rows[0].peakDownload, 200);
+    assert.equal(rows[1].peakDownload, 360);
+    assert.equal(rows[2].peakDownload, 0);
+
+    const kpis = computeReportKpis(rows, false);
+    assert.equal(kpis.peakMbps, 180);
+    assert.equal(kpis.peakDownloadBurstMbps, 360);
+
+    const byPeak = filterAndSortReportRows(rows, { sortCol: "download_peak" });
+    assert.deepEqual(
+      byPeak.map((r) => r.nodeId),
+      ["p2", "p1", "p3"]
+    );
+
+    const byItemPeak = filterAndSortReportRows(rows, {
+      sortCol: "item_peak:bandwidth.download",
+    });
+    assert.deepEqual(
+      byItemPeak.map((r) => r.nodeId),
+      ["p2", "p1", "p3"]
+    );
+  });
 });
 
 describe("buildTopologyFlow", () => {

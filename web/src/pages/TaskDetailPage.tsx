@@ -48,7 +48,13 @@ import {
 import {
   buildPngReportUrl,
   computeFallbackTotalPages,
+  mergeReportPrefsForSave,
 } from "@/lib/pngReport";
+import {
+  DEFAULT_SPEED_UNIT,
+  normalizeSpeedUnit,
+  type SpeedUnit,
+} from "@/lib/speedUnit";
 import {
   mergeTaskMeasurements,
   subscribeTaskStream,
@@ -82,7 +88,10 @@ import {
 } from "@/components/ui";
 import type {
   Measurement,
+  ReportColorPreset,
   ReportPreferences,
+  ReportStyle,
+  SingleNodeView,
   TaskResult,
   TaskStatus,
   UserPreferences,
@@ -125,8 +134,20 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
   const [exportModalOpen, setExportModalOpen] = useState(false);
 
+  // Global report display speed unit (synced across table, KPI, SpeedChart, CSV & PNG Studio)
+  const [speedUnit, setSpeedUnit] = useState<SpeedUnit>(DEFAULT_SPEED_UNIT);
+
   // PNG Studio state
   const [pngTheme, setPngTheme] = useState<string>(theme);
+  const [pngStyle, setPngStyle] = useState<ReportStyle>("modern");
+  const [pngSingleNodeView, setPngSingleNodeView] =
+    useState<SingleNodeView>("card");
+  const [pngColorPreset, setPngColorPreset] =
+    useState<ReportColorPreset>("default");
+  const [pngWatermarkEnabled, setPngWatermarkEnabled] =
+    useState<boolean>(false);
+  const [pngWatermarkText, setPngWatermarkText] = useState<string>("");
+  const [pngWatermarkOpacity, setPngWatermarkOpacity] = useState<number>(10);
   const [pngScale, setPngScale] = useState<number>(2);
   const [pngSortBy, setPngSortBy] = useState<string>("");
   const [pngMaskIP, setPngMaskIP] = useState<boolean>(false);
@@ -137,6 +158,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     title: "",
     brand: "",
     footer: "",
+    watermarkText: "",
   });
   const [pngHideCols, setPngHideCols] = useState<string[]>([]);
   const [pngPageSize, setPngPageSize] = useState<number>(0);
@@ -156,11 +178,13 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           title: pngTitle.trim(),
           brand: pngBrand.trim(),
           footer: pngFooter.trim(),
+          watermarkText: pngWatermarkText.trim(),
         };
         if (
           prev.title === next.title &&
           prev.brand === next.brand &&
-          prev.footer === next.footer
+          prev.footer === next.footer &&
+          prev.watermarkText === next.watermarkText
         ) {
           return prev;
         }
@@ -168,7 +192,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       });
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [pngTitle, pngBrand, pngFooter]);
+  }, [pngTitle, pngBrand, pngFooter, pngWatermarkText]);
 
   const loadInitial = useCallback(async () => {
     const reqId = ++loadReqRef.current;
@@ -204,6 +228,37 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         setUserPrefs(prefs);
         const rp = prefs.report_prefs || {};
         if (rp.theme) setPngTheme(rp.theme);
+        if (
+          rp.style === "modern" ||
+          rp.style === "classic" ||
+          rp.style === "minimal"
+        ) {
+          setPngStyle(rp.style);
+        }
+        if (rp.speed_unit) {
+          setSpeedUnit(normalizeSpeedUnit(rp.speed_unit));
+        }
+        if (rp.single_node_view === "card" || rp.single_node_view === "table") {
+          setPngSingleNodeView(rp.single_node_view);
+        }
+        if (
+          rp.color_preset === "default" ||
+          rp.color_preset === "vivid" ||
+          rp.color_preset === "high_contrast" ||
+          rp.color_preset === "ocean_grad"
+        ) {
+          setPngColorPreset(rp.color_preset);
+        }
+        if (typeof rp.watermark_enabled === "boolean") {
+          setPngWatermarkEnabled(rp.watermark_enabled);
+        }
+        if (rp.watermark_text) setPngWatermarkText(rp.watermark_text);
+        if (
+          typeof rp.watermark_opacity === "number" &&
+          rp.watermark_opacity > 0
+        ) {
+          setPngWatermarkOpacity(rp.watermark_opacity);
+        }
         if (rp.scale) setPngScale(rp.scale);
         if (rp.sort_by) setPngSortBy(rp.sort_by);
         if (typeof rp.mask_ip === "boolean") setPngMaskIP(rp.mask_ip);
@@ -217,6 +272,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           title: (rp.title || "").trim(),
           brand: (rp.brand || "").trim(),
           footer: (rp.footer || "").trim(),
+          watermarkText: (rp.watermark_text || "").trim(),
         });
         if (Array.isArray(rp.hide_columns)) {
           // Migrate legacy "entrance" key to canonical "entry"
@@ -557,6 +613,13 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       : `/v1/tasks/${encodeURIComponent(taskId)}/report.png`;
     return buildPngReportUrl(base, {
       theme: pngTheme,
+      style: pngStyle,
+      speedUnit,
+      singleNodeView: pngSingleNodeView,
+      colorPreset: pngColorPreset,
+      watermarkEnabled: pngWatermarkEnabled,
+      watermarkText: pngWatermarkEnabled ? debouncedPngText.watermarkText : undefined,
+      watermarkOpacity: pngWatermarkEnabled ? pngWatermarkOpacity : undefined,
       scale: pngScale,
       lang,
       maskIP: pngMaskIP,
@@ -573,6 +636,12 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     taskId,
     reportNumber,
     pngTheme,
+    pngStyle,
+    speedUnit,
+    pngSingleNodeView,
+    pngColorPreset,
+    pngWatermarkEnabled,
+    pngWatermarkOpacity,
     pngScale,
     lang,
     pngMaskIP,
@@ -643,17 +712,27 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   async function saveReportPrefs() {
     setSavingPrefs(true);
     try {
-      const rp: ReportPreferences = {
-        scale: pngScale,
-        theme: pngTheme,
-        title: pngTitle.trim(),
-        brand: pngBrand.trim(),
-        footer: pngFooter.trim(),
-        sort_by: pngSortBy,
-        mask_ip: pngMaskIP,
-        hide_columns: pngHideCols,
-        page_size: pngPageSize,
-      };
+      const rp: ReportPreferences = mergeReportPrefsForSave(
+        userPrefs?.report_prefs,
+        {
+          scale: pngScale,
+          theme: pngTheme,
+          style: pngStyle,
+          speed_unit: speedUnit,
+          single_node_view: pngSingleNodeView,
+          color_preset: pngColorPreset,
+          watermark_enabled: pngWatermarkEnabled,
+          watermark_text: pngWatermarkText.trim(),
+          watermark_opacity: pngWatermarkOpacity,
+          title: pngTitle.trim(),
+          brand: pngBrand.trim(),
+          footer: pngFooter.trim(),
+          sort_by: pngSortBy,
+          mask_ip: pngMaskIP,
+          hide_columns: pngHideCols,
+          page_size: pngPageSize,
+        }
+      );
       const saved = await apiPut<UserPreferences>("/v1/preferences", {
         ...(userPrefs || {}),
         report_prefs: rp,
@@ -733,7 +812,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
             onSelect: () => {
               downloadTextFile(
                 `shione-report-${reportNumber || taskId}.csv`,
-                buildCSV(result),
+                buildCSV(result, speedUnit),
                 "text/csv;charset=utf-8"
               );
             },
@@ -961,6 +1040,8 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         rows={rows}
         isActive={isActive}
         pending={kpiPending}
+        speedUnit={speedUnit}
+        onSpeedUnitChange={setSpeedUnit}
       />
 
       {/* View Switcher + Multi-backend Selector */}
@@ -1075,6 +1156,8 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           }}
           onSortDirChange={setSortDir}
           onSelectNode={setDrawerNodeId}
+          speedUnit={speedUnit}
+          onSpeedUnitChange={setSpeedUnit}
           counts={{
             all: rows.length,
             healthy: kpis.healthy,
@@ -1122,6 +1205,8 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
               setActiveBackendTab(bid);
               setDrawerNodeId(nodeId);
             }}
+            speedUnit={speedUnit}
+            onSpeedUnitChange={setSpeedUnit}
             counts={compareCounts}
           />
         )}
@@ -1156,6 +1241,31 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
             setPngTheme(v);
             setPngPage(1);
           }}
+          pngStyle={pngStyle}
+          onPngStyleChange={(v) => {
+            setPngStyle(v);
+            setPngPage(1);
+          }}
+          pngSpeedUnit={speedUnit}
+          onPngSpeedUnitChange={(v) => {
+            setSpeedUnit(v);
+          }}
+          pngSingleNodeView={pngSingleNodeView}
+          onPngSingleNodeViewChange={(v) => {
+            setPngSingleNodeView(v);
+            setPngPage(1);
+          }}
+          isSingleNode={
+            (result?.node_order?.length || status.progress?.nodes_total || 0) === 1
+          }
+          pngColorPreset={pngColorPreset}
+          onPngColorPresetChange={setPngColorPreset}
+          pngWatermarkEnabled={pngWatermarkEnabled}
+          onPngWatermarkEnabledChange={setPngWatermarkEnabled}
+          pngWatermarkText={pngWatermarkText}
+          onPngWatermarkTextChange={setPngWatermarkText}
+          pngWatermarkOpacity={pngWatermarkOpacity}
+          onPngWatermarkOpacityChange={setPngWatermarkOpacity}
           pngScale={pngScale}
           onPngScaleChange={(v) => {
             setPngScale(v);
@@ -1213,6 +1323,8 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         backendNames={result?.backend_names}
         activeBackend={activeBackend}
         onSelectBackend={hasMultiBackend ? setActiveBackendTab : undefined}
+        speedUnit={speedUnit}
+        onSpeedUnitChange={setSpeedUnit}
       />
 
       {/* Initiator-only Filtered Node Export Modal */}

@@ -57,6 +57,7 @@ describe("buildMultiBackendComparison", () => {
     const dl = buildMultiBackendComparison(sampleResult, ["n1"], "download");
     assert.deepEqual(dl[0].bestBackends, ["hk"]);
     assert.equal(dl[0].cells.hk.downloadThreads, 4);
+    assert.equal(dl[0].cells.hk.peakDownload, 150);
 
     const ul = buildMultiBackendComparison(sampleResult, ["n1"], "upload");
     assert.deepEqual(ul[0].bestBackends, ["jp"]);

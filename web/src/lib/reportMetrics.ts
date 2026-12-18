@@ -2,6 +2,8 @@
 // Entry -> Exit topology aggregation shared by TaskDetailPage and InvitePage.
 // Zero app imports so `node --test src/lib/*.test.ts` runs it directly.
 
+import { extractPeakSpeedMbps } from "./speedUnit.ts";
+
 export interface ReportNetworkLike {
   ip?: string;
   family?: string;
@@ -25,6 +27,17 @@ export interface ReportMeasurementLike {
   has_value: boolean;
   value: number;
   threads?: number;
+  samples?: { offset: number; value: number }[] | null;
+  stats?: {
+    count?: number;
+    min?: number;
+    max?: number;
+    mean?: number;
+    total?: number;
+    stddev?: number;
+    peak?: number;
+    loss_percent?: number;
+  } | null;
   network?: ReportNetworkLike | null;
 }
 
@@ -62,6 +75,8 @@ export interface NormalizedReportRow<
   minLatency: number;
   maxDownload: number;
   maxUpload: number;
+  peakDownload: number;
+  peakUpload: number;
   unlockCount: number;
   serviceTotal: number;
 }
@@ -75,6 +90,8 @@ export interface ReportKpis {
   fastestMs: number | null;
   peakMbps: number;
   peakUploadMbps: number;
+  peakDownloadBurstMbps: number;
+  peakUploadBurstMbps: number;
   totalUnlocks: number;
   unlockedNodes: number;
   hasServiceItems: boolean;
@@ -86,11 +103,14 @@ export type ReportSortColumn =
   | "original"
   | "latency"
   | "download"
+  | "download_peak"
   | "upload"
+  | "upload_peak"
   | "unlocks"
   | "name"
   | "protocol"
-  | `item:${string}`;
+  | `item:${string}`
+  | `item_peak:${string}`;
 
 export interface TopologyNodeRef {
   nodeId: string;
@@ -261,6 +281,8 @@ export function normalizeReportRows<
     let minLatency = Infinity;
     let maxDownload = 0;
     let maxUpload = 0;
+    let peakDownload = 0;
+    let peakUpload = 0;
     let unlockCount = 0;
     let exitNetwork: N | null = null;
 
@@ -318,9 +340,13 @@ export function normalizeReportRows<
       if (isDownloadItem(m)) {
         const mbps = measurementToMbps(m);
         if (mbps !== null) maxDownload = Math.max(maxDownload, mbps);
+        const peak = extractPeakSpeedMbps(m);
+        if (peak !== null) peakDownload = Math.max(peakDownload, peak);
       } else if (isUploadItem(m)) {
         const mbps = measurementToMbps(m);
         if (mbps !== null) maxUpload = Math.max(maxUpload, mbps);
+        const peak = extractPeakSpeedMbps(m);
+        if (peak !== null) peakUpload = Math.max(peakUpload, peak);
       }
       if (
         serviceItem &&
@@ -357,6 +383,8 @@ export function normalizeReportRows<
       minLatency,
       maxDownload,
       maxUpload,
+      peakDownload,
+      peakUpload,
       unlockCount,
       serviceTotal,
     };
@@ -374,6 +402,8 @@ export function computeReportKpis<
   let lowestLatency = Infinity;
   let peakMbps = 0;
   let peakUploadMbps = 0;
+  let peakDownloadBurstMbps = 0;
+  let peakUploadBurstMbps = 0;
   let totalUnlocks = 0;
   let unlockedNodes = 0;
   let hasServiceItems = false;
@@ -382,6 +412,14 @@ export function computeReportKpis<
     lowestLatency = Math.min(lowestLatency, row.minLatency);
     peakMbps = Math.max(peakMbps, row.maxDownload);
     peakUploadMbps = Math.max(peakUploadMbps, row.maxUpload);
+    peakDownloadBurstMbps = Math.max(
+      peakDownloadBurstMbps,
+      row.peakDownload || row.maxDownload
+    );
+    peakUploadBurstMbps = Math.max(
+      peakUploadBurstMbps,
+      row.peakUpload || row.maxUpload
+    );
     if (row.serviceTotal > 0) hasServiceItems = true;
     if (row.unlockCount > 0) {
       totalUnlocks += row.unlockCount;
@@ -416,6 +454,8 @@ export function computeReportKpis<
     fastestMs,
     peakMbps,
     peakUploadMbps,
+    peakDownloadBurstMbps,
+    peakUploadBurstMbps,
     totalUnlocks,
     unlockedNodes,
     hasServiceItems,
@@ -464,8 +504,11 @@ function itemSortRank(m: ReportMeasurementLike | undefined): {
 export function defaultSortDirForColumn(sortCol: string): ReportSortDir {
   if (
     sortCol === "download" ||
+    sortCol === "download_peak" ||
     sortCol === "upload" ||
-    sortCol === "unlocks"
+    sortCol === "upload_peak" ||
+    sortCol === "unlocks" ||
+    sortCol.startsWith("item_peak:")
   ) {
     return "desc";
   }
@@ -523,14 +566,35 @@ export function filterAndSortReportRows<
     });
   } else if (sortCol === "download") {
     list.sort((a, b) => (a.maxDownload - b.maxDownload) * mult);
+  } else if (sortCol === "download_peak") {
+    list.sort((a, b) => {
+      const diff = (a.peakDownload - b.peakDownload) * mult;
+      return diff !== 0 ? diff : a.idx - b.idx;
+    });
   } else if (sortCol === "upload") {
     list.sort((a, b) => (a.maxUpload - b.maxUpload) * mult);
+  } else if (sortCol === "upload_peak") {
+    list.sort((a, b) => {
+      const diff = (a.peakUpload - b.peakUpload) * mult;
+      return diff !== 0 ? diff : a.idx - b.idx;
+    });
   } else if (sortCol === "unlocks") {
     list.sort((a, b) => (a.unlockCount - b.unlockCount) * mult);
   } else if (sortCol === "name") {
     list.sort((a, b) => a.name.localeCompare(b.name) * mult);
   } else if (sortCol === "protocol") {
     list.sort((a, b) => a.protocol.localeCompare(b.protocol) * mult);
+  } else if (sortCol.startsWith("item_peak:")) {
+    const itemId = sortCol.slice(10);
+    list.sort((a, b) => {
+      const pa = extractPeakSpeedMbps(a.measurements.get(itemId));
+      const pb = extractPeakSpeedMbps(b.measurements.get(itemId));
+      const aMissing = pa === null;
+      const bMissing = pb === null;
+      if (aMissing !== bMissing) return aMissing ? 1 : -1;
+      if (!aMissing && !bMissing && pa !== pb) return (pa - pb) * mult;
+      return a.idx - b.idx;
+    });
   } else if (sortCol.startsWith("item:")) {
     const itemId = sortCol.slice(5);
     list.sort((a, b) => {

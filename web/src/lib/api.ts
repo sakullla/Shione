@@ -349,6 +349,15 @@ export function friendlyMessage(
   if (/pool_size must be between/i.test(message)) {
     return t("反向连接池大小需在 0 至 16 之间。");
   }
+  if (/^speed_unit:/i.test(message)) {
+    return t("速度单位仅支持 MB/s 或 Mbps。");
+  }
+  if (/^style:/i.test(message)) {
+    return t("报告风格仅支持现代热力、经典饱满或克制极简。");
+  }
+  if (/^single_node_view:/i.test(message)) {
+    return t("单节点视图仅支持详单卡片或紧凑表格。");
+  }
   if (/compat reverse target.*requires a token/i.test(message)) {
     return t("启用反向回连目标时请填写连接 Token。");
   }

@@ -12,10 +12,18 @@ import {
 } from "@/lib/format";
 import {
   findNodeBandwidthMeasurements,
-  formatCompactMbps,
   formatNetworkSummary,
   type NormalizedReportRow,
 } from "@/lib/reportMetrics";
+import {
+  DEFAULT_SPEED_UNIT,
+  extractPeakSpeedMbps,
+  formatSpeed,
+  formatSpeedCompact,
+  formatSpeedDelta,
+  rawValueToMbps,
+  type SpeedUnit,
+} from "@/lib/speedUnit";
 import type { Measurement, NetworkInfo } from "@/types/api";
 
 export interface NodeDiagnosticDrawerProps {
@@ -29,6 +37,8 @@ export interface NodeDiagnosticDrawerProps {
   backendNames?: Record<string, string>;
   activeBackend?: string;
   onSelectBackend?: (backendId: string) => void;
+  speedUnit?: SpeedUnit;
+  onSpeedUnitChange?: (unit: SpeedUnit) => void;
 }
 
 export function NodeDiagnosticDrawer({
@@ -42,6 +52,8 @@ export function NodeDiagnosticDrawer({
   backendNames,
   activeBackend = "",
   onSelectBackend,
+  speedUnit = DEFAULT_SPEED_UNIT,
+  onSpeedUnitChange,
 }: NodeDiagnosticDrawerProps) {
   const { download: downloadMeas, upload: uploadMeas } = useMemo(
     () =>
@@ -122,13 +134,29 @@ export function NodeDiagnosticDrawer({
               )}
               {row.maxDownload > 0 && (
                 <Badge tone="brand" className="tabular-nums">
-                  ↓ {formatCompactMbps(row.maxDownload)} Mbps
+                  ↓ {formatSpeedCompact(row.maxDownload, speedUnit)}
+                </Badge>
+              )}
+              {row.peakDownload > row.maxDownload * 1.05 && (
+                <Badge tone="neutral" className="tabular-nums">
+                  {t("峰值")} {formatSpeedCompact(row.peakDownload, speedUnit)}
                 </Badge>
               )}
               {activeBackend && backends.length > 1 && !onSelectBackend && (
                 <Badge tone="brand">
                   {backendNames?.[activeBackend] || activeBackend}
                 </Badge>
+              )}
+              {onSpeedUnitChange && (downloadMeas || uploadMeas) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSpeedUnitChange(speedUnit === "MB/s" ? "Mbps" : "MB/s")
+                  }
+                  className="rounded-full border border-[var(--line)] bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--ink-2)] transition-colors hover:border-[var(--brand-line)] hover:text-[var(--brand-ink)]"
+                >
+                  {speedUnit}
+                </button>
               )}
             </div>
           </div>
@@ -238,7 +266,12 @@ export function NodeDiagnosticDrawer({
           )}
 
           {/* Interactive SVG Speed Sampling Chart */}
-          <SpeedChart download={downloadMeas} upload={uploadMeas} />
+          <SpeedChart
+            download={downloadMeas}
+            upload={uploadMeas}
+            speedUnit={speedUnit}
+            onSpeedUnitChange={onSpeedUnitChange}
+          />
 
           {/* IP Risk Quick Profile Card (if available) */}
           {ipQualityMeas?.ip_quality && (
@@ -332,10 +365,32 @@ export function NodeDiagnosticDrawer({
                   </div>
                 );
               }
-              const cell = formatMetricCell(m);
+              const cell = formatMetricCell(m, { speedUnit });
               const reason = readableReason(m);
               const owner = failureOwnerLabel(m?.failure_owner);
               const iq = m?.ip_quality;
+              const bwPeak = extractPeakSpeedMbps(m);
+              const bwMin =
+                m?.stats &&
+                typeof m.stats.min === "number" &&
+                Number.isFinite(m.stats.min) &&
+                m.stats.min >= 0 &&
+                (m.stats.min > 0 || (m.samples?.length || 0) > 0)
+                  ? rawValueToMbps(m.stats.min, m.unit)
+                  : null;
+              const bwDuration =
+                m?.samples && m.samples.length > 0
+                  ? (() => {
+                      const last = m.samples[m.samples.length - 1];
+                      if (last && Number.isFinite(last.offset) && last.offset >= 1_000_000) {
+                        return Number((last.offset / 1_000_000_000).toFixed(1));
+                      }
+                      if (last && Number.isFinite(last.offset) && last.offset > 0) {
+                        return Number(last.offset.toFixed(1));
+                      }
+                      return m.samples.length;
+                    })()
+                  : null;
               return (
                 <div
                   key={itemId}
@@ -411,15 +466,14 @@ export function NodeDiagnosticDrawer({
                             {t("线程数")} {m.threads}T
                           </span>
                         )}
-                        {Boolean(m.stats && m.stats.peak > 0) && m.stats && (
+                        {bwPeak !== null && bwPeak > 0 && (
                           <span>
-                            {t("峰值")}{" "}
-                            {formatCompactMbps(
-                              m.unit === "B/s"
-                                ? (m.stats.peak * 8) / 1_000_000
-                                : m.stats.peak
-                            )}{" "}
-                            Mbps
+                            {t("峰值")} {formatSpeed(bwPeak, speedUnit)}
+                          </span>
+                        )}
+                        {bwMin !== null && (
+                          <span>
+                            {t("最低")} {formatSpeed(bwMin, speedUnit)}
                           </span>
                         )}
                         {Boolean(
@@ -429,14 +483,17 @@ export function NodeDiagnosticDrawer({
                         ) &&
                           m.stats && (
                             <span>
-                              σ{" "}
-                              {formatCompactMbps(
-                                m.unit === "B/s"
-                                  ? (m.stats.stddev! * 8) / 1_000_000
-                                  : m.stats.stddev!
+                              {formatSpeedDelta(
+                                rawValueToMbps(m.stats.stddev!, m.unit),
+                                speedUnit
                               )}
                             </span>
                           )}
+                        {bwDuration !== null && (
+                          <span>
+                            {t("采样时长")} {bwDuration}s
+                          </span>
+                        )}
                         {(m.payload_bytes ?? 0) > 0 && (
                           <span>
                             {t("传输量")} {formatBytes(m.payload_bytes)}

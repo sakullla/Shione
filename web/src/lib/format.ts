@@ -1,4 +1,12 @@
 import { getLang, getLocale, t } from "../i18n/index.ts";
+import {
+  DEFAULT_SPEED_UNIT,
+  extractPeakSpeedMbps,
+  formatSpeed,
+  normalizeSpeedUnit,
+  rawValueToMbps,
+  type SpeedUnit,
+} from "./speedUnit.ts";
 import type { Measurement, TaskResult } from "@/types/api";
 
 export const GiB = 1073741824;
@@ -192,7 +200,10 @@ export function formatNATType(natType?: string): {
   }
 }
 
-export function formatMetricCell(m?: Measurement | null): {
+export function formatMetricCell(
+  m?: Measurement | null,
+  opts?: { speedUnit?: SpeedUnit; showThreadsBadge?: boolean }
+): {
   text: string;
   tone: Tone;
   sub?: string;
@@ -315,23 +326,16 @@ export function formatMetricCell(m?: Measurement | null): {
       const tone: Tone = v <= 150 ? "ok" : v <= 350 ? "warn" : "bad";
       return { text: `${v} ms`, tone };
     }
-    if (m.unit === "Mbps") {
-      const v = m.value;
-      const tone: Tone = v >= 50 ? "ok" : v >= 10 ? "info" : "warn";
-      const threadBadge = m.threads && m.threads > 1 ? `${m.threads}T` : undefined;
-      return {
-        text: `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} Mbps`,
-        tone,
-        badge: threadBadge,
-        badgeTone: threadBadge ? "neutral" : undefined,
-      };
-    }
-    if (m.unit === "B/s") {
-      const mbps = (m.value * 8) / 1_000_000;
+    if (m.unit === "Mbps" || m.unit === "B/s") {
+      const mbps = rawValueToMbps(m.value, m.unit);
+      const speedUnit = normalizeSpeedUnit(opts?.speedUnit ?? DEFAULT_SPEED_UNIT);
       const tone: Tone = mbps >= 50 ? "ok" : mbps >= 10 ? "info" : "warn";
-      const threadBadge = m.threads && m.threads > 1 ? `${m.threads}T` : undefined;
+      const threadBadge =
+        opts?.showThreadsBadge && m.threads && m.threads > 1
+          ? `${m.threads}T`
+          : undefined;
       return {
-        text: `${mbps >= 100 ? mbps.toFixed(0) : mbps.toFixed(1)} Mbps`,
+        text: formatSpeed(mbps, speedUnit),
         tone,
         badge: threadBadge,
         badgeTone: threadBadge ? "neutral" : undefined,
@@ -489,7 +493,11 @@ export function formatUnixDate(unixSec?: number | null): string {
   }).format(d);
 }
 
-export function buildCSV(result: TaskResult): string {
+export function buildCSV(
+  result: TaskResult,
+  speedUnit: SpeedUnit = DEFAULT_SPEED_UNIT
+): string {
+  const unit = normalizeSpeedUnit(speedUnit);
   const items = result.selected_items || [];
   const itemLabels = new Map<string, string>();
   for (const it of result.selection?.offered || []) {
@@ -502,22 +510,50 @@ export function buildCSV(result: TaskResult): string {
     byNode.get(key)!.set(m.item_id, m);
   }
   const esc = (v: string) => `"${String(v || "").replace(/"/g, '""')}"`;
+  const isBwId = (id: string) =>
+    id === "bandwidth.download" ||
+    id === "bandwidth.upload" ||
+    id.includes("download") ||
+    id.includes("upload");
+  const itemHeaders: string[] = [];
+  for (const id of items) {
+    const lbl = itemLabels.get(id) || id;
+    if (isBwId(id)) {
+      itemHeaders.push(`${lbl} (${t("平均")})`, `${lbl} (${t("最大")})`);
+    } else {
+      itemHeaders.push(lbl);
+    }
+  }
   const headers = [
     t("代理节点"),
     t("协议"),
     t("测速后端"),
-    ...items.map((id) => itemLabels.get(id) || id),
+    ...itemHeaders,
   ];
   const rows: string[] = [headers.map(esc).join(",")];
   const backends = result.backends?.length ? result.backends : [""];
   for (const nid of result.node_order || []) {
     for (const bid of backends) {
       const mMap = byNode.get(`${nid}|${bid}`);
+      const itemCols: string[] = [];
+      for (const id of items) {
+        const m = mMap?.get(id);
+        const avgText = formatMetricCell(m, { speedUnit: unit }).text;
+        if (isBwId(id)) {
+          const peak = extractPeakSpeedMbps(m);
+          itemCols.push(
+            avgText,
+            peak !== null ? formatSpeed(peak, unit) : avgText
+          );
+        } else {
+          itemCols.push(avgText);
+        }
+      }
       const cols = [
         result.node_names?.[nid] || nid,
         result.node_protocols?.[nid] || "",
         result.backend_names?.[bid] || bid,
-        ...items.map((id) => formatMetricCell(mMap?.get(id)).text),
+        ...itemCols,
       ];
       rows.push(cols.map(esc).join(","));
     }

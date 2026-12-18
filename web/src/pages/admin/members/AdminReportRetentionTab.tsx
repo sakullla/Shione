@@ -17,11 +17,23 @@ import {
   Badge,
   Card,
   MetricStat,
+  SegmentedControl,
   Select,
   Toggle,
 } from "@/components/ui";
 import { ReportThemePicker } from "@/components/ReportThemePicker";
-import type { ReportPreferences, SystemSettingsView } from "@/types/api";
+import {
+  DEFAULT_SPEED_THRESHOLDS_MBPS,
+  mbpsToDisplayValue,
+  normalizeSpeedUnit,
+} from "@/lib/speedUnit";
+import type {
+  ReportPreferences,
+  ReportStyle,
+  SingleNodeView,
+  SpeedUnit,
+  SystemSettingsView,
+} from "@/types/api";
 
 const COLOR_PRESETS: {
   id: "default" | "vivid" | "high_contrast" | "ocean_grad";
@@ -34,12 +46,12 @@ const COLOR_PRESETS: {
 }[] = [
   {
     id: "default",
-    label: "默认清爽",
-    desc: "经典高对比清爽配色，低延迟绿 / 中黄 / 高红",
-    lightLatency: ["#047857", "#B45309", "#BE123C"],
-    darkLatency: ["#34D399", "#FBBF24", "#FB7185"],
-    lightSpeed: ["#475569", "#0369A1", "#047857"],
-    darkSpeed: ["#94A3B8", "#38BDF8", "#34D399"],
+    label: "默认热力",
+    desc: "六段全格热力分级（冷蓝→翠绿→暖金→珊瑚橙→极速玫红）",
+    lightLatency: ["#065F46", "#075985", "#3F6212", "#854D0E", "#9A3412", "#9F1239"],
+    darkLatency: ["#6EE7B7", "#7DD3FC", "#BEF264", "#FDE047", "#FDBA74", "#FDA4AF"],
+    lightSpeed: ["#334155", "#075985", "#065F46", "#713F12", "#7C2D12", "#881337"],
+    darkSpeed: ["#CBD5E1", "#7DD3FC", "#6EE7B7", "#FDE047", "#FDBA74", "#F9A8D4"],
   },
   {
     id: "vivid",
@@ -197,6 +209,13 @@ export function AdminReportRetentionTab({
     try {
       const payload: ReportPreferences = {
         ...reportPrefs,
+        style:
+          reportPrefs.style === "classic" || reportPrefs.style === "minimal"
+            ? reportPrefs.style
+            : "modern",
+        speed_unit: normalizeSpeedUnit(reportPrefs.speed_unit),
+        single_node_view:
+          reportPrefs.single_node_view === "table" ? "table" : "card",
         watermark_enabled: Boolean(reportPrefs.watermark_enabled),
         watermark_text: (reportPrefs.watermark_text || "").trim(),
         watermark_opacity: Math.min(
@@ -331,6 +350,65 @@ export function AdminReportRetentionTab({
               onChange={(v) => setReportPrefs((p) => ({ ...p, theme: v }))}
               compact
             />
+          </div>
+
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+            <div className="space-y-1.5 text-xs font-medium text-[var(--ink-2)]">
+              <span>{t("默认视觉风格")}</span>
+              <SegmentedControl<ReportStyle>
+                size="sm"
+                fullWidth
+                ariaLabel={t("默认视觉风格")}
+                value={
+                  reportPrefs.style === "classic" ||
+                  reportPrefs.style === "minimal"
+                    ? reportPrefs.style
+                    : "modern"
+                }
+                onChange={(v) => setReportPrefs((p) => ({ ...p, style: v }))}
+                options={[
+                  { value: "modern", label: t("现代热力") },
+                  { value: "classic", label: t("经典饱满") },
+                  { value: "minimal", label: t("克制极简") },
+                ]}
+              />
+            </div>
+
+            <div className="space-y-1.5 text-xs font-medium text-[var(--ink-2)]">
+              <span>{t("默认速度单位")}</span>
+              <SegmentedControl<SpeedUnit>
+                size="sm"
+                fullWidth
+                ariaLabel={t("默认速度单位")}
+                value={normalizeSpeedUnit(reportPrefs.speed_unit)}
+                onChange={(v) =>
+                  setReportPrefs((p) => ({ ...p, speed_unit: v }))
+                }
+                options={[
+                  { value: "MB/s", label: "MB/s" },
+                  { value: "Mbps", label: "Mbps" },
+                ]}
+              />
+            </div>
+
+            <div className="space-y-1.5 text-xs font-medium text-[var(--ink-2)]">
+              <span>{t("单节点默认视图")}</span>
+              <SegmentedControl<SingleNodeView>
+                size="sm"
+                fullWidth
+                ariaLabel={t("单节点默认视图")}
+                value={
+                  reportPrefs.single_node_view === "table" ? "table" : "card"
+                }
+                onChange={(v) =>
+                  setReportPrefs((p) => ({ ...p, single_node_view: v }))
+                }
+                options={[
+                  { value: "card", label: t("详单卡片") },
+                  { value: "table", label: t("紧凑表格") },
+                ]}
+              />
+            </div>
           </div>
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
             <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
@@ -562,7 +640,7 @@ export function AdminReportRetentionTab({
                     type="text"
                     value={speedThresholdsText}
                     onChange={(e) => setSpeedThresholdsText(e.target.value)}
-                    placeholder="10, 50, 150, 300"
+                    placeholder="10, 50, 150, 300, 600"
                     className="field-input font-mono text-xs"
                   />
                   {parsedSpeed.error && (
@@ -600,13 +678,16 @@ export function AdminReportRetentionTab({
               const latTh =
                 parsedLatency.values.length >= 2
                   ? parsedLatency.values
-                  : activePreset.id === "default"
-                    ? [200, 500]
-                    : [100, 200, 350, 600];
+                  : [100, 200, 350, 600];
               const spdTh =
                 parsedSpeed.values.length >= 2
                   ? parsedSpeed.values
-                  : [10, 50, 150, 300];
+                  : [...DEFAULT_SPEED_THRESHOLDS_MBPS];
+              const previewUnit = normalizeSpeedUnit(reportPrefs.speed_unit);
+              const fmtSpdTh = (mbps: number) => {
+                const v = mbpsToDisplayValue(mbps, previewUnit);
+                return Number.isInteger(v) ? String(v) : Number(v.toFixed(2)).toString();
+              };
               const latLabels = [
                 `<${latTh[0]}ms`,
                 ...latTh
@@ -615,11 +696,11 @@ export function AdminReportRetentionTab({
                 `≥${latTh[latTh.length - 1]}ms`,
               ];
               const spdLabels = [
-                `<${spdTh[0]}M`,
+                `<${fmtSpdTh(spdTh[0])}`,
                 ...spdTh
                   .slice(0, -1)
-                  .map((v, i) => `${v}-${spdTh[i + 1]}M`),
-                `≥${spdTh[spdTh.length - 1]}M`,
+                  .map((v, i) => `${fmtSpdTh(v)}-${fmtSpdTh(spdTh[i + 1])}`),
+                `≥${fmtSpdTh(spdTh[spdTh.length - 1])}`,
               ];
               const wmText =
                 (reportPrefs.watermark_text || "").trim() ||
@@ -697,7 +778,7 @@ export function AdminReportRetentionTab({
 
                     <div className="space-y-1">
                       <div className="text-[10.5px] opacity-75">
-                        {t("速度色阶")} (Mbps)
+                        {t("速度色阶")} ({previewUnit})
                       </div>
                       <div className="flex flex-wrap gap-1.5 tabular-nums">
                         {spdLabels.map((lbl, idx) => {

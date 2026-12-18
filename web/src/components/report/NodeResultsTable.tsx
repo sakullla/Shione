@@ -13,8 +13,10 @@ import { t } from "@/i18n";
 import { PagedList } from "@/components/PagedList";
 import {
   MetricCellView,
+  SpeedHeatBadge,
   type ColumnPeaks,
 } from "@/components/NodeMetricBadges";
+import { SpeedSparkbar } from "@/components/SpeedSparkbar";
 import {
   Badge,
   Card,
@@ -33,11 +35,18 @@ import {
 } from "@/lib/format";
 import {
   defaultSortDirForColumn,
-  formatCompactMbps,
   type NormalizedReportRow,
   type ReportRowFilter,
   type ReportSortDir,
 } from "@/lib/reportMetrics";
+import {
+  DEFAULT_SPEED_UNIT,
+  extractAvgSpeedMbps,
+  extractPeakSpeedMbps,
+  formatSpeedCompact,
+  speedHeatTier,
+  type SpeedUnit,
+} from "@/lib/speedUnit";
 import type {
   CompareCell,
   CompareMetric,
@@ -87,7 +96,45 @@ function inferItemCategory(
   return "connectivity";
 }
 
-function renderCompareValue(cell: CompareCell, metric: CompareMetric) {
+function isBandwidthItemId(itemId: string): boolean {
+  return (
+    itemId === "bandwidth.download" ||
+    itemId === "bandwidth.upload" ||
+    itemId.includes("download") ||
+    itemId.includes("upload")
+  );
+}
+
+function bandwidthSubColumnLabels(
+  itemId: string,
+  fallbackLabel: string
+): { avg: string; max: string; series: string } {
+  if (itemId === "bandwidth.download") {
+    return {
+      avg: t("平均下载"),
+      max: t("最大下载"),
+      series: t("每秒下载"),
+    };
+  }
+  if (itemId === "bandwidth.upload") {
+    return {
+      avg: t("平均上传"),
+      max: t("最大上传"),
+      series: t("每秒上传"),
+    };
+  }
+  return {
+    avg: `${fallbackLabel} · ${t("平均")}`,
+    max: `${fallbackLabel} · ${t("最大")}`,
+    series: `${fallbackLabel} · ${t("时序")}`,
+  };
+}
+
+function renderCompareValue(
+  cell: CompareCell,
+  metric: CompareMetric,
+  speedUnit: SpeedUnit
+) {
   if (cell.status === "offline") {
     return <Badge tone="bad">{t("离线")}</Badge>;
   }
@@ -130,22 +177,24 @@ function renderCompareValue(cell: CompareCell, metric: CompareMetric) {
     if (cell.maxDownload === null) {
       return <span className="text-[var(--muted)]">—</span>;
     }
-    const tone =
-      cell.maxDownload >= 50
-        ? "text-[var(--ok)]"
-        : cell.maxDownload >= 10
-          ? "text-[var(--info)]"
-          : "text-[var(--warn)]";
+    const tier = speedHeatTier(cell.maxDownload);
     return (
-      <span className="inline-flex items-center gap-1 tabular-nums">
-        <span className={`font-semibold ${tone}`}>
-          {formatCompactMbps(cell.maxDownload)} Mbps
+      <span className="inline-flex items-center gap-1.5 tabular-nums">
+        <span
+          className="rounded-md px-1.5 py-0.5 text-xs font-semibold"
+          style={{
+            backgroundColor: `var(--heat-s${tier}-bg)`,
+            color: `var(--heat-s${tier}-fg)`,
+          }}
+        >
+          {formatSpeedCompact(cell.maxDownload, speedUnit)}
         </span>
-        {cell.downloadThreads > 1 && (
-          <span className="rounded border border-[var(--line)] bg-[var(--surface-2)] px-1 py-px font-mono text-[10px] text-[var(--muted)]">
-            {cell.downloadThreads}T
-          </span>
-        )}
+        {cell.peakDownload !== null &&
+          cell.peakDownload > cell.maxDownload * 1.05 && (
+            <span className="text-[10.5px] text-[var(--muted)]">
+              ↑{formatSpeedCompact(cell.peakDownload, speedUnit)}
+            </span>
+          )}
       </span>
     );
   }
@@ -154,22 +203,24 @@ function renderCompareValue(cell: CompareCell, metric: CompareMetric) {
     if (cell.maxUpload === null) {
       return <span className="text-[var(--muted)]">—</span>;
     }
-    const tone =
-      cell.maxUpload >= 50
-        ? "text-[var(--ok)]"
-        : cell.maxUpload >= 10
-          ? "text-[var(--info)]"
-          : "text-[var(--warn)]";
+    const tier = speedHeatTier(cell.maxUpload);
     return (
-      <span className="inline-flex items-center gap-1 tabular-nums">
-        <span className={`font-semibold ${tone}`}>
-          {formatCompactMbps(cell.maxUpload)} Mbps
+      <span className="inline-flex items-center gap-1.5 tabular-nums">
+        <span
+          className="rounded-md px-1.5 py-0.5 text-xs font-semibold"
+          style={{
+            backgroundColor: `var(--heat-s${tier}-bg)`,
+            color: `var(--heat-s${tier}-fg)`,
+          }}
+        >
+          {formatSpeedCompact(cell.maxUpload, speedUnit)}
         </span>
-        {cell.uploadThreads > 1 && (
-          <span className="rounded border border-[var(--line)] bg-[var(--surface-2)] px-1 py-px font-mono text-[10px] text-[var(--muted)]">
-            {cell.uploadThreads}T
-          </span>
-        )}
+        {cell.peakUpload !== null &&
+          cell.peakUpload > cell.maxUpload * 1.05 && (
+            <span className="text-[10.5px] text-[var(--muted)]">
+              ↑{formatSpeedCompact(cell.peakUpload, speedUnit)}
+            </span>
+          )}
       </span>
     );
   }
@@ -194,9 +245,7 @@ function renderCompareValue(cell: CompareCell, metric: CompareMetric) {
   const parts: string[] = [];
   if (cell.minLatency !== null) parts.push(`${Math.round(cell.minLatency)}ms`);
   if (cell.maxDownload !== null) {
-    parts.push(
-      `${formatCompactMbps(cell.maxDownload)}M${cell.downloadThreads > 1 ? `(${cell.downloadThreads}T)` : ""}`
-    );
+    parts.push(formatSpeedCompact(cell.maxDownload, speedUnit));
   }
   if (cell.unlockCount > 0) parts.push(`${cell.unlockCount} ${t("解锁")}`);
   return (
@@ -297,6 +346,8 @@ export interface NodeResultsTableProps {
   onSelectNode: (nodeId: string) => void;
   onSelectCompareCell?: (nodeId: string, backendId: string) => void;
   counts?: { all: number; healthy: number; issues: number };
+  speedUnit?: SpeedUnit;
+  onSpeedUnitChange?: (unit: SpeedUnit) => void;
 }
 
 export function NodeResultsTable({
@@ -320,6 +371,8 @@ export function NodeResultsTable({
   onSelectNode,
   onSelectCompareCell,
   counts,
+  speedUnit = DEFAULT_SPEED_UNIT,
+  onSpeedUnitChange,
 }: NodeResultsTableProps) {
   const isCompare = mode === "compare";
   const [categoryFilter, setCategoryFilter] = useState<ColumnCategory>("all");
@@ -366,6 +419,87 @@ export function NodeResultsTable({
   }, [selectedItems, hiddenCols, categoryFilter, offeredCatMap]);
 
   const showProtocolCol = !hiddenCols.includes("__protocol__");
+  const showSpeedMax = !hiddenCols.includes("speed_max");
+  const showSpeedSeries = !hiddenCols.includes("speed_series");
+
+  const hasBandwidthItems = useMemo(
+    () => selectedItems.some((id) => isBandwidthItemId(id)),
+    [selectedItems]
+  );
+
+  // Peak bandwidth thresholds per item for highlighting top-performing cells
+  const itemMaxPeaks = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const r of rows) {
+      for (const id of visibleItems) {
+        if (!isBandwidthItemId(id)) continue;
+        const pk = extractPeakSpeedMbps(r.measurements.get(id));
+        if (pk !== null && pk > (map.get(id) ?? 0)) {
+          map.set(id, pk);
+        }
+      }
+    }
+    return map;
+  }, [rows, visibleItems]);
+
+  type DesktopCol =
+    | {
+        key: string;
+        itemId: string;
+        kind: "metric";
+        label: string;
+        sortKey: string;
+      }
+    | {
+        key: string;
+        itemId: string;
+        kind: "bw_avg" | "bw_max" | "bw_series";
+        label: string;
+        sortKey?: string;
+      };
+
+  const desktopColumns = useMemo<DesktopCol[]>(() => {
+    const cols: DesktopCol[] = [];
+    for (const itemId of visibleItems) {
+      const baseLabel = itemLabels.get(itemId) || itemId;
+      if (isBandwidthItemId(itemId)) {
+        const sub = bandwidthSubColumnLabels(itemId, baseLabel);
+        cols.push({
+          key: `${itemId}:avg`,
+          itemId,
+          kind: "bw_avg",
+          label: sub.avg,
+          sortKey: `item:${itemId}`,
+        });
+        if (showSpeedMax) {
+          cols.push({
+            key: `${itemId}:max`,
+            itemId,
+            kind: "bw_max",
+            label: sub.max,
+            sortKey: `item_peak:${itemId}`,
+          });
+        }
+        if (showSpeedSeries) {
+          cols.push({
+            key: `${itemId}:series`,
+            itemId,
+            kind: "bw_series",
+            label: sub.series,
+          });
+        }
+      } else {
+        cols.push({
+          key: itemId,
+          itemId,
+          kind: "metric",
+          label: baseLabel,
+          sortKey: `item:${itemId}`,
+        });
+      }
+    }
+    return cols;
+  }, [visibleItems, itemLabels, showSpeedMax, showSpeedSeries]);
 
   function handleHeaderSort(targetCol: string) {
     if (sortCol === targetCol) {
@@ -407,6 +541,32 @@ export function NodeResultsTable({
               : [...prev, "__protocol__"]
           ),
       },
+      ...(hasBandwidthItems
+        ? [
+            {
+              id: "col-speed-max",
+              label: t("最大速度列"),
+              active: showSpeedMax,
+              onSelect: () =>
+                setHiddenCols((prev) =>
+                  prev.includes("speed_max")
+                    ? prev.filter((x) => x !== "speed_max")
+                    : [...prev, "speed_max"]
+                ),
+            },
+            {
+              id: "col-speed-series",
+              label: t("每秒时序图列"),
+              active: showSpeedSeries,
+              onSelect: () =>
+                setHiddenCols((prev) =>
+                  prev.includes("speed_series")
+                    ? prev.filter((x) => x !== "speed_series")
+                    : [...prev, "speed_series"]
+                ),
+            },
+          ]
+        : []),
       ...selectedItems.map((id, idx) => ({
         id: `col-${id}`,
         label: itemLabels.get(id) || id,
@@ -427,11 +587,22 @@ export function NodeResultsTable({
       });
     }
     return list;
-  }, [selectedItems, itemLabels, hiddenCols, showProtocolCol]);
+  }, [
+    selectedItems,
+    itemLabels,
+    hiddenCols,
+    showProtocolCol,
+    hasBandwidthItems,
+    showSpeedMax,
+    showSpeedSeries,
+  ]);
 
-  const sortSelectValue = sortCol.startsWith("item:") || sortCol === "protocol"
-    ? "original"
-    : sortCol;
+  const sortSelectValue =
+    sortCol.startsWith("item:") ||
+    sortCol.startsWith("item_peak:") ||
+    sortCol === "protocol"
+      ? "original"
+      : sortCol;
 
   return (
     <Card noPadding>
@@ -471,6 +642,19 @@ export function NodeResultsTable({
             ]}
           />
 
+          {onSpeedUnitChange && hasBandwidthItems && (
+            <SegmentedControl<SpeedUnit>
+              size="sm"
+              ariaLabel={t("速度单位")}
+              value={speedUnit}
+              onChange={onSpeedUnitChange}
+              options={[
+                { value: "MB/s", label: "MB/s" },
+                { value: "Mbps", label: "Mbps" },
+              ]}
+            />
+          )}
+
           <Select
             ariaLabel={t("排序方式")}
             value={sortSelectValue}
@@ -479,13 +663,15 @@ export function NodeResultsTable({
               onSortDirChange?.(defaultSortDirForColumn(next));
             }}
             align="right"
-            minMenuWidth={144}
+            minMenuWidth={152}
             className="w-auto min-w-[116px] py-1.5 text-xs"
             options={[
               { value: "original", label: t("原始顺序") },
               { value: "latency", label: t("延迟最低") },
-              { value: "download", label: t("下载最快") },
-              { value: "upload", label: t("上传最快") },
+              { value: "download", label: t("下载均速最快") },
+              { value: "download_peak", label: t("下载峰值最快") },
+              { value: "upload", label: t("上传均速最快") },
+              { value: "upload_peak", label: t("上传峰值最快") },
               { value: "unlocks", label: t("解锁最多") },
               { value: "name", label: t("名称排序") },
             ]}
@@ -581,8 +767,13 @@ export function NodeResultsTable({
                     const serviceItems = visibleItems.filter(
                       (id) => inferItemCategory(id, offeredCatMap) === "service"
                     );
+                    const bandwidthItems = visibleItems.filter((id) =>
+                      isBandwidthItemId(id)
+                    );
                     const coreItems = visibleItems.filter(
-                      (id) => inferItemCategory(id, offeredCatMap) !== "service"
+                      (id) =>
+                        inferItemCategory(id, offeredCatMap) !== "service" &&
+                        !isBandwidthItemId(id)
                     );
                     return (
                       <button
@@ -618,6 +809,73 @@ export function NodeResultsTable({
                           </div>
                         </div>
 
+                        {bandwidthItems.length > 0 && (
+                          <div className="space-y-2">
+                            {bandwidthItems.map((itemId) => {
+                              const meas = row.measurements.get(itemId);
+                              const avgMbps = extractAvgSpeedMbps(meas);
+                              const peakMbps = extractPeakSpeedMbps(meas);
+                              return (
+                                <div
+                                  key={itemId}
+                                  className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-2.5 py-2"
+                                >
+                                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5">
+                                    <span className="text-[11px] font-semibold text-[var(--muted)]">
+                                      {itemLabels.get(itemId) || itemId}
+                                    </span>
+                                    {!meas && (row.queued || row.inProgress) ? (
+                                      <span className="inline-flex items-center gap-1 text-[11px] text-[var(--muted)]">
+                                        {row.inProgress && (
+                                          <Loader2 className="h-3 w-3 animate-spin text-[var(--brand)]" />
+                                        )}
+                                        {row.queued ? t("排队中") : t("检测中")}
+                                      </span>
+                                    ) : avgMbps !== null ? (
+                                      <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
+                                        <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--muted)]">
+                                          <span>{t("平均")}</span>
+                                          <SpeedHeatBadge
+                                            mbps={avgMbps}
+                                            speedUnit={speedUnit}
+                                            compact
+                                          />
+                                        </span>
+                                        {showSpeedMax && peakMbps !== null && (
+                                          <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--muted)]">
+                                            <span>{t("峰值")}</span>
+                                            <SpeedHeatBadge
+                                              mbps={peakMbps}
+                                              speedUnit={speedUnit}
+                                              compact
+                                            />
+                                          </span>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <MetricCellView
+                                        measurement={meas}
+                                        peaks={columnPeaks}
+                                        speedUnit={speedUnit}
+                                        compact
+                                      />
+                                    )}
+                                  </div>
+                                  {showSpeedSeries &&
+                                    (meas || (!row.queued && !row.inProgress)) && (
+                                      <SpeedSparkbar
+                                        measurement={meas}
+                                        speedUnit={speedUnit}
+                                        compact
+                                        interactive={false}
+                                      />
+                                    )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
                         {coreItems.length > 0 && (
                           <div className="grid grid-cols-2 gap-2 text-xs min-[440px]:grid-cols-3">
                             {coreItems.map((itemId) => {
@@ -641,6 +899,7 @@ export function NodeResultsTable({
                                     <MetricCellView
                                       measurement={meas}
                                       peaks={columnPeaks}
+                                      speedUnit={speedUnit}
                                       compact
                                     />
                                   )}
@@ -716,28 +975,31 @@ export function NodeResultsTable({
                             </button>
                           </th>
                         )}
-                        {visibleItems.map((itemId) => {
-                          const targetCol = `item:${itemId}`;
-                          return (
-                            <th
-                              key={itemId}
-                              className="whitespace-nowrap px-3 py-2.5"
-                            >
+                        {desktopColumns.map((col) => (
+                          <th
+                            key={col.key}
+                            className={`whitespace-nowrap px-3 py-2.5 ${
+                              col.kind === "bw_series" ? "min-w-[132px]" : ""
+                            }`}
+                          >
+                            {col.sortKey ? (
                               <button
                                 type="button"
-                                onClick={() => handleHeaderSort(targetCol)}
+                                onClick={() => handleHeaderSort(col.sortKey!)}
                                 className={`group/th inline-flex items-center gap-1 text-left transition-colors hover:text-[var(--ink)] ${
-                                  sortCol === targetCol
+                                  sortCol === col.sortKey
                                     ? "text-[var(--brand-ink)]"
                                     : ""
                                 }`}
                               >
-                                <span>{itemLabels.get(itemId) || itemId}</span>
-                                {renderSortIcon(targetCol)}
+                                <span>{col.label}</span>
+                                {renderSortIcon(col.sortKey)}
                               </button>
-                            </th>
-                          );
-                        })}
+                            ) : (
+                              <span>{col.label}</span>
+                            )}
+                          </th>
+                        ))}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--line)]">
@@ -770,12 +1032,12 @@ export function NodeResultsTable({
                               </span>
                             </td>
                           )}
-                          {visibleItems.map((itemId) => {
-                            const meas = row.measurements.get(itemId);
+                          {desktopColumns.map((col) => {
+                            const meas = row.measurements.get(col.itemId);
                             if (!meas && (row.queued || row.inProgress)) {
                               return (
                                 <td
-                                  key={itemId}
+                                  key={col.key}
                                   className="whitespace-nowrap px-3 py-3 text-[var(--muted)]/80"
                                 >
                                   <span className="inline-flex items-center gap-1 text-xs">
@@ -787,14 +1049,92 @@ export function NodeResultsTable({
                                 </td>
                               );
                             }
+
+                            if (col.kind === "bw_avg") {
+                              const avgMbps = extractAvgSpeedMbps(meas);
+                              const maxRef = col.itemId.includes("upload")
+                                ? columnPeaks.maxUploadMbps
+                                : columnPeaks.maxDownloadMbps;
+                              const isPeak =
+                                avgMbps !== null &&
+                                maxRef > 0 &&
+                                avgMbps >= maxRef * 0.995 &&
+                                avgMbps > 0;
+                              return (
+                                <td
+                                  key={col.key}
+                                  className="whitespace-nowrap px-3 py-2.5 tabular-nums"
+                                >
+                                  {avgMbps !== null ? (
+                                    <SpeedHeatBadge
+                                      mbps={avgMbps}
+                                      speedUnit={speedUnit}
+                                      isPeak={isPeak}
+                                    />
+                                  ) : (
+                                    <MetricCellView
+                                      measurement={meas}
+                                      peaks={columnPeaks}
+                                      speedUnit={speedUnit}
+                                    />
+                                  )}
+                                </td>
+                              );
+                            }
+
+                            if (col.kind === "bw_max") {
+                              const peakMbps = extractPeakSpeedMbps(meas);
+                              const colTop = itemMaxPeaks.get(col.itemId) ?? 0;
+                              const isTopPeak =
+                                peakMbps !== null &&
+                                colTop > 0 &&
+                                peakMbps >= colTop * 0.995 &&
+                                peakMbps > 0;
+                              return (
+                                <td
+                                  key={col.key}
+                                  className="whitespace-nowrap px-3 py-2.5 tabular-nums"
+                                >
+                                  {peakMbps !== null ? (
+                                    <SpeedHeatBadge
+                                      mbps={peakMbps}
+                                      speedUnit={speedUnit}
+                                      isPeak={isTopPeak}
+                                    />
+                                  ) : (
+                                    <MetricCellView
+                                      measurement={meas}
+                                      peaks={columnPeaks}
+                                      speedUnit={speedUnit}
+                                    />
+                                  )}
+                                </td>
+                              );
+                            }
+
+                            if (col.kind === "bw_series") {
+                              return (
+                                <td
+                                  key={col.key}
+                                  className="whitespace-nowrap px-3 py-2 tabular-nums"
+                                >
+                                  <SpeedSparkbar
+                                    measurement={meas}
+                                    speedUnit={speedUnit}
+                                  />
+                                </td>
+                              );
+                            }
+
                             return (
                               <td
-                                key={itemId}
+                                key={col.key}
                                 className="whitespace-nowrap px-3 py-3 tabular-nums"
                               >
                                 <MetricCellView
                                   measurement={meas}
                                   peaks={columnPeaks}
+                                  speedUnit={speedUnit}
                                 />
                               </td>
                             );
@@ -877,7 +1217,7 @@ export function NodeResultsTable({
                               </div>
                               <div className="flex shrink-0 items-center gap-1.5">
                                 {cell ? (
-                                  renderCompareValue(cell, compareMetric)
+                                  renderCompareValue(cell, compareMetric, speedUnit)
                                 ) : (
                                   <span className="text-[var(--muted)]">—</span>
                                 )}
@@ -969,7 +1309,7 @@ export function NodeResultsTable({
                                 }`}
                               >
                                 <div className="inline-flex items-center gap-1.5">
-                                  {renderCompareValue(cell, compareMetric)}
+                                  {renderCompareValue(cell, compareMetric, speedUnit)}
                                   {cell.isBest && (
                                     <Award
                                       aria-label={t("最优")}

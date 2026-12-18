@@ -1,6 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { detectInputSummary, SUPPORTED_SHARE_SCHEME_RE } from "./format.ts";
+import {
+  buildCSV,
+  detectInputSummary,
+  formatMetricCell,
+  SUPPORTED_SHARE_SCHEME_RE,
+} from "./format.ts";
+import type { Measurement, TaskResult } from "../types/api.ts";
 
 describe("detectInputSummary", () => {
   it("recognizes single HTTP(S) subscription URL", () => {
@@ -85,5 +91,54 @@ describe("detectInputSummary", () => {
     const b64 = detectInputSummary("c3M6Ly9ZV1Z6TFRFeU9DMW5ZMjA2Y0dGemN3PT1AMS4yLjMuNDo4Mzg4I1NT");
     assert.equal(b64.isHTTPURL, false);
     assert.equal(b64.unsupportedCount, 0);
+  });
+});
+
+describe("formatMetricCell & buildCSV speedUnit support", () => {
+  const dlMeas: Measurement = {
+    task_id: "t1",
+    node_id: "n1",
+    backend_id: "b1",
+    item_id: "bandwidth.download",
+    kind: "download",
+    unit: "Mbps",
+    status: "success",
+    has_value: true,
+    value: 160,
+    threads: 4,
+    stats: { count: 5, min: 100, max: 240, mean: 160, peak: 240, loss_percent: 0 },
+  };
+
+  it("formats bandwidth in MB/s by default and switches cleanly to Mbps without row thread noise", () => {
+    const mbs = formatMetricCell(dlMeas);
+    assert.equal(mbs.text, "20.00 MB/s");
+    assert.equal(mbs.badge, undefined);
+
+    const mbps = formatMetricCell(dlMeas, { speedUnit: "Mbps" });
+    assert.equal(mbps.text, "160.0 Mbps");
+    assert.equal(mbps.badge, undefined);
+  });
+
+  it("exports avg and max bandwidth columns in buildCSV using selected speedUnit", () => {
+    const result: TaskResult = {
+      task_id: "t1",
+      state: "completed",
+      actor_id: "u1",
+      created_at: "2026-12-18T00:00:00Z",
+      node_order: ["n1"],
+      node_names: { n1: "HK-01" },
+      node_protocols: { n1: "vless" },
+      backends: ["b1"],
+      backend_names: { b1: "Local" },
+      selected_items: ["bandwidth.download"],
+      measurements: [dlMeas],
+    };
+    const csvMBs = buildCSV(result, "MB/s");
+    assert.match(csvMBs, /20\.00 MB\/s/);
+    assert.match(csvMBs, /30\.00 MB\/s/);
+
+    const csvMbps = buildCSV(result, "Mbps");
+    assert.match(csvMbps, /160\.0 Mbps/);
+    assert.match(csvMbps, /240\.0 Mbps/);
   });
 });

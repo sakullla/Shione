@@ -1,5 +1,7 @@
 // Pure multi-backend side-by-side comparison logic for TaskDetailPage (R5).
 
+import { extractPeakSpeedMbps } from "./speedUnit.ts";
+
 export type CompareMetric =
   | "overview"
   | "latency"
@@ -18,6 +20,11 @@ export interface CompareMeasurementLike {
   has_value: boolean;
   value: number;
   threads?: number;
+  samples?: { offset: number; value: number }[] | null;
+  stats?: {
+    peak?: number;
+    max?: number;
+  } | null;
 }
 
 export interface CompareBackendStateLike {
@@ -32,7 +39,9 @@ export interface CompareCell {
   status: "ok" | "partial" | "failed" | "offline" | "pending" | "empty";
   minLatency: number | null;
   maxDownload: number | null;
+  peakDownload: number | null;
   maxUpload: number | null;
+  peakUpload: number | null;
   downloadThreads: number;
   uploadThreads: number;
   unlockCount: number;
@@ -94,7 +103,9 @@ function summarizeCell(
     status: "empty",
     minLatency: null,
     maxDownload: null,
+    peakDownload: null,
     maxUpload: null,
+    peakUpload: null,
     downloadThreads: 1,
     uploadThreads: 1,
     unlockCount: 0,
@@ -123,7 +134,9 @@ function summarizeCell(
   let hasFailure = false;
   let minLatency = Infinity;
   let maxDownload = -1;
+  let peakDownload = -1;
   let maxUpload = -1;
+  let peakUpload = -1;
   let downloadThreads = 1;
   let uploadThreads = 1;
   let unlockCount = 0;
@@ -149,6 +162,10 @@ function summarizeCell(
           maxDownload = mbps;
           downloadThreads = m.threads && m.threads > 0 ? m.threads : 1;
         }
+        const pk = extractPeakSpeedMbps(m);
+        if (pk !== null && pk > peakDownload) {
+          peakDownload = pk;
+        }
       }
       if (
         m.kind === "upload" ||
@@ -159,6 +176,10 @@ function summarizeCell(
         if (mbps > maxUpload) {
           maxUpload = mbps;
           uploadThreads = m.threads && m.threads > 0 ? m.threads : 1;
+        }
+        const pk = extractPeakSpeedMbps(m);
+        if (pk !== null && pk > peakUpload) {
+          peakUpload = pk;
         }
       }
     }
@@ -195,7 +216,9 @@ function summarizeCell(
     status,
     minLatency: Number.isFinite(minLatency) ? minLatency : null,
     maxDownload: maxDownload >= 0 ? maxDownload : null,
+    peakDownload: peakDownload >= 0 ? peakDownload : null,
     maxUpload: maxUpload >= 0 ? maxUpload : null,
+    peakUpload: peakUpload >= 0 ? peakUpload : null,
     downloadThreads,
     uploadThreads,
     unlockCount,

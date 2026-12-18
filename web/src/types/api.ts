@@ -303,6 +303,9 @@ export interface TaskParams {
 }
 
 export type ReportTheme = "light" | "dark" | "ocean" | "paper";
+export type SpeedUnit = "MB/s" | "Mbps";
+export type ReportStyle = "modern" | "classic" | "minimal";
+export type SingleNodeView = "card" | "table";
 export type ReportColorPreset =
   | "default"
   | "vivid"
@@ -319,6 +322,9 @@ export type BackendSelectionMode =
 export interface ReportPreferences {
   scale?: number;
   theme?: ReportTheme | string;
+  style?: ReportStyle | string;
+  speed_unit?: SpeedUnit | string;
+  single_node_view?: SingleNodeView | string;
   title?: string;
   brand?: string;
   footer?: string;
@@ -622,6 +628,19 @@ export interface BackendRun {
   notices?: string[];
 }
 
+export interface ReportMeta {
+  app_version?: string;
+  backend_versions?: Record<string, string>;
+  elapsed_seconds?: number;
+  has_elapsed?: boolean;
+  total_traffic_bytes?: number;
+  download_threads?: number;
+  upload_threads?: number;
+  ping_count?: number;
+  filter_summary?: string;
+  sort_by?: string;
+}
+
 export interface TaskResult {
   task_id: string;
   title?: string;
@@ -650,6 +669,7 @@ export interface TaskResult {
   measurements: Measurement[];
   backend_runs?: BackendRun[];
   failure?: Failure | null;
+  meta?: ReportMeta | null;
 }
 
 export interface SkippedExportNode {
