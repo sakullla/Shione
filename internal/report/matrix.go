@@ -349,7 +349,7 @@ func sizeMatrix(face *fontFace, v model.ReportView, opts Options) matrixLayout {
 	}
 
 	for _, n := range v.Nodes {
-		if n.Entrance != "" && !hasEntryMetric(n) {
+		if n.Entrance != "" && !isPassiveEntranceNote(n.Entrance) && !hasEntryMetric(n) {
 			l.entry = max(l.entry, min(maxEntryW, int(math.Ceil(face.measureW(n.Entrance, 12, weightRegular)))+18))
 		}
 		l.name = max(l.name, min(maxNameW, int(math.Ceil(face.measureW(printableName(n.Name), 13, weightSemiBold)))+20))
@@ -512,7 +512,11 @@ func (l matrixLayout) prepare(face *fontFace, v model.ReportView, pureUnlock boo
 		names := wrapTextW(face, printableName(n.Name), 13, weightSemiBold, l.name-14)
 		var entries []string
 		if l.entry > 0 {
-			entries = wrapTextW(face, n.Entrance, 12, weightRegular, l.entry-14)
+			entryText := n.Entrance
+			if isPassiveEntranceNote(entryText) || strings.TrimSpace(entryText) == "" {
+				entryText = "—"
+			}
+			entries = wrapTextW(face, entryText, 12, weightRegular, l.entry-14)
 		}
 		rh := max(rowFloor, max(len(names)*18+14, len(entries)*17+14))
 		cells := make([][]string, colN)
@@ -968,12 +972,17 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 
 			default: // colKindMetric
 				if useMatrixBadge(m) {
-					bg, _, fg := pal.metricBadge(m)
-					if pal.style == model.ReportStyleMinimal {
-						bg = blendRGBA(pal.surface, bg, 0.45)
+					if m.Status == model.StatusUnknown || m.Status == StatusMissing || m.Status == StatusUnselected {
+						// Quiet neutral states stay on clean row surface instead of muddy gray blocks.
+						drawMatrixCellLines(c, face, cellX, cellW, ry, mr.h, mr.cells[i], 12, weightRegular, pal.subtle)
+					} else {
+						bg, _, fg := pal.metricBadge(m)
+						if pal.style == model.ReportStyleMinimal {
+							bg = blendRGBA(pal.surface, bg, 0.45)
+						}
+						c.rect(cellX, ry, cellW, rowFillH, bg)
+						drawMatrixCellLines(c, face, cellX, cellW, ry, mr.h, mr.cells[i], 12, weightSemiBold, fg)
 					}
-					c.rect(cellX, ry, cellW, rowFillH, bg)
-					drawMatrixCellLines(c, face, cellX, cellW, ry, mr.h, mr.cells[i], 12, weightSemiBold, fg)
 				} else if m.Status == model.StatusSuccess && m.HasValue && m.Unit == model.UnitMillisecond {
 					hc := pal.latencyHeatCell(m.Value)
 					if pal.grading.tintCells || pal.style == model.ReportStyleMinimal {

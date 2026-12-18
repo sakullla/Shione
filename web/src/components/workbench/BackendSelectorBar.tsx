@@ -47,8 +47,8 @@ export function BackendSelectorBar({
   }, [backends, pinnedBackends]);
 
   return (
-    <div className="border-b border-[var(--line)] px-5 py-4 sm:px-6 sm:py-5">
-      <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+    <div className="border-b border-[var(--line)] px-4 py-3.5 sm:px-6 sm:py-5">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <span className="step-pill shrink-0">02</span>
           <span className="inline-flex items-center gap-1.5 text-[15px] font-bold tracking-tight text-[var(--ink)]">
@@ -66,7 +66,13 @@ export function BackendSelectorBar({
           )}
         </div>
 
-        <span className="rounded-full border border-[var(--line)] bg-[var(--surface-2)]/80 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--muted)] tabular-nums">
+        <span
+          className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
+            needsSelection
+              ? "border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]"
+              : "border-[var(--line)] bg-[var(--surface-2)]/80 text-[var(--muted)]"
+          }`}
+        >
           {maxBackends > 1
             ? t("已选 {0} / 最多 {1} 个", selectedBackends.length, maxBackends)
             : selectedBackends.length > 0
@@ -75,23 +81,29 @@ export function BackendSelectorBar({
         </span>
       </div>
 
-      {needsSelection && (
+      {needsSelection && pinnedOfflineNames.length > 0 ? (
         <div
           role="status"
           data-testid="backend-selection-prompt"
-          className="mb-3.5 flex items-center gap-2.5 rounded-2xl border border-[var(--warn-line)] bg-[var(--warn-soft)]/75 px-3.5 py-2.5 text-xs font-medium text-[var(--ink)]"
+          className="mb-3 flex items-center gap-2 rounded-xl border border-[var(--warn-line)] bg-[var(--warn-soft)]/65 px-3 py-2 text-xs font-medium text-[var(--ink)]"
         >
           <AlertCircle className="h-4 w-4 shrink-0 text-[var(--warn)]" />
           <span>
-            {pinnedOfflineNames.length > 0
-              ? t(
-                  "默认测速后端（{0}）当前离线，请手动点选在线测速后端后开测。",
-                  pinnedOfflineNames.join(", ")
-                )
-              : t("当前存在多个在线测速后端，请先点选本次要使用的测速后端。")}
+            {t(
+              "默认测速后端（{0}）当前离线，请手动点选在线测速后端后开测。",
+              pinnedOfflineNames.join(", ")
+            )}
           </span>
         </div>
-      )}
+      ) : needsSelection ? (
+        <p
+          role="status"
+          data-testid="backend-selection-prompt"
+          className="mb-2.5 text-xs text-[var(--muted)]"
+        >
+          {t("当前存在多个在线测速后端，请先点选本次要使用的测速后端。")}
+        </p>
+      ) : null}
 
       <BackendPicker
         items={pickerItems}

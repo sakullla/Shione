@@ -431,15 +431,15 @@ export function Shell({
       <main
         id="content"
         tabIndex={-1}
-        className={`mx-auto w-full flex-1 px-4 pb-24 pt-5 sm:px-6 sm:pt-7 md:pb-14 lg:px-8 lg:pt-8 ${mainMaxWidth}`}
+        className={`mx-auto w-full flex-1 px-3 pb-24 pt-3.5 sm:px-6 sm:pt-7 md:pb-14 lg:px-8 lg:pt-8 ${mainMaxWidth}`}
       >
         {children}
       </main>
 
-      {/* Mobile Native-Feel Frosted Crystal Bottom Dock */}
+      {/* Mobile Native-Feel Solid-Frosted Bottom Dock */}
       <nav
         aria-label={t("主导航")}
-        className="nav-glass safe-bottom fixed inset-x-0 bottom-0 z-40 flex border-t border-[var(--line-strong)] px-2 md:hidden"
+        className="safe-bottom fixed inset-x-0 bottom-0 z-40 flex border-t border-[var(--line)] bg-[var(--surface)]/96 px-2 shadow-[0_-8px_24px_-12px_rgba(0,0,0,0.35)] backdrop-blur-md md:hidden"
       >
         {mobileNavItems.map((item) => {
           const active = route.page === item.id;
@@ -448,24 +448,14 @@ export function Shell({
               key={item.id}
               href={item.href}
               aria-current={active ? "page" : undefined}
-              className={`relative flex min-h-[58px] flex-1 flex-col items-center justify-center gap-0.5 py-1.5 text-[11px] font-semibold transition-colors ${
+              className={`relative flex min-h-[56px] flex-1 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[11px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)] ${
                 active ? "text-[var(--brand-ink)]" : "text-[var(--muted)]"
               }`}
             >
-              {active && (
-                <span
-                  aria-hidden="true"
-                  className="absolute top-0 h-[2.5px] w-8 rounded-b-full"
-                  style={{
-                    background:
-                      "linear-gradient(90deg, var(--brand), var(--brand-2))",
-                  }}
-                />
-              )}
               <span
-                className={`flex h-7 w-12 items-center justify-center rounded-full transition-all ${
+                className={`flex h-7 w-11 items-center justify-center rounded-full transition-colors ${
                   active
-                    ? "bg-[var(--brand-soft)] text-[var(--brand)] shadow-[0_2px_10px_-3px_var(--brand-glow)] ring-1 ring-inset ring-[var(--brand-line)]"
+                    ? "bg-[var(--brand-soft)] text-[var(--brand)]"
                     : ""
                 }`}
               >

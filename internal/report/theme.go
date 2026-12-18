@@ -183,8 +183,8 @@ func (p reportPalette) withStyleAndGrading(style, preset string, customLatency [
 		p.headerBg = p.surfaceSubtle
 		p.footerBg = p.paper
 	default: // modern
-		p.gridH = p.border
-		p.gridV = p.rule
+		p.gridH = blendRGBA(p.border, p.borderStrong, 0.25)
+		p.gridV = p.border
 		p.headerBg = p.surfaceSubtle
 		p.footerBg = p.surface
 	}

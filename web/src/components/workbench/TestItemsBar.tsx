@@ -157,10 +157,10 @@ export function TestItemsBar({
   }, [items, itemSearch]);
 
   return (
-    <div className="px-5 py-4 sm:px-6 sm:py-5">
+    <div className="px-4 py-3.5 sm:px-6 sm:py-5">
       {/* Row 1: Header + Space Default & Picker Toggle */}
-      <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <span className="step-pill shrink-0">03</span>
           <h2 className="inline-flex items-center gap-1.5 text-[15px] font-bold tracking-tight text-[var(--ink)]">
             <Sparkles className="h-4 w-4 text-[var(--brand)]" aria-hidden="true" />
@@ -170,7 +170,9 @@ export function TestItemsBar({
             {t("已选 {0} 项", selectedItems.length)}
           </Badge>
           {defaultItemsSource === "custom" && !activePresetId && !editingRuleId && (
-            <Badge tone="brand">{t("空间默认")}</Badge>
+            <Badge tone="brand" className="hidden sm:inline-flex">
+              {t("空间默认")}
+            </Badge>
           )}
         </div>
 
@@ -180,7 +182,7 @@ export function TestItemsBar({
               type="button"
               disabled={savingSpaceDefault}
               onClick={onOpenSaveSpaceDefault}
-              className="btn-ghost inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
+              className="btn-ghost inline-flex items-center gap-1 rounded-xl px-2 py-1.5 text-xs font-semibold text-[var(--brand-ink)] hover:bg-[var(--brand-soft)] sm:gap-1.5 sm:px-2.5"
             >
               {savingSpaceDefault ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -195,7 +197,7 @@ export function TestItemsBar({
             type="button"
             aria-expanded={pickerOpen}
             onClick={() => setPickerOpen((v) => !v)}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-all ${
+            className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-all sm:gap-1.5 sm:px-3 ${
               pickerOpen
                 ? "border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
                 : "btn-secondary"

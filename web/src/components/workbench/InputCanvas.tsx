@@ -50,8 +50,8 @@ export function InputCanvas({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   return (
-    <div className="border-b border-[var(--line)] p-5 sm:p-6">
-      <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2.5">
+    <div className="border-b border-[var(--line)] p-4 sm:p-6">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="step-pill shrink-0">01</span>
           <h2 className="inline-flex items-center gap-1.5 text-[15px] font-bold tracking-tight text-[var(--ink)]">
@@ -152,7 +152,7 @@ export function InputCanvas({
 
         <textarea
           aria-label={t("订阅或代理节点配置")}
-          rows={4}
+          rows={3}
           value={inputText}
           onChange={(e) => onInputTextChange(e.target.value)}
           onKeyDown={(e) => {
@@ -164,58 +164,56 @@ export function InputCanvas({
           placeholder={t(
             "粘贴订阅链接、节点分享链接（ss / ssr / vmess / vless / trojan / hy2 / socks5）、Base64 或 Clash YAML，或直接拖入配置文件…"
           )}
-          className="w-full min-h-[124px] resize-y bg-transparent px-4 py-3.5 font-mono text-[13px] leading-relaxed text-[var(--ink)] placeholder:font-sans placeholder:text-[var(--muted)] focus:outline-none"
+          className="w-full min-h-[92px] resize-y bg-transparent px-3.5 py-3 font-mono text-[13px] leading-relaxed text-[var(--ink)] placeholder:font-sans placeholder:text-[var(--muted)] focus:outline-none sm:min-h-[120px] sm:px-4 sm:py-3.5"
         />
 
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--line)] bg-[var(--surface)]/85 px-4 py-2.5 text-xs text-[var(--muted)]">
-          <div className="flex flex-wrap items-center gap-2 tabular-nums">
-            <span>
-              {inputText.trim()
-                ? `${formatBytes(inputByteSize)} / 16 MiB`
-                : t("支持订阅链接、Base64、节点分享链接或拖入 Clash / Mihomo YAML")}
-            </span>
-          </div>
-
-          {inputSummary.isHTTPURL && (
-            <div className="flex flex-wrap items-center gap-2">
-              {httpKind === "auto" && onFetchSubInfo && (
-                <button
-                  type="button"
-                  disabled={subInfoLoading}
-                  onClick={onFetchSubInfo}
-                  className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium"
-                >
-                  {subInfoLoading ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    <Gauge className="h-3 w-3 text-[var(--brand)]" />
-                  )}
-                  {t("查流量")}
-                </button>
-              )}
-              <label
-                htmlFor="http-kind-select"
-                className="font-medium text-[var(--ink-2)]"
-              >
-                {t("HTTP(S) 地址用途")}
-              </label>
-              <Select
-                id="http-kind-select"
-                value={httpKind}
-                onChange={onHttpKindChange}
-                minMenuWidth={220}
-                className="w-full py-1 text-xs sm:w-auto sm:min-w-[196px]"
-                options={[
-                  { value: "auto", label: t("自动识别（订阅链接）") },
-                  {
-                    value: "share_links",
-                    label: t("作为单个 HTTP(S) 代理节点"),
-                  },
-                ]}
-              />
+        {(inputText.trim() || inputSummary.isHTTPURL) && (
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--line)] bg-[var(--surface)]/85 px-3.5 py-2 text-xs text-[var(--muted)] sm:px-4 sm:py-2.5">
+            <div className="flex flex-wrap items-center gap-2 tabular-nums">
+              <span>{`${formatBytes(inputByteSize)} / 16 MiB`}</span>
             </div>
-          )}
-        </div>
+
+            {inputSummary.isHTTPURL && (
+              <div className="flex flex-wrap items-center gap-2">
+                {httpKind === "auto" && onFetchSubInfo && (
+                  <button
+                    type="button"
+                    disabled={subInfoLoading}
+                    onClick={onFetchSubInfo}
+                    className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium"
+                  >
+                    {subInfoLoading ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Gauge className="h-3 w-3 text-[var(--brand)]" />
+                    )}
+                    {t("查流量")}
+                  </button>
+                )}
+                <label
+                  htmlFor="http-kind-select"
+                  className="font-medium text-[var(--ink-2)]"
+                >
+                  {t("HTTP(S) 地址用途")}
+                </label>
+                <Select
+                  id="http-kind-select"
+                  value={httpKind}
+                  onChange={onHttpKindChange}
+                  minMenuWidth={220}
+                  className="w-full py-1 text-xs sm:w-auto sm:min-w-[196px]"
+                  options={[
+                    { value: "auto", label: t("自动识别（订阅链接）") },
+                    {
+                      value: "share_links",
+                      label: t("作为单个 HTTP(S) 代理节点"),
+                    },
+                  ]}
+                />
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {inputSummary.unsupportedCount > 0 && (

@@ -703,4 +703,33 @@ func TestPolishVisualInvariants(t *testing.T) {
 	if withFlagW < wantMin {
 		t.Errorf("expected leading gap before inline flag: got %.2f, want >= %.2f", withFlagW, wantMin)
 	}
+
+	// 4. Passive entrance placeholder ("入口为域名，未选择入口解析") must not create a bloated matrix column.
+	passiveView := model.ReportView{
+		Title: "Unlock Test",
+		Nodes: []model.NodeView{
+			{
+				NodeID:   "n1",
+				Name:     "HK-01",
+				Protocol: "ANYTLS",
+				Entrance: "入口为域名，未选择入口解析",
+				Metrics: []model.MetricView{
+					{ItemID: "service.netflix", Label: "Netflix", Status: model.StatusSuccess, Summary: "解锁 🇭🇰 HK"},
+				},
+			},
+			{
+				NodeID:   "n2",
+				Name:     "SG-01",
+				Protocol: "ANYTLS",
+				Entrance: "Entry is a domain name; entry resolution was not selected",
+				Metrics: []model.MetricView{
+					{ItemID: "service.netflix", Label: "Netflix", Status: model.StatusUnknown},
+				},
+			},
+		},
+	}
+	ml := sizeMatrix(face, passiveView, Options{})
+	if ml.entry != 0 {
+		t.Errorf("expected passive entrance notes to omit entry column, got entry width=%d", ml.entry)
+	}
 }

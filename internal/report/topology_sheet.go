@@ -625,11 +625,11 @@ func prepareTopology(face *fontFace, v model.ReportView, opts Options) preparedT
 
 	var outMins, outMaxs []int
 	if showCIDR {
-		outMins = []int{118, 80, 130, 78, 140, 170}
-		outMaxs = []int{196, 110, 240, 148, 210, 360}
+		outMins = []int{112, 76, 150, 58, 136, 190}
+		outMaxs = []int{176, 104, 270, 96, 196, 380}
 	} else {
-		outMins = []int{120, 82, 140, 80, 190}
-		outMaxs = []int{204, 114, 260, 156, 400}
+		outMins = []int{116, 78, 168, 58, 220}
+		outMaxs = []int{184, 108, 300, 96, 440}
 	}
 
 	inNat := measureAdaptiveCols(face, inHeaders, inRawRows, inMins, inMaxs, entryColMinW)
@@ -677,7 +677,7 @@ func prepareTopology(face *fontFace, v model.ReportView, opts Options) preparedT
 		inBodyH = 42
 	}
 
-	const exitSectionHeaderH = 34
+	const exitSectionHeaderH = 38
 	exitSections := make([]topoExitSection, 0, len(rawSections))
 	curOff := 0
 	for _, rs := range rawSections {
@@ -702,10 +702,7 @@ func prepareTopology(face *fontFace, v model.ReportView, opts Options) preparedT
 				lines[k] = wrapTextW(face, rg.vals[k], 12, wt, outWidths[k]-16)
 				rh = max(rh, len(lines[k])*17+14)
 			}
-			nodeWrapW := outWidths[outColNode] - 16
-			if len(rg.nodes) > 1 {
-				nodeWrapW = max(60, outWidths[outColNode]-28)
-			}
+			nodeWrapW := max(60, outWidths[outColNode]-24)
 			nodeLines := make([][]string, len(rg.nodes))
 			totalNodeLines := 0
 			for j, nd := range rg.nodes {
@@ -930,7 +927,13 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 			c.rect(margin+1, curY+colHeadH-1, cardW-2, 1, cardBorder)
 			cx := margin
 			for i, colTitle := range pt.outHeaders {
-				c.textMidW(cx+10, curY, colHeadH, 12, weightSemiBold, fitW(face, colTitle, 12, weightSemiBold, pt.outWidths[i]-16), pal.ink)
+				if i == 3 {
+					c.textCenterMidW(cx, pt.outWidths[i], curY, colHeadH, 12, weightSemiBold, fitW(face, colTitle, 12, weightSemiBold, pt.outWidths[i]-8), pal.ink)
+				} else if i == pt.outColNode {
+					c.textMidW(cx+14, curY, colHeadH, 12, weightSemiBold, fitW(face, colTitle, 12, weightSemiBold, pt.outWidths[i]-20), pal.ink)
+				} else {
+					c.textMidW(cx+10, curY, colHeadH, 12, weightSemiBold, fitW(face, colTitle, 12, weightSemiBold, pt.outWidths[i]-16), pal.ink)
+				}
 				cx += pt.outWidths[i]
 			}
 		}
@@ -1106,38 +1109,45 @@ func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW
 			continue
 		}
 
-		// 1. Entry Gateway Section Header Bar
+		// 1. Entry Gateway Section Header Bar with crisp left accent stripe & count pill
 		if sec.headerH > 0 && (secTop+sec.headerH)*s > b.Min.Y && secTop*s < b.Max.Y {
 			hdrBg := pal.entryAlt0
+			accentCol := pal.accent
 			if sec.entryTag == "—" {
 				hdrBg = pal.entryAlt1
+				accentCol = pal.borderStrong
 			}
 			c.rect(startX+1, secTop, cardW-2, sec.headerH, hdrBg)
+			c.rect(startX+1, secTop, 3, sec.headerH, accentCol)
 			if sIdx > 0 {
-				c.rect(startX+1, secTop, cardW-2, 1, pal.border)
+				c.rect(startX+1, secTop, cardW-2, 2, pal.borderStrong)
 			}
-			c.rect(startX+1, secTop+sec.headerH-1, cardW-2, 1, pal.rule)
+			c.rect(startX+1, secTop+sec.headerH-1, cardW-2, 1, pal.border)
 
 			badgeMaxW := min(160, cardW/3)
 			badgeText, bw := entryBadgeLayout(face, badgeMaxW, sec.entryTag)
 			bh := 20
-			bx := startX + 10
+			bx := startX + 12
 			by := secTop + (sec.headerH-bh)/2
 			if sec.entryTag == "—" {
-				c.roundRect(bx, by, bw, bh, 4, pal.badgeNeutral.bg)
+				c.roundRectBorder(bx, by, bw, bh, 4, pal.badgeNeutral.bg, pal.badgeNeutral.border)
 				c.textCenterMidW(bx, bw, by, bh, 11, weightBold, badgeText, pal.badgeNeutral.fg)
 			} else {
-				c.roundRect(bx, by, bw, bh, 4, pal.badgeEntry.bg)
+				c.roundRectBorder(bx, by, bw, bh, 4, pal.badgeEntry.bg, pal.badgeEntry.border)
 				c.textCenterMidW(bx, bw, by, bh, 11, weightBold, badgeText, pal.badgeEntry.fg)
 			}
 
-			countW := int(math.Ceil(face.measureW(sec.countTag, 11, weightMedium))) + 8
-			countX := startX + cardW - 10
-			c.textRightMidW(countX, secTop, sec.headerH, 11, weightMedium, sec.countTag, pal.muted)
+			countTextW := int(math.Ceil(face.measureW(sec.countTag, 11, weightMedium)))
+			pillW := countTextW + 14
+			pillH := 20
+			pillX := startX + cardW - 10 - pillW
+			pillY := secTop + (sec.headerH-pillH)/2
+			c.roundRectBorder(pillX, pillY, pillW, pillH, 4, pal.surface, pal.border)
+			c.textCenterMidW(pillX, pillW, pillY, pillH, 11, weightMedium, sec.countTag, pal.inkSecondary)
 
 			sumX := bx + bw + 8
-			sumMaxW := max(40, countX-countW-sumX-8)
-			c.textMidW(sumX, secTop, sec.headerH, 12, weightSemiBold, fitW(face, sec.summary, 12, weightSemiBold, sumMaxW), pal.ink)
+			sumMaxW := max(40, pillX-sumX-10)
+			c.textMidW(sumX, secTop, sec.headerH, 12, weightBold, fitW(face, sec.summary, 12, weightBold, sumMaxW), pal.ink)
 		}
 
 		// 2. Deduplicated Exit Rows for this Entry Gateway
@@ -1158,6 +1168,7 @@ func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW
 				}
 			}
 
+			multiNode := len(row.nodeLines) > 1
 			cx := startX
 			for col := 0; col < colNode; col++ {
 				cw := widths[col]
@@ -1167,10 +1178,48 @@ func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW
 					colInk = pal.ink
 				}
 				lines := row.lines[col]
+				if col == 3 {
+					// Compact centered IPv4 / IPv6 badge chip so Address Family stays crisp and balanced.
+					val := strings.TrimSpace(row.vals[col])
+					if len(lines) == 1 && (val == "IPv4" || val == "IPv6") {
+						pw := min(cw-12, int(math.Ceil(face.measureW(val, 11, weightMedium)))+12)
+						ph := 18
+						px := cx + (cw-pw)/2
+						py := top + (h-ph)/2
+						if multiNode {
+							py = top + 7
+						}
+						c.roundRectBorder(px, py, pw, ph, 4, pal.badgeNeutral.bg, pal.badgeNeutral.border)
+						c.textCenterMidW(px, pw, py, ph, 11, weightMedium, val, pal.badgeNeutral.fg)
+					} else if len(lines) == 1 {
+						if multiNode {
+							c.textCenterMidW(cx, cw, top+7, 18, 12, wt, lines[0], pal.subtle)
+						} else {
+							c.textCenterMidW(cx, cw, top, h, 12, wt, lines[0], pal.subtle)
+						}
+					} else {
+						startY := top + 8
+						if !multiNode {
+							startY = top + (h-len(lines)*17)/2
+						}
+						for j, line := range lines {
+							c.textCenterMidW(cx, cw, startY+j*17, 17, 11, wt, line, colInk)
+						}
+					}
+					cx += cw
+					continue
+				}
 				if len(lines) == 1 {
-					c.textMidW(cx+10, top, h, 12, wt, lines[0], colInk)
+					if multiNode {
+						c.textMidW(cx+10, top+7, 18, 12, wt, lines[0], colInk)
+					} else {
+						c.textMidW(cx+10, top, h, 12, wt, lines[0], colInk)
+					}
 				} else {
-					startY := top + (h-len(lines)*17)/2
+					startY := top + 8
+					if !multiNode {
+						startY = top + (h-len(lines)*17)/2
+					}
 					for j, line := range lines {
 						c.textW(cx+10, startY+j*17, 12, wt, line, colInk)
 					}
@@ -1182,23 +1231,22 @@ func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW
 			for _, nl := range row.nodeLines {
 				totalLines += len(nl)
 			}
-			multiNode := len(row.nodeLines) > 1
 			nodeGap := max(0, len(row.nodeLines)-1) * 3
 			blockH := totalLines*17 + nodeGap
 			ny := top + (h-blockH)/2
+			if multiNode {
+				ny = top + 7
+				// Subtle vertical guide rail marks grouped nodes while keeping all flags flush-aligned.
+				railH := max(12, blockH-2)
+				c.roundRect(cx+6, ny+1, 2, railH, 1, blendRGBA(pal.surface, pal.accent, 0.55))
+			}
 			for _, nl := range row.nodeLines {
+				for _, line := range nl {
+					c.textMidW(cx+14, ny, 17, 12, weightSemiBold, line, pal.ink)
+					ny += 17
+				}
 				if multiNode {
-					c.circle(float64(cx+13), float64(ny)+8.5, 2.0, pal.accent)
-					for _, line := range nl {
-						c.textMidW(cx+20, ny, 17, 12, weightSemiBold, line, pal.ink)
-						ny += 17
-					}
 					ny += 3
-				} else {
-					for _, line := range nl {
-						c.textMidW(cx+10, ny, 17, 12, weightSemiBold, line, pal.ink)
-						ny += 17
-					}
 				}
 			}
 
