@@ -861,15 +861,14 @@ export function NodeResultsTable({
                                       />
                                     )}
                                   </div>
-                                  {showSpeedSeries &&
-                                    (meas || (!row.queued && !row.inProgress)) && (
-                                      <SpeedSparkbar
-                                        measurement={meas}
-                                        speedUnit={speedUnit}
-                                        compact
-                                        interactive={false}
-                                      />
-                                    )}
+                                  {showSpeedSeries && avgMbps !== null && (
+                                    <SpeedSparkbar
+                                      measurement={meas}
+                                      speedUnit={speedUnit}
+                                      compact
+                                      interactive={false}
+                                    />
+                                  )}
                                 </div>
                               );
                             })}

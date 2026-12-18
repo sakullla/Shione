@@ -93,9 +93,25 @@ describe("buildPngReportUrl", () => {
       speedUnit: "Mbps",
     });
     const shareParsed = new URL(shareUrl, "http://localhost");
-    assert.equal(shareParsed.searchParams.get("watermark_enabled"), null);
-    assert.equal(shareParsed.searchParams.get("watermark_text"), null);
-    assert.equal(shareParsed.searchParams.get("watermark_opacity"), null);
+    // Untouched optional appearance params stay omitted so server-side
+    // User > Instance > Built-in precedence & admin watermarks stay intact
+    const inheritedUrl = buildPngReportUrl("/v1/tasks/t_3/report.png", {
+      theme: "light",
+      scale: 2,
+      lang: "zh",
+      maskIP: true,
+      hideColumns: [],
+      page: 1,
+      pageSize: 0,
+    });
+    const inheritedParsed = new URL(inheritedUrl, "http://localhost");
+    assert.equal(inheritedParsed.searchParams.get("style"), null);
+    assert.equal(inheritedParsed.searchParams.get("speed_unit"), null);
+    assert.equal(inheritedParsed.searchParams.get("single_node_view"), null);
+    assert.equal(inheritedParsed.searchParams.get("color_preset"), null);
+    assert.equal(inheritedParsed.searchParams.get("watermark_enabled"), null);
+    assert.equal(inheritedParsed.searchParams.get("watermark_text"), null);
+    assert.equal(inheritedParsed.searchParams.get("watermark_opacity"), null);
   });
 
   it("mergeReportPrefsForSave preserves unrelated existing report_prefs fields", () => {

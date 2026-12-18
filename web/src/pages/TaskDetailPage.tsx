@@ -87,6 +87,7 @@ import {
   type DropdownMenuItem,
 } from "@/components/ui";
 import type {
+  CatalogView,
   Measurement,
   ReportColorPreset,
   ReportPreferences,
@@ -137,7 +138,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   // Global report display speed unit (synced across table, KPI, SpeedChart, CSV & PNG Studio)
   const [speedUnit, setSpeedUnit] = useState<SpeedUnit>(DEFAULT_SPEED_UNIT);
 
-  // PNG Studio state
+  // PNG Studio state (display values hydrated from effective instance + user prefs)
   const [pngTheme, setPngTheme] = useState<string>(theme);
   const [pngStyle, setPngStyle] = useState<ReportStyle>("modern");
   const [pngSingleNodeView, setPngSingleNodeView] =
@@ -148,17 +149,28 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     useState<boolean>(false);
   const [pngWatermarkText, setPngWatermarkText] = useState<string>("");
   const [pngWatermarkOpacity, setPngWatermarkOpacity] = useState<number>(10);
+  // Track which appearance fields the user actively overrode so untouched
+  // controls stay omitted from pngUrl and inherit User > Instance > Built-in
+  // defaults (including admin-configured anti-theft watermarks).
+  const [pngOverrides, setPngOverrides] = useState({
+    style: false,
+    speedUnit: false,
+    singleNodeView: false,
+    colorPreset: false,
+    watermark: false,
+  });
   const [pngScale, setPngScale] = useState<number>(2);
   const [pngSortBy, setPngSortBy] = useState<string>("");
   const [pngMaskIP, setPngMaskIP] = useState<boolean>(false);
   const [pngTitle, setPngTitle] = useState<string>("");
   const [pngBrand, setPngBrand] = useState<string>("");
   const [pngFooter, setPngFooter] = useState<string>("");
-  const [debouncedPngText, setDebouncedPngText] = useState({
+  const [debouncedPngInputs, setDebouncedPngInputs] = useState({
     title: "",
     brand: "",
     footer: "",
     watermarkText: "",
+    watermarkOpacity: 10,
   });
   const [pngHideCols, setPngHideCols] = useState<string[]>([]);
   const [pngPageSize, setPngPageSize] = useState<number>(0);
@@ -170,21 +182,30 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [userPrefs, setUserPrefs] = useState<UserPreferences | null>(null);
 
-  // Debounce free-text PNG inputs by 350ms
+  const handleSpeedUnitChange = useCallback((next: SpeedUnit) => {
+    setSpeedUnit(next);
+    setPngOverrides((prev) =>
+      prev.speedUnit ? prev : { ...prev, speedUnit: true }
+    );
+  }, []);
+
+  // Debounce free-text PNG inputs & watermark opacity slider by 350ms
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      setDebouncedPngText((prev) => {
+      setDebouncedPngInputs((prev) => {
         const next = {
           title: pngTitle.trim(),
           brand: pngBrand.trim(),
           footer: pngFooter.trim(),
           watermarkText: pngWatermarkText.trim(),
+          watermarkOpacity: pngWatermarkOpacity,
         };
         if (
           prev.title === next.title &&
           prev.brand === next.brand &&
           prev.footer === next.footer &&
-          prev.watermarkText === next.watermarkText
+          prev.watermarkText === next.watermarkText &&
+          prev.watermarkOpacity === next.watermarkOpacity
         ) {
           return prev;
         }
@@ -192,7 +213,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       });
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [pngTitle, pngBrand, pngFooter, pngWatermarkText]);
+  }, [pngTitle, pngBrand, pngFooter, pngWatermarkText, pngWatermarkOpacity]);
 
   const loadInitial = useCallback(async () => {
     const reqId = ++loadReqRef.current;
@@ -210,6 +231,13 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     setPngPage(1);
     setPngViewMode("matrix");
     setPngRetryTick(0);
+    setPngOverrides({
+      style: false,
+      speedUnit: false,
+      singleNodeView: false,
+      colorPreset: false,
+      watermark: false,
+    });
     setExportModalOpen(false);
 
     try {
@@ -223,10 +251,25 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       setStatus(st);
 
       try {
-        const prefs = await api<UserPreferences>("/v1/preferences");
+        const [prefsRes, catalogRes] = await Promise.allSettled([
+          api<UserPreferences>("/v1/preferences"),
+          api<CatalogView>("/v1/catalog"),
+        ]);
         if (reqId !== loadReqRef.current) return;
-        setUserPrefs(prefs);
-        const rp = prefs.report_prefs || {};
+        const prefs =
+          prefsRes.status === "fulfilled"
+            ? prefsRes.value
+            : catalogRes.status === "fulfilled"
+              ? catalogRes.value.preferences
+              : null;
+        if (prefs) setUserPrefs(prefs);
+        const instDefaults =
+          catalogRes.status === "fulfilled"
+            ? catalogRes.value.report_defaults || {}
+            : {};
+        const userRp = prefs?.report_prefs || {};
+        // Effective cascade: User > Instance > Built-in for accurate initial UI display
+        const rp: ReportPreferences = { ...instDefaults, ...userRp };
         if (rp.theme) setPngTheme(rp.theme);
         if (
           rp.style === "modern" ||
@@ -249,16 +292,20 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         ) {
           setPngColorPreset(rp.color_preset);
         }
-        if (typeof rp.watermark_enabled === "boolean") {
-          setPngWatermarkEnabled(rp.watermark_enabled);
-        }
-        if (rp.watermark_text) setPngWatermarkText(rp.watermark_text);
-        if (
-          typeof rp.watermark_opacity === "number" &&
-          rp.watermark_opacity > 0
-        ) {
-          setPngWatermarkOpacity(rp.watermark_opacity);
-        }
+        const effWatermarkEnabled =
+          typeof userRp.watermark_enabled === "boolean"
+            ? userRp.watermark_enabled
+            : typeof instDefaults.watermark_enabled === "boolean"
+              ? instDefaults.watermark_enabled
+              : false;
+        setPngWatermarkEnabled(effWatermarkEnabled);
+        const effWatermarkText = rp.watermark_text || "";
+        setPngWatermarkText(effWatermarkText);
+        const effWatermarkOpacity =
+          typeof rp.watermark_opacity === "number" && rp.watermark_opacity > 0
+            ? rp.watermark_opacity
+            : 10;
+        setPngWatermarkOpacity(effWatermarkOpacity);
         if (rp.scale) setPngScale(rp.scale);
         if (rp.sort_by) setPngSortBy(rp.sort_by);
         if (typeof rp.mask_ip === "boolean") setPngMaskIP(rp.mask_ip);
@@ -268,11 +315,12 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         if (typeof rp.page_size === "number" && rp.page_size >= 0) {
           setPngPageSize(rp.page_size);
         }
-        setDebouncedPngText({
+        setDebouncedPngInputs({
           title: (rp.title || "").trim(),
           brand: (rp.brand || "").trim(),
           footer: (rp.footer || "").trim(),
-          watermarkText: (rp.watermark_text || "").trim(),
+          watermarkText: effWatermarkText.trim(),
+          watermarkOpacity: effWatermarkOpacity,
         });
         if (Array.isArray(rp.hide_columns)) {
           // Migrate legacy "entrance" key to canonical "entry"
@@ -613,13 +661,23 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       : `/v1/tasks/${encodeURIComponent(taskId)}/report.png`;
     return buildPngReportUrl(base, {
       theme: pngTheme,
-      style: pngStyle,
-      speedUnit,
-      singleNodeView: pngSingleNodeView,
-      colorPreset: pngColorPreset,
-      watermarkEnabled: pngWatermarkEnabled,
-      watermarkText: pngWatermarkEnabled ? debouncedPngText.watermarkText : undefined,
-      watermarkOpacity: pngWatermarkEnabled ? pngWatermarkOpacity : undefined,
+      style: pngOverrides.style ? pngStyle : undefined,
+      speedUnit: pngOverrides.speedUnit ? speedUnit : undefined,
+      singleNodeView: pngOverrides.singleNodeView
+        ? pngSingleNodeView
+        : undefined,
+      colorPreset: pngOverrides.colorPreset ? pngColorPreset : undefined,
+      watermarkEnabled: pngOverrides.watermark
+        ? pngWatermarkEnabled
+        : undefined,
+      watermarkText:
+        pngOverrides.watermark && pngWatermarkEnabled
+          ? debouncedPngInputs.watermarkText
+          : undefined,
+      watermarkOpacity:
+        pngOverrides.watermark && pngWatermarkEnabled
+          ? debouncedPngInputs.watermarkOpacity
+          : undefined,
       scale: pngScale,
       lang,
       maskIP: pngMaskIP,
@@ -628,20 +686,20 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       pageSize: pngPageSize,
       viewMode: pngViewMode,
       sortBy: pngSortBy,
-      title: debouncedPngText.title,
-      brand: debouncedPngText.brand,
-      footer: debouncedPngText.footer,
+      title: debouncedPngInputs.title,
+      brand: debouncedPngInputs.brand,
+      footer: debouncedPngInputs.footer,
     });
   }, [
     taskId,
     reportNumber,
     pngTheme,
+    pngOverrides,
     pngStyle,
     speedUnit,
     pngSingleNodeView,
     pngColorPreset,
     pngWatermarkEnabled,
-    pngWatermarkOpacity,
     pngScale,
     lang,
     pngMaskIP,
@@ -650,7 +708,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     pngPageSize,
     pngPage,
     pngSortBy,
-    debouncedPngText,
+    debouncedPngInputs,
   ]);
 
   const pngPreview = usePngPreview({
@@ -712,27 +770,33 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   async function saveReportPrefs() {
     setSavingPrefs(true);
     try {
-      const rp: ReportPreferences = mergeReportPrefsForSave(
-        userPrefs?.report_prefs,
-        {
-          scale: pngScale,
-          theme: pngTheme,
-          style: pngStyle,
-          speed_unit: speedUnit,
-          single_node_view: pngSingleNodeView,
-          color_preset: pngColorPreset,
-          watermark_enabled: pngWatermarkEnabled,
-          watermark_text: pngWatermarkText.trim(),
-          watermark_opacity: pngWatermarkOpacity,
-          title: pngTitle.trim(),
-          brand: pngBrand.trim(),
-          footer: pngFooter.trim(),
-          sort_by: pngSortBy,
-          mask_ip: pngMaskIP,
-          hide_columns: pngHideCols,
-          page_size: pngPageSize,
-        }
-      );
+      const existing = userPrefs?.report_prefs;
+      const patch: Partial<ReportPreferences> = {
+        scale: pngScale,
+        theme: pngTheme,
+        style: pngStyle,
+        speed_unit: speedUnit,
+        single_node_view: pngSingleNodeView,
+        title: pngTitle.trim(),
+        brand: pngBrand.trim(),
+        footer: pngFooter.trim(),
+        sort_by: pngSortBy,
+        mask_ip: pngMaskIP,
+        hide_columns: pngHideCols,
+        page_size: pngPageSize,
+      };
+      if (pngOverrides.colorPreset || existing?.color_preset) {
+        patch.color_preset = pngColorPreset;
+      }
+      if (
+        pngOverrides.watermark ||
+        typeof existing?.watermark_enabled === "boolean"
+      ) {
+        patch.watermark_enabled = pngWatermarkEnabled;
+        patch.watermark_text = pngWatermarkText.trim();
+        patch.watermark_opacity = pngWatermarkOpacity;
+      }
+      const rp: ReportPreferences = mergeReportPrefsForSave(existing, patch);
       const saved = await apiPut<UserPreferences>("/v1/preferences", {
         ...(userPrefs || {}),
         report_prefs: rp,
@@ -1041,7 +1105,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         isActive={isActive}
         pending={kpiPending}
         speedUnit={speedUnit}
-        onSpeedUnitChange={setSpeedUnit}
+        onSpeedUnitChange={handleSpeedUnitChange}
       />
 
       {/* View Switcher + Multi-backend Selector */}
@@ -1157,7 +1221,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           onSortDirChange={setSortDir}
           onSelectNode={setDrawerNodeId}
           speedUnit={speedUnit}
-          onSpeedUnitChange={setSpeedUnit}
+          onSpeedUnitChange={handleSpeedUnitChange}
           counts={{
             all: rows.length,
             healthy: kpis.healthy,
@@ -1206,7 +1270,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
               setDrawerNodeId(nodeId);
             }}
             speedUnit={speedUnit}
-            onSpeedUnitChange={setSpeedUnit}
+            onSpeedUnitChange={handleSpeedUnitChange}
             counts={compareCounts}
           />
         )}
@@ -1244,28 +1308,52 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           pngStyle={pngStyle}
           onPngStyleChange={(v) => {
             setPngStyle(v);
+            setPngOverrides((prev) =>
+              prev.style ? prev : { ...prev, style: true }
+            );
             setPngPage(1);
           }}
           pngSpeedUnit={speedUnit}
-          onPngSpeedUnitChange={(v) => {
-            setSpeedUnit(v);
-          }}
+          onPngSpeedUnitChange={handleSpeedUnitChange}
           pngSingleNodeView={pngSingleNodeView}
           onPngSingleNodeViewChange={(v) => {
             setPngSingleNodeView(v);
+            setPngOverrides((prev) =>
+              prev.singleNodeView ? prev : { ...prev, singleNodeView: true }
+            );
             setPngPage(1);
           }}
           isSingleNode={
             (result?.node_order?.length || status.progress?.nodes_total || 0) === 1
           }
           pngColorPreset={pngColorPreset}
-          onPngColorPresetChange={setPngColorPreset}
+          onPngColorPresetChange={(v) => {
+            setPngColorPreset(v);
+            setPngOverrides((prev) =>
+              prev.colorPreset ? prev : { ...prev, colorPreset: true }
+            );
+          }}
           pngWatermarkEnabled={pngWatermarkEnabled}
-          onPngWatermarkEnabledChange={setPngWatermarkEnabled}
+          onPngWatermarkEnabledChange={(v) => {
+            setPngWatermarkEnabled(v);
+            setPngOverrides((prev) =>
+              prev.watermark ? prev : { ...prev, watermark: true }
+            );
+          }}
           pngWatermarkText={pngWatermarkText}
-          onPngWatermarkTextChange={setPngWatermarkText}
+          onPngWatermarkTextChange={(v) => {
+            setPngWatermarkText(v);
+            setPngOverrides((prev) =>
+              prev.watermark ? prev : { ...prev, watermark: true }
+            );
+          }}
           pngWatermarkOpacity={pngWatermarkOpacity}
-          onPngWatermarkOpacityChange={setPngWatermarkOpacity}
+          onPngWatermarkOpacityChange={(v) => {
+            setPngWatermarkOpacity(v);
+            setPngOverrides((prev) =>
+              prev.watermark ? prev : { ...prev, watermark: true }
+            );
+          }}
           pngScale={pngScale}
           onPngScaleChange={(v) => {
             setPngScale(v);
@@ -1324,7 +1412,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         activeBackend={activeBackend}
         onSelectBackend={hasMultiBackend ? setActiveBackendTab : undefined}
         speedUnit={speedUnit}
-        onSpeedUnitChange={setSpeedUnit}
+        onSpeedUnitChange={handleSpeedUnitChange}
       />
 
       {/* Initiator-only Filtered Node Export Modal */}

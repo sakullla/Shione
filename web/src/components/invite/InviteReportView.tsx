@@ -140,17 +140,28 @@ export function InviteReportView({
     useState<boolean>(false);
   const [pngWatermarkText, setPngWatermarkText] = useState<string>("");
   const [pngWatermarkOpacity, setPngWatermarkOpacity] = useState<number>(10);
+  // Only forward appearance overrides to the server once the user explicitly
+  // modifies them so default Mini App PNGs honor Telegram /style preferences
+  // and admin-configured instance defaults (including watermarks).
+  const [pngOverrides, setPngOverrides] = useState({
+    style: false,
+    speedUnit: false,
+    singleNodeView: false,
+    colorPreset: false,
+    watermark: false,
+  });
   const [pngScale, setPngScale] = useState<number>(2);
   const [pngSortBy, setPngSortBy] = useState<string>("");
   const [pngMaskIP, setPngMaskIP] = useState<boolean>(false);
   const [pngTitle, setPngTitle] = useState<string>("");
   const [pngBrand, setPngBrand] = useState<string>("");
   const [pngFooter, setPngFooter] = useState<string>("");
-  const [debouncedPngText, setDebouncedPngText] = useState({
+  const [debouncedPngInputs, setDebouncedPngInputs] = useState({
     title: "",
     brand: "",
     footer: "",
     watermarkText: "",
+    watermarkOpacity: 10,
   });
   const [pngHideCols, setPngHideCols] = useState<string[]>([]);
   const [pngPageSize, setPngPageSize] = useState<number>(0);
@@ -200,24 +211,40 @@ export function InviteReportView({
     setPngPage(1);
     setPngViewMode("matrix");
     setPngRetryTick(0);
+    setPngOverrides({
+      style: false,
+      speedUnit: false,
+      singleNodeView: false,
+      colorPreset: false,
+      watermark: false,
+    });
     setLightboxOpen(false);
   }, [cleanId]);
 
-  // Debounce free-text PNG inputs by 350ms
+  const handleSpeedUnitChange = (next: SpeedUnit) => {
+    setSpeedUnit(next);
+    setPngOverrides((prev) =>
+      prev.speedUnit ? prev : { ...prev, speedUnit: true }
+    );
+  };
+
+  // Debounce free-text PNG inputs & watermark opacity slider by 350ms
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      setDebouncedPngText((prev) => {
+      setDebouncedPngInputs((prev) => {
         const next = {
           title: pngTitle.trim(),
           brand: pngBrand.trim(),
           footer: pngFooter.trim(),
           watermarkText: pngWatermarkText.trim(),
+          watermarkOpacity: pngWatermarkOpacity,
         };
         if (
           prev.title === next.title &&
           prev.brand === next.brand &&
           prev.footer === next.footer &&
-          prev.watermarkText === next.watermarkText
+          prev.watermarkText === next.watermarkText &&
+          prev.watermarkOpacity === next.watermarkOpacity
         ) {
           return prev;
         }
@@ -225,7 +252,7 @@ export function InviteReportView({
       });
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [pngTitle, pngBrand, pngFooter, pngWatermarkText]);
+  }, [pngTitle, pngBrand, pngFooter, pngWatermarkText, pngWatermarkOpacity]);
 
   // Keep activeBackend valid when result arrives
   const activeBackend = useMemo(() => {
@@ -368,15 +395,23 @@ export function InviteReportView({
       `/v1/telegram/invites/${encodeURIComponent(cleanId)}/report.png`,
       {
         theme: pngTheme,
-        style: pngStyle,
-        speedUnit,
-        singleNodeView: pngSingleNodeView,
-        colorPreset: pngColorPreset,
-        watermarkEnabled: pngWatermarkEnabled,
-        watermarkText: pngWatermarkEnabled
-          ? debouncedPngText.watermarkText
+        style: pngOverrides.style ? pngStyle : undefined,
+        speedUnit: pngOverrides.speedUnit ? speedUnit : undefined,
+        singleNodeView: pngOverrides.singleNodeView
+          ? pngSingleNodeView
           : undefined,
-        watermarkOpacity: pngWatermarkEnabled ? pngWatermarkOpacity : undefined,
+        colorPreset: pngOverrides.colorPreset ? pngColorPreset : undefined,
+        watermarkEnabled: pngOverrides.watermark
+          ? pngWatermarkEnabled
+          : undefined,
+        watermarkText:
+          pngOverrides.watermark && pngWatermarkEnabled
+            ? debouncedPngInputs.watermarkText
+            : undefined,
+        watermarkOpacity:
+          pngOverrides.watermark && pngWatermarkEnabled
+            ? debouncedPngInputs.watermarkOpacity
+            : undefined,
         scale: pngScale,
         lang,
         maskIP: pngMaskIP,
@@ -385,21 +420,21 @@ export function InviteReportView({
         pageSize: pngPageSize,
         viewMode: pngViewMode,
         sortBy: pngSortBy,
-        title: debouncedPngText.title,
-        brand: debouncedPngText.brand,
-        footer: debouncedPngText.footer,
+        title: debouncedPngInputs.title,
+        brand: debouncedPngInputs.brand,
+        footer: debouncedPngInputs.footer,
       }
     );
   }, [
     cleanId,
     isTaskTerminal,
     pngTheme,
+    pngOverrides,
     pngStyle,
     speedUnit,
     pngSingleNodeView,
     pngColorPreset,
     pngWatermarkEnabled,
-    pngWatermarkOpacity,
     pngScale,
     lang,
     pngMaskIP,
@@ -408,7 +443,7 @@ export function InviteReportView({
     pngPageSize,
     pngPage,
     pngSortBy,
-    debouncedPngText,
+    debouncedPngInputs,
   ]);
 
   const pngPreview = usePngPreview({
@@ -644,7 +679,7 @@ export function InviteReportView({
         pending={kpiPending}
         fallbackTotalNodes
         speedUnit={speedUnit}
-        onSpeedUnitChange={setSpeedUnit}
+        onSpeedUnitChange={handleSpeedUnitChange}
       />
 
       {/* View Switcher + Multi-Backend Tabs */}
@@ -754,26 +789,52 @@ export function InviteReportView({
           pngStyle={pngStyle}
           onPngStyleChange={(v) => {
             setPngStyle(v);
+            setPngOverrides((prev) =>
+              prev.style ? prev : { ...prev, style: true }
+            );
             setPngPage(1);
           }}
           pngSpeedUnit={speedUnit}
-          onPngSpeedUnitChange={setSpeedUnit}
+          onPngSpeedUnitChange={handleSpeedUnitChange}
           pngSingleNodeView={pngSingleNodeView}
           onPngSingleNodeViewChange={(v) => {
             setPngSingleNodeView(v);
+            setPngOverrides((prev) =>
+              prev.singleNodeView ? prev : { ...prev, singleNodeView: true }
+            );
             setPngPage(1);
           }}
           isSingleNode={
             (result?.node_order?.length || taskStatus?.progress?.nodes_total || 0) === 1
           }
           pngColorPreset={pngColorPreset}
-          onPngColorPresetChange={setPngColorPreset}
+          onPngColorPresetChange={(v) => {
+            setPngColorPreset(v);
+            setPngOverrides((prev) =>
+              prev.colorPreset ? prev : { ...prev, colorPreset: true }
+            );
+          }}
           pngWatermarkEnabled={pngWatermarkEnabled}
-          onPngWatermarkEnabledChange={setPngWatermarkEnabled}
+          onPngWatermarkEnabledChange={(v) => {
+            setPngWatermarkEnabled(v);
+            setPngOverrides((prev) =>
+              prev.watermark ? prev : { ...prev, watermark: true }
+            );
+          }}
           pngWatermarkText={pngWatermarkText}
-          onPngWatermarkTextChange={setPngWatermarkText}
+          onPngWatermarkTextChange={(v) => {
+            setPngWatermarkText(v);
+            setPngOverrides((prev) =>
+              prev.watermark ? prev : { ...prev, watermark: true }
+            );
+          }}
           pngWatermarkOpacity={pngWatermarkOpacity}
-          onPngWatermarkOpacityChange={setPngWatermarkOpacity}
+          onPngWatermarkOpacityChange={(v) => {
+            setPngWatermarkOpacity(v);
+            setPngOverrides((prev) =>
+              prev.watermark ? prev : { ...prev, watermark: true }
+            );
+          }}
           pngScale={pngScale}
           onPngScaleChange={(v) => {
             setPngScale(v);
@@ -849,7 +910,7 @@ export function InviteReportView({
             onSortDirChange={setSortDir}
             onSelectNode={setDrawerNodeId}
             speedUnit={speedUnit}
-            onSpeedUnitChange={setSpeedUnit}
+            onSpeedUnitChange={handleSpeedUnitChange}
             counts={{
               all: rows.length,
               healthy: kpis.healthy,
@@ -898,7 +959,7 @@ export function InviteReportView({
               setDrawerNodeId(nodeId);
             }}
             speedUnit={speedUnit}
-            onSpeedUnitChange={setSpeedUnit}
+            onSpeedUnitChange={handleSpeedUnitChange}
             counts={compareCounts}
           />
         )}
@@ -928,7 +989,7 @@ export function InviteReportView({
         activeBackend={activeBackend}
         onSelectBackend={hasMultiBackend ? setActiveBackendTab : undefined}
         speedUnit={speedUnit}
-        onSpeedUnitChange={setSpeedUnit}
+        onSpeedUnitChange={handleSpeedUnitChange}
       />
 
       {/* Shared Fullscreen PNG Lightbox */}

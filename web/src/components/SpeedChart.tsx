@@ -105,7 +105,12 @@ export function SpeedChart({
 
   const activeDl = findPointAt(visibleDl, activeSec);
   const activeUl = findPointAt(visibleUl, activeSec);
-  const activeX = activeSec !== null ? xForSec(activeSec) : null;
+  const activeX =
+    activeSec !== null
+      ? sampleSecs.length === 1
+        ? PLOT.x + PLOT.width / 2
+        : xForSec(activeSec)
+      : null;
 
   const handlePointer = (clientX: number, rect: DOMRect) => {
     if (sampleSecs.length === 0 || rect.width <= 0) return;

@@ -45,6 +45,15 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
     () => normalizeSpeedSparkData(measurement, maxBars),
     [measurement, maxBars]
   );
+  const peakIdx = useMemo(() => {
+    const pts = data.points;
+    if (pts.length === 0) return 0;
+    let best = 0;
+    for (let i = 1; i < pts.length; i++) {
+      if (pts[i].mbps > pts[best].mbps) best = i;
+    }
+    return best;
+  }, [data.points]);
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
 
   // Non-success / missing states render unified semantic status chip (no fake bars).
@@ -176,14 +185,6 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
   const clampedActiveIdx =
     activeIdx !== null && activeIdx >= 0 && activeIdx < n ? activeIdx : null;
   const activePoint = clampedActiveIdx !== null ? bars[clampedActiveIdx] : null;
-
-  const peakIdx = useMemo(() => {
-    let best = 0;
-    for (let i = 1; i < bars.length; i++) {
-      if (bars[i].mbps > bars[best].mbps) best = i;
-    }
-    return best;
-  }, [bars]);
 
   const handlePointer = (clientX: number, rect: DOMRect) => {
     if (rect.width <= 0 || n === 0) return;

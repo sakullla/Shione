@@ -60,7 +60,9 @@ export interface CompareNodeRow {
   allPending: boolean;
   bestLatency: number;
   bestDownload: number;
+  bestPeakDownload: number;
   bestUpload: number;
+  bestPeakUpload: number;
   bestUnlocks: number;
 }
 
@@ -330,7 +332,9 @@ export function buildMultiBackendComparison(
     let allPending = cellList.length > 0;
     let bestLatency = Infinity;
     let bestDownload = 0;
+    let bestPeakDownload = 0;
     let bestUpload = 0;
+    let bestPeakUpload = 0;
     let bestUnlocks = 0;
 
     for (const c of cellList) {
@@ -349,8 +353,16 @@ export function buildMultiBackendComparison(
         if (c.maxDownload !== null && c.maxDownload > bestDownload) {
           bestDownload = c.maxDownload;
         }
+        const dlPeak = c.peakDownload ?? c.maxDownload;
+        if (dlPeak !== null && dlPeak > bestPeakDownload) {
+          bestPeakDownload = dlPeak;
+        }
         if (c.maxUpload !== null && c.maxUpload > bestUpload) {
           bestUpload = c.maxUpload;
+        }
+        const ulPeak = c.peakUpload ?? c.maxUpload;
+        if (ulPeak !== null && ulPeak > bestPeakUpload) {
+          bestPeakUpload = ulPeak;
         }
         if (c.unlockCount > bestUnlocks) {
           bestUnlocks = c.unlockCount;
@@ -371,7 +383,9 @@ export function buildMultiBackendComparison(
       allPending,
       bestLatency,
       bestDownload,
+      bestPeakDownload,
       bestUpload,
+      bestPeakUpload,
       bestUnlocks,
     };
   });
@@ -394,7 +408,11 @@ export function filterAndSortCompareRows(
   const rowFilter = opts.rowFilter || "all";
   const sortCol = opts.sortCol || "original";
   const defaultDir: "asc" | "desc" =
-    sortCol === "download" || sortCol === "upload" || sortCol === "unlocks"
+    sortCol === "download" ||
+    sortCol === "download_peak" ||
+    sortCol === "upload" ||
+    sortCol === "upload_peak" ||
+    sortCol === "unlocks"
       ? "desc"
       : "asc";
   const dir = opts.sortDir || defaultDir;
@@ -420,8 +438,12 @@ export function filterAndSortCompareRows(
     });
   } else if (sortCol === "download") {
     list.sort((a, b) => (a.bestDownload - b.bestDownload) * mult);
+  } else if (sortCol === "download_peak") {
+    list.sort((a, b) => (a.bestPeakDownload - b.bestPeakDownload) * mult);
   } else if (sortCol === "upload") {
     list.sort((a, b) => (a.bestUpload - b.bestUpload) * mult);
+  } else if (sortCol === "upload_peak") {
+    list.sort((a, b) => (a.bestPeakUpload - b.bestPeakUpload) * mult);
   } else if (sortCol === "unlocks") {
     list.sort((a, b) => (a.bestUnlocks - b.bestUnlocks) * mult);
   } else if (sortCol === "name") {

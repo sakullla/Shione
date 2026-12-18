@@ -180,4 +180,94 @@ describe("buildMultiBackendComparison", () => {
       ["u1", "u3", "u2"]
     );
   });
+
+  it("aggregates bestPeakDownload/bestPeakUpload and sorts by download_peak and upload_peak", () => {
+    const peakCompareResult: CompareResultLike = {
+      backends: ["b1", "b2"],
+      node_order: ["steady", "bursty", "slow"],
+      node_names: { steady: "Steady", bursty: "Bursty", slow: "Slow" },
+      selected_items: ["bandwidth.download", "bandwidth.upload"],
+      measurements: [
+        {
+          node_id: "steady",
+          backend_id: "b1",
+          item_id: "bandwidth.download",
+          kind: "download",
+          unit: "Mbps",
+          status: "success",
+          has_value: true,
+          value: 200,
+          stats: { peak: 220 },
+        },
+        {
+          node_id: "steady",
+          backend_id: "b1",
+          item_id: "bandwidth.upload",
+          kind: "upload",
+          unit: "Mbps",
+          status: "success",
+          has_value: true,
+          value: 100,
+          stats: { peak: 110 },
+        },
+        {
+          node_id: "bursty",
+          backend_id: "b2",
+          item_id: "bandwidth.download",
+          kind: "download",
+          unit: "Mbps",
+          status: "success",
+          has_value: true,
+          value: 150,
+          stats: { peak: 420 },
+        },
+        {
+          node_id: "bursty",
+          backend_id: "b2",
+          item_id: "bandwidth.upload",
+          kind: "upload",
+          unit: "Mbps",
+          status: "success",
+          has_value: true,
+          value: 80,
+          stats: { peak: 260 },
+        },
+        {
+          node_id: "slow",
+          backend_id: "b1",
+          item_id: "bandwidth.download",
+          kind: "download",
+          unit: "Mbps",
+          status: "success",
+          has_value: true,
+          value: 40,
+        },
+      ],
+    };
+
+    const rows = buildMultiBackendComparison(
+      peakCompareResult,
+      ["steady", "bursty", "slow"],
+      "download"
+    );
+    assert.equal(rows[0].bestPeakDownload, 220);
+    assert.equal(rows[1].bestPeakDownload, 420);
+    assert.equal(rows[1].bestPeakUpload, 260);
+
+    // Average download puts steady (200) before bursty (150)
+    assert.deepEqual(
+      filterAndSortCompareRows(rows, { sortCol: "download" }).map((r) => r.nodeId),
+      ["steady", "bursty", "slow"]
+    );
+    // Peak download puts bursty (420) before steady (220)
+    assert.deepEqual(
+      filterAndSortCompareRows(rows, { sortCol: "download_peak" }).map((r) => r.nodeId),
+      ["bursty", "steady", "slow"]
+    );
+    // Peak upload puts bursty (260) before steady (110)
+    assert.deepEqual(
+      filterAndSortCompareRows(rows, { sortCol: "upload_peak" }).map((r) => r.nodeId),
+      ["bursty", "steady", "slow"]
+    );
+  });
 });
