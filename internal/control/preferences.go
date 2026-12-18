@@ -146,6 +146,41 @@ func (c *Controller) resolvePreferenceActor(ctx context.Context, actor string) (
 	return "", false, &RequestError{Code: CodeUnauthorized, Message: "unknown user"}
 }
 
+func sanitizeStoredReportPrefs(p model.ReportPreferences) model.ReportPreferences {
+	p = p.Normalized()
+	if !model.ValidReportTheme(p.Theme) {
+		p.Theme = ""
+	}
+	if !model.ValidReportStyle(p.Style) {
+		p.Style = ""
+	}
+	if !model.ValidSpeedUnit(p.SpeedUnit) {
+		p.SpeedUnit = ""
+	}
+	if !model.ValidSingleNodeView(p.SingleNodeView) {
+		p.SingleNodeView = ""
+	}
+	if !model.ValidReportViewMode(p.ViewMode) {
+		p.ViewMode = ""
+	}
+	if !model.ValidSortBy(p.SortBy) {
+		p.SortBy = ""
+	}
+	if !model.ValidReportColorPreset(p.ColorPreset) {
+		p.ColorPreset = ""
+	}
+	if p.Scale != 0 && p.Scale != 1 && p.Scale != 2 {
+		p.Scale = 0
+	}
+	if p.PageSize < 0 || p.PageSize > 500 {
+		p.PageSize = 0
+	}
+	if p.WatermarkOpacity < 0 || p.WatermarkOpacity > model.MaxWatermarkOpacity {
+		p.WatermarkOpacity = 0
+	}
+	return p
+}
+
 func (c *Controller) loadUserPreferencesByID(ctx context.Context, userID string) (UserPreferences, error) {
 	var (
 		raw       string
@@ -162,13 +197,7 @@ func (c *Controller) loadUserPreferencesByID(ctx context.Context, userID string)
 	if err := json.Unmarshal([]byte(raw), &prefs); err != nil {
 		return UserPreferences{}, err
 	}
-	prefs.ReportPrefs = prefs.ReportPrefs.Normalized()
-	if !model.ValidReportTheme(prefs.ReportPrefs.Theme) {
-		prefs.ReportPrefs.Theme = ""
-	}
-	if !model.ValidReportViewMode(prefs.ReportPrefs.ViewMode) {
-		prefs.ReportPrefs.ViewMode = ""
-	}
+	prefs.ReportPrefs = sanitizeStoredReportPrefs(prefs.ReportPrefs)
 	if updatedAt > 0 {
 		prefs.UpdatedAt = time.Unix(0, updatedAt)
 	}

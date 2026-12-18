@@ -59,7 +59,10 @@ type shareRecord struct {
 	revokedAt *time.Time
 }
 
-var shareCIDRPattern = regexp.MustCompile(`\b(?:\d{1,3}(?:\.\d{1,3}){3}/\d{1,2}|[0-9a-fA-F:]*:[0-9a-fA-F:]*/\d{1,3})\b`)
+var (
+	shareCIDRPattern       = regexp.MustCompile(`\b(?:\d{1,3}(?:\.\d{1,3}){3}/\d{1,2}|[0-9a-fA-F:]*:[0-9a-fA-F:]*/\d{1,3})\b`)
+	shareMaskedCIDRPattern = regexp.MustCompile(`(?:〔IPv[46]〕|\[IPv[46]\])/\d{1,3}`)
+)
 
 func parseShareTTL(req CreateShareRequest) (time.Duration, error) {
 	raw := strings.ToLower(strings.TrimSpace(req.TTL))
@@ -440,6 +443,7 @@ func (c *Controller) buildSharedResult(ctx context.Context, rec *taskRecord) (Ta
 	if result.BackendSpeed, err = c.frozenSpeeds(ctx, rec.Task.ID); err != nil {
 		return TaskResult{}, err
 	}
+	c.populateResultMeta(ctx, rec, &result)
 	c.publicResult(&result, rec.Nodes)
 	sanitizeResultForShare(&result)
 	return result, nil
@@ -449,8 +453,9 @@ func maskTextStrict(s string) string {
 	if s == "" {
 		return ""
 	}
-	s = netinfo.Mask(s)
 	s = shareCIDRPattern.ReplaceAllString(s, "[redacted]")
+	s = shareMaskedCIDRPattern.ReplaceAllString(s, "[redacted]")
+	s = netinfo.Mask(s)
 	return s
 }
 
@@ -555,6 +560,15 @@ func sanitizeResultForShare(r *TaskResult) {
 		outcome.ReasonEN = maskTextStrict(outcome.ReasonEN)
 		r.BackendStates[id] = outcome
 	}
+	if r.Meta != nil {
+		meta := r.Meta.Clone()
+		meta.FilterSummary = ""
+		meta.AppVersion = maskTextStrict(meta.AppVersion)
+		for id, ver := range meta.BackendVersions {
+			meta.BackendVersions[id] = maskTextStrict(ver)
+		}
+		r.Meta = meta
+	}
 }
 
 func (s *Server) shareRoutes(mux *http.ServeMux) {
@@ -631,20 +645,25 @@ func (s *Server) sharedReportPNG(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	queryPrefs, err := parseReportQueryPrefs(r)
+	queryPrefs, err := ParseReportQueryPrefs(r)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	// Shared PNG reports always enforce MaskIP=true regardless of query params.
+	// Shared PNG reports always enforce MaskIP=true and ignore query watermark
+	// overrides so anonymous viewers cannot disable or tamper with anti-theft
+	// watermarks configured by the instance.
 	queryPrefs.MaskIP = boolPtr(true)
+	queryPrefs.WatermarkEnabled = nil
+	queryPrefs.WatermarkText = ""
+	queryPrefs.WatermarkOpacity = 0
 	opts, err := s.ctrl.ResolveTaskReportOptions(r.Context(), "", view.Result.SortBy, queryPrefs)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
 	opts.MaskIP = boolPtr(true)
-	if explicitAutoPageSizeQuery(r) {
+	if ExplicitAutoPageSizeQuery(r) {
 		opts.PageSize = 0
 	}
 	opts.Lang = parseReportQueryLang(r)

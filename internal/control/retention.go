@@ -342,6 +342,10 @@ func (c *Controller) buildTaskSnapshots(ctx context.Context, rec *taskRecord) (m
 		}
 		result.BackendRuns = append(result.BackendRuns, run)
 	}
+	if result.BackendSpeed, err = c.frozenSpeeds(ctx, rec.Task.ID); err != nil {
+		return model.TaskStatus{}, TaskResult{}, TaskSummary{}, err
+	}
+	c.populateResultMeta(ctx, rec, &result)
 	c.publicResult(&result, rec.Nodes)
 
 	summary := TaskSummary{

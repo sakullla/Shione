@@ -1338,12 +1338,36 @@ func scaleLabel(l lang, scale int) string {
 	return tr(l, "2x 高清")
 }
 
+func speedUnitLabel(unit string) string {
+	return model.NormalizeSpeedUnit(unit)
+}
+
+func reportStyleLabel(l lang, style string) string {
+	switch model.NormalizeReportStyle(style) {
+	case model.ReportStyleClassic:
+		return tr(l, "经典饱满")
+	case model.ReportStyleMinimal:
+		return tr(l, "克制极简")
+	default:
+		return tr(l, "现代热力")
+	}
+}
+
+func singleNodeViewLabel(l lang, view string) string {
+	switch model.NormalizeSingleNodeView(view) {
+	case model.SingleNodeViewTable:
+		return tr(l, "紧凑表格")
+	default:
+		return tr(l, "详单卡片")
+	}
+}
+
 func effectiveReportPrefs(prefs model.ReportPreferences, defaults model.ReportPreferences) model.ReportPreferences {
 	return model.DefaultReportPreferences().Merge(defaults).Merge(prefs)
 }
 
 func formatStyleSummary(l lang, eff model.ReportPreferences) string {
-	return fmt.Sprintf("%s · %s · %s", scaleLabel(l, eff.Scale), themeLabel(l, eff.Theme), sortByLabel(l, eff.SortBy))
+	return fmt.Sprintf("%s · %s · %s · %s", reportStyleLabel(l, eff.Style), themeLabel(l, eff.Theme), speedUnitLabel(eff.SpeedUnit), scaleLabel(l, eff.Scale))
 }
 
 func hideColumnLabel(l lang, col string) string {
@@ -1354,6 +1378,10 @@ func hideColumnLabel(l lang, col string) string {
 		return tr(l, "入口")
 	case "exit":
 		return tr(l, "出口")
+	case "speed_max":
+		return tr(l, "最大速度")
+	case "speed_series":
+		return tr(l, "每秒时序图")
 	case engine.ItemTCPPing:
 		return tr(l, "TCP 延迟")
 	case engine.ItemHTTP:
@@ -1387,7 +1415,10 @@ func formatStyleCard(l lang, eff model.ReportPreferences) string {
 		hidden = listJoin(l, labels)
 	}
 	summary := []string{
+		fact(l, "外观风格", reportStyleLabel(l, eff.Style)),
 		fact(l, "主题", themeLabel(l, eff.Theme)),
+		fact(l, "速度单位", speedUnitLabel(eff.SpeedUnit)),
+		fact(l, "单节点样式", singleNodeViewLabel(l, eff.SingleNodeView)),
 		fact(l, "清晰度", scaleLabel(l, eff.Scale)),
 		fact(l, "排序", sortByLabel(l, eff.SortBy)),
 		fact(l, "IP 脱敏", mask),

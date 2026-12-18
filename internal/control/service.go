@@ -1800,6 +1800,7 @@ func (c *Controller) Result(ctx context.Context, actorID, taskID string) (TaskRe
 	if result.BackendSpeed, err = c.frozenSpeeds(ctx, taskID); err != nil {
 		return TaskResult{}, err
 	}
+	c.populateResultMeta(ctx, rec, &result)
 	if c.isEphemeralPending(taskID) {
 		result.Ephemeral = true
 	}

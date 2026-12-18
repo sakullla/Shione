@@ -1415,6 +1415,7 @@ func (b *Bot) presetCard(ctx context.Context, sess *session, offset int) error {
 
 var commonHideColumns = []string{
 	"protocol", "entry", "exit",
+	"speed_max", "speed_series",
 	engine.ItemTCPPing, engine.ItemHTTP, engine.ItemPacketLoss,
 	engine.ItemDownload, engine.ItemUpload,
 }
@@ -1437,6 +1438,38 @@ func (b *Bot) handleStyle(ctx context.Context, sess *session, args string) error
 	case model.ReportThemeLight, model.ReportThemeDark, model.ReportThemeOcean, model.ReportThemePaper:
 		theme := cmd
 		mutate = func(rp *model.ReportPreferences) { rp.Theme = theme }
+	case model.ReportStyleModern, model.ReportStyleClassic, model.ReportStyleMinimal:
+		style := cmd
+		mutate = func(rp *model.ReportPreferences) { rp.Style = style }
+	case "style", "visual":
+		v := strings.ToLower(strings.TrimSpace(rest))
+		if v == "" || !model.ValidReportStyle(v) {
+			return b.reply(ctx, sess.ChatID, "用法：/style style modern|classic|minimal")
+		}
+		mutate = func(rp *model.ReportPreferences) { rp.Style = v }
+	case "mb/s", "mbs":
+		mutate = func(rp *model.ReportPreferences) { rp.SpeedUnit = model.SpeedUnitMBs }
+	case "mbps":
+		mutate = func(rp *model.ReportPreferences) { rp.SpeedUnit = model.SpeedUnitMbps }
+	case "unit", "speed_unit":
+		v := strings.ToLower(strings.TrimSpace(rest))
+		switch v {
+		case "mb/s", "mbs":
+			mutate = func(rp *model.ReportPreferences) { rp.SpeedUnit = model.SpeedUnitMBs }
+		case "mbps":
+			mutate = func(rp *model.ReportPreferences) { rp.SpeedUnit = model.SpeedUnitMbps }
+		default:
+			return b.reply(ctx, sess.ChatID, "用法：/style unit MB/s|Mbps")
+		}
+	case model.SingleNodeViewCard, model.SingleNodeViewTable:
+		view := cmd
+		mutate = func(rp *model.ReportPreferences) { rp.SingleNodeView = view }
+	case "single", "single_node_view":
+		v := strings.ToLower(strings.TrimSpace(rest))
+		if v == "" || !model.ValidSingleNodeView(v) {
+			return b.reply(ctx, sess.ChatID, "用法：/style single card|table")
+		}
+		mutate = func(rp *model.ReportPreferences) { rp.SingleNodeView = v }
 	case "1x", "1":
 		mutate = func(rp *model.ReportPreferences) { rp.Scale = 1 }
 	case "2x", "2":
@@ -1505,7 +1538,7 @@ func (b *Bot) handleStyle(ctx context.Context, sess *session, args string) error
 	case "reset", "clear":
 		mutate = func(rp *model.ReportPreferences) { *rp = model.ReportPreferences{} }
 	default:
-		return b.reply(ctx, sess.ChatID, "用法：/style light|dark|ocean|paper|2x|1x|sort [方式]|mask on|off|page [数]|hide [列]|brand [名]|title [文本]|footer [文本]|reset")
+		return b.reply(ctx, sess.ChatID, "用法：/style light|dark|ocean|paper|modern|classic|minimal|MB/s|Mbps|card|table|2x|1x|sort [方式]|mask on|off|page [数]|hide [列]|brand [名]|title [文本]|footer [文本]|reset")
 	}
 
 	if err := b.updateUserPrefs(ctx, sess.Actor, func(p *control.UserPreferences) {
@@ -1538,6 +1571,21 @@ func (b *Bot) styleCard(ctx context.Context, sess *session) error {
 		maskLabel = "🛡 " + tr(l, "IP 脱敏：关")
 	}
 	curTheme := model.NormalizeReportTheme(eff.Theme)
+	curStyle := model.NormalizeReportStyle(eff.Style)
+	curUnit := model.NormalizeSpeedUnit(eff.SpeedUnit)
+	nextUnit := model.SpeedUnitMbps
+	unitLabel := "⚡ " + tr(l, "单位：MB/s")
+	if curUnit == model.SpeedUnitMbps {
+		nextUnit = model.SpeedUnitMBs
+		unitLabel = "⚡ " + tr(l, "单位：Mbps")
+	}
+	curSingle := model.NormalizeSingleNodeView(eff.SingleNodeView)
+	nextSingle := model.SingleNodeViewTable
+	singleLabel := "📋 " + tr(l, "单节点：详单卡片")
+	if curSingle == model.SingleNodeViewTable {
+		nextSingle = model.SingleNodeViewCard
+		singleLabel = "📋 " + tr(l, "单节点：紧凑表格")
+	}
 	rows := [][]choice{
 		{
 			{mark(curTheme == model.ReportThemeLight, "浅色"), "style-theme", model.ReportThemeLight},
@@ -1546,6 +1594,15 @@ func (b *Bot) styleCard(ctx context.Context, sess *session) error {
 		{
 			{mark(curTheme == model.ReportThemeOcean, "潮汐青"), "style-theme", model.ReportThemeOcean},
 			{mark(curTheme == model.ReportThemePaper, "暖纸白"), "style-theme", model.ReportThemePaper},
+		},
+		{
+			{mark(curStyle == model.ReportStyleModern, "现代热力"), "style-visual", model.ReportStyleModern},
+			{mark(curStyle == model.ReportStyleClassic, "经典饱满"), "style-visual", model.ReportStyleClassic},
+			{mark(curStyle == model.ReportStyleMinimal, "克制极简"), "style-visual", model.ReportStyleMinimal},
+		},
+		{
+			{unitLabel, "style-unit", nextUnit},
+			{singleLabel, "style-single", nextSingle},
 		},
 		{
 			{mark(eff.Scale != 1, "2x 高清"), "style-scale", "2"},

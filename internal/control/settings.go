@@ -568,11 +568,7 @@ func (c *Controller) LoadStoredReportDefaults(ctx context.Context) (model.Report
 	if err != nil || !ok {
 		return model.ReportPreferences{}, err
 	}
-	prefs = prefs.Normalized()
-	if !model.ValidReportTheme(prefs.Theme) {
-		prefs.Theme = ""
-	}
-	return prefs, nil
+	return sanitizeStoredReportPrefs(prefs), nil
 }
 
 // SaveReportDefaults validates and persists instance-level default PNG report

@@ -41,7 +41,7 @@ func (s *Server) reportPNG(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	queryPrefs, err := parseReportQueryPrefs(r)
+	queryPrefs, err := ParseReportQueryPrefs(r)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -56,7 +56,7 @@ func (s *Server) reportPNG(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if explicitAutoPageSizeQuery(r) {
+	if ExplicitAutoPageSizeQuery(r) {
 		opts.PageSize = 0
 	}
 	opts.Lang = parseReportQueryLang(r)
@@ -107,7 +107,9 @@ func (s *Server) reportPNG(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(page.PNG)
 }
 
-func explicitAutoPageSizeQuery(r *http.Request) bool {
+// ExplicitAutoPageSizeQuery reports whether the HTTP query explicitly passes
+// page_size=0 to force clarity-first automatic pagination over stored defaults.
+func ExplicitAutoPageSizeQuery(r *http.Request) bool {
 	q := r.URL.Query()
 	if !q.Has("page_size") {
 		return false
@@ -120,7 +122,10 @@ func explicitAutoPageSizeQuery(r *http.Request) bool {
 	return err == nil && v == 0
 }
 
-func parseReportQueryPrefs(r *http.Request) (model.ReportPreferences, error) {
+// ParseReportQueryPrefs parses and validates PNG report appearance query
+// overrides shared across Control API, Share endpoints, and Telegram Mini App
+// invite report endpoints.
+func ParseReportQueryPrefs(r *http.Request) (model.ReportPreferences, error) {
 	q := r.URL.Query()
 	var prefs model.ReportPreferences
 
@@ -136,6 +141,30 @@ func parseReportQueryPrefs(r *http.Request) (model.ReportPreferences, error) {
 			return model.ReportPreferences{}, requestError(CodeInvalid, "theme: must be light, dark, ocean, or paper")
 		}
 		prefs.Theme = raw
+	}
+	if raw := strings.TrimSpace(q.Get("style")); raw != "" {
+		if !model.ValidReportStyle(raw) {
+			return model.ReportPreferences{}, requestError(CodeInvalid, "style: must be modern, classic, or minimal")
+		}
+		prefs.Style = raw
+	}
+	if raw := strings.TrimSpace(q.Get("speed_unit")); raw != "" {
+		if !model.ValidSpeedUnit(raw) {
+			return model.ReportPreferences{}, requestError(CodeInvalid, "speed_unit: must be MB/s or Mbps")
+		}
+		prefs.SpeedUnit = raw
+	}
+	if raw := strings.TrimSpace(q.Get("single_node_view")); raw != "" {
+		if !model.ValidSingleNodeView(raw) {
+			return model.ReportPreferences{}, requestError(CodeInvalid, "single_node_view: must be card or table")
+		}
+		prefs.SingleNodeView = raw
+	}
+	if raw := strings.TrimSpace(q.Get("color_preset")); raw != "" {
+		if !model.ValidReportColorPreset(raw) {
+			return model.ReportPreferences{}, requestError(CodeInvalid, "color_preset: must be default, vivid, high_contrast, or ocean_grad")
+		}
+		prefs.ColorPreset = raw
 	}
 	if raw := strings.TrimSpace(q.Get("title")); raw != "" {
 		prefs.Title = raw
@@ -185,6 +214,23 @@ func parseReportQueryPrefs(r *http.Request) (model.ReportPreferences, error) {
 			return model.ReportPreferences{}, requestError(CodeInvalid, "view: must be matrix or topology")
 		}
 		prefs.ViewMode = rawView
+	}
+	if raw := strings.TrimSpace(q.Get("watermark_enabled")); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			return model.ReportPreferences{}, requestError(CodeInvalid, "watermark_enabled: must be a boolean")
+		}
+		prefs.WatermarkEnabled = &v
+	}
+	if raw := strings.TrimSpace(q.Get("watermark_text")); raw != "" {
+		prefs.WatermarkText = raw
+	}
+	if raw := strings.TrimSpace(q.Get("watermark_opacity")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 || v > model.MaxWatermarkOpacity {
+			return model.ReportPreferences{}, requestError(CodeInvalid, "watermark_opacity: must be between 0 and %d", model.MaxWatermarkOpacity)
+		}
+		prefs.WatermarkOpacity = v
 	}
 	if err := prefs.Validate(); err != nil {
 		return model.ReportPreferences{}, requestError(CodeInvalid, "%s", err.Error())

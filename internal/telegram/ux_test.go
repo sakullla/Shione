@@ -435,10 +435,10 @@ func TestStreamlinedStyleSubViewsAndBlockquoteCards(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false)
 
-	// 1. /style main card is streamlined (<= 6 rows, <= 14 buttons) with Sort & Copy sub-views.
+	// 1. /style main card is streamlined (<= 8 rows, <= 20 buttons) with Sort & Copy sub-views.
 	e.send(200, "/style")
 	sc := e.api.cardAt(t, 200, 0)
-	if len(sc.Markup.Rows) > 6 || buttonCount(sc, true) > 14 {
+	if len(sc.Markup.Rows) > 8 || buttonCount(sc, true) > 20 {
 		t.Fatalf("streamlined /style still overloaded: %d rows, %d buttons: %+v", len(sc.Markup.Rows), buttonCount(sc, true), sc.Markup.Rows)
 	}
 	findButton(t, sc, lblStyleSort)

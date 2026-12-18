@@ -442,6 +442,78 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		if err == nil {
 			err = b.styleCard(ctx, s)
 		}
+	case "style-visual":
+		raw := strings.TrimSpace(a.Value)
+		if raw == "" || raw == "toggle" || raw == "cycle" {
+			defaults, dErr := b.ctrl.LoadStoredReportDefaults(ctx)
+			if dErr != nil {
+				err = dErr
+			} else {
+				err = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) {
+					eff := effectiveReportPrefs(p.ReportPrefs, defaults)
+					switch model.NormalizeReportStyle(eff.Style) {
+					case model.ReportStyleModern:
+						p.ReportPrefs.Style = model.ReportStyleClassic
+					case model.ReportStyleClassic:
+						p.ReportPrefs.Style = model.ReportStyleMinimal
+					default:
+						p.ReportPrefs.Style = model.ReportStyleModern
+					}
+				})
+			}
+		} else if model.ValidReportStyle(raw) {
+			style := model.NormalizeReportStyle(raw)
+			err = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) { p.ReportPrefs.Style = style })
+		}
+		if err == nil {
+			err = b.styleCard(ctx, s)
+		}
+	case "style-unit":
+		raw := strings.TrimSpace(a.Value)
+		if raw == "" || raw == "toggle" {
+			defaults, dErr := b.ctrl.LoadStoredReportDefaults(ctx)
+			if dErr != nil {
+				err = dErr
+			} else {
+				err = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) {
+					eff := effectiveReportPrefs(p.ReportPrefs, defaults)
+					if model.NormalizeSpeedUnit(eff.SpeedUnit) == model.SpeedUnitMbps {
+						p.ReportPrefs.SpeedUnit = model.SpeedUnitMBs
+					} else {
+						p.ReportPrefs.SpeedUnit = model.SpeedUnitMbps
+					}
+				})
+			}
+		} else if model.ValidSpeedUnit(raw) {
+			unit := model.NormalizeSpeedUnit(raw)
+			err = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) { p.ReportPrefs.SpeedUnit = unit })
+		}
+		if err == nil {
+			err = b.styleCard(ctx, s)
+		}
+	case "style-single":
+		raw := strings.TrimSpace(a.Value)
+		if raw == "" || raw == "toggle" {
+			defaults, dErr := b.ctrl.LoadStoredReportDefaults(ctx)
+			if dErr != nil {
+				err = dErr
+			} else {
+				err = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) {
+					eff := effectiveReportPrefs(p.ReportPrefs, defaults)
+					if model.NormalizeSingleNodeView(eff.SingleNodeView) == model.SingleNodeViewTable {
+						p.ReportPrefs.SingleNodeView = model.SingleNodeViewCard
+					} else {
+						p.ReportPrefs.SingleNodeView = model.SingleNodeViewTable
+					}
+				})
+			}
+		} else if model.ValidSingleNodeView(raw) {
+			view := model.NormalizeSingleNodeView(raw)
+			err = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) { p.ReportPrefs.SingleNodeView = view })
+		}
+		if err == nil {
+			err = b.styleCard(ctx, s)
+		}
 	case "style-scale":
 		scale := atoi(a.Value)
 		err = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) { p.ReportPrefs.Scale = scale })
@@ -1094,7 +1166,7 @@ func knownPrivateCommand(cmd string) bool {
 		"fresh", "home", "help", "settings", "settings-lang", "settings-set-lang", "config", "history",
 		"rules", "rule-detail", "rule-set-default", "rule-unset-default", "rule-delete", "usage", "presets", "default-plan", "preset-quick",
 		"preset-rule", "params", "params-dl", "params-ul", "params-dl-t", "params-ul-t", "params-conc", "params-set-conc", "params-timeout", "params-set-timeout",
-		"params-set-single", "params-limit", "params-set-limit", "params-reset", "params-mode", "checkslave-refresh", "style", "style-theme", "style-scale", "style-sort-menu", "style-sort",
+		"params-set-single", "params-limit", "params-set-limit", "params-reset", "params-mode", "checkslave-refresh", "style", "style-theme", "style-visual", "style-unit", "style-single", "style-scale", "style-sort-menu", "style-sort",
 		"style-mask", "style-hide", "style-hide-toggle", "style-hide-clear", "style-page", "style-set-page", "style-text", "style-title", "style-brand",
 		"style-footer", "style-clear-text", "style-reset", "invite-mode", "more", "current-preview", "preview", "items", "default-items",
 		"items-cat", "items-cat-toggle", "items-cat-on", "items-cat-off", "items-all", "items-none", "draft-options", "filter-proto",

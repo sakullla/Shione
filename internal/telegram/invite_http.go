@@ -720,7 +720,7 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 			writeInviteAccessErr(w, err)
 			return
 		}
-		queryPrefs, err := parseInviteReportQueryPrefs(r)
+		queryPrefs, err := control.ParseReportQueryPrefs(r)
 		if err != nil {
 			writeInviteError(w, http.StatusBadRequest, "invalid_request", err.Error())
 			return
@@ -730,7 +730,7 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 			writeInviteAccessErr(w, err)
 			return
 		}
-		if explicitAutoPageSizeQuery(r) {
+		if control.ExplicitAutoPageSizeQuery(r) {
 			opts.PageSize = 0
 		}
 		if rawLang := strings.TrimSpace(r.URL.Query().Get("lang")); rawLang != "" {
@@ -786,85 +786,4 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 	})
 
 	return mux
-}
-
-func explicitAutoPageSizeQuery(r *http.Request) bool {
-	q := r.URL.Query()
-	if !q.Has("page_size") {
-		return false
-	}
-	raw := strings.TrimSpace(q.Get("page_size"))
-	if raw == "" {
-		return false
-	}
-	v, err := strconv.Atoi(raw)
-	return err == nil && v == 0
-}
-
-func parseInviteReportQueryPrefs(r *http.Request) (model.ReportPreferences, error) {
-	q := r.URL.Query()
-	var prefs model.ReportPreferences
-	if raw := strings.TrimSpace(q.Get("scale")); raw != "" {
-		v, err := strconv.Atoi(raw)
-		if err != nil || (v != 1 && v != 2) {
-			return model.ReportPreferences{}, errors.New("scale must be 1 or 2")
-		}
-		prefs.Scale = v
-	}
-	if raw := strings.TrimSpace(q.Get("theme")); raw != "" {
-		prefs.Theme = raw
-	}
-	if raw := strings.TrimSpace(q.Get("title")); raw != "" {
-		prefs.Title = raw
-	}
-	if raw := strings.TrimSpace(q.Get("brand")); raw != "" {
-		prefs.Brand = raw
-	}
-	if raw := strings.TrimSpace(q.Get("footer")); raw != "" {
-		prefs.Footer = raw
-	}
-	if raw := strings.TrimSpace(q.Get("sort_by")); raw != "" {
-		prefs.SortBy = raw
-	}
-	if q.Has("hide_columns") {
-		cols := []string{}
-		for _, entry := range q["hide_columns"] {
-			for _, part := range strings.Split(entry, ",") {
-				col := strings.TrimSpace(part)
-				if col == "" || strings.EqualFold(col, "none") {
-					continue
-				}
-				cols = append(cols, col)
-			}
-		}
-		prefs.HideColumns = cols
-	}
-	if raw := strings.TrimSpace(q.Get("mask_ip")); raw != "" {
-		v, err := strconv.ParseBool(raw)
-		if err != nil {
-			return model.ReportPreferences{}, errors.New("mask_ip must be a boolean")
-		}
-		prefs.MaskIP = &v
-	}
-	if raw := strings.TrimSpace(q.Get("page_size")); raw != "" {
-		v, err := strconv.Atoi(raw)
-		if err != nil || v < 0 || v > 500 {
-			return model.ReportPreferences{}, errors.New("page_size must be between 0 and 500")
-		}
-		prefs.PageSize = v
-	}
-	rawView := strings.TrimSpace(q.Get("view"))
-	if rawView == "" {
-		rawView = strings.TrimSpace(q.Get("view_mode"))
-	}
-	if rawView != "" {
-		if !model.ValidReportViewMode(rawView) {
-			return model.ReportPreferences{}, errors.New("view: must be matrix or topology")
-		}
-		prefs.ViewMode = rawView
-	}
-	if err := prefs.Validate(); err != nil {
-		return model.ReportPreferences{}, err
-	}
-	return prefs.Normalized(), nil
 }

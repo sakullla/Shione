@@ -1300,7 +1300,7 @@ func TestReportHideColumnsClearingAndInheritance(t *testing.T) {
 		{"?hide_columns=protocol&hide_columns=none", false, []string{"protocol"}},
 	} {
 		req := httptest.NewRequest(http.MethodGet, "/v1/tasks/t1/report.png"+tc.query, nil)
-		parsed, err := parseReportQueryPrefs(req)
+		parsed, err := ParseReportQueryPrefs(req)
 		if err != nil {
 			t.Fatalf("parseReportQueryPrefs(%q) err=%v", tc.query, err)
 		}
@@ -1450,7 +1450,7 @@ func TestReportFourThemesEndToEndControlAndEndpoint(t *testing.T) {
 		{"?theme=Paper", model.ReportThemePaper},
 	} {
 		req := httptest.NewRequest(http.MethodGet, "/v1/tasks/t1/report.png"+tc.query, nil)
-		parsed, err := parseReportQueryPrefs(req)
+		parsed, err := ParseReportQueryPrefs(req)
 		if err != nil {
 			t.Fatalf("parseReportQueryPrefs(%q) err = %v", tc.query, err)
 		}
@@ -1460,7 +1460,7 @@ func TestReportFourThemesEndToEndControlAndEndpoint(t *testing.T) {
 	}
 	for _, bad := range []string{"neon", "sepia", "midnight"} {
 		req := httptest.NewRequest(http.MethodGet, "/v1/tasks/t1/report.png?theme="+bad, nil)
-		if _, err := parseReportQueryPrefs(req); !IsCode(err, CodeInvalid) {
+		if _, err := ParseReportQueryPrefs(req); !IsCode(err, CodeInvalid) {
 			t.Fatalf("parseReportQueryPrefs(theme=%q) err = %v, want %s", bad, err, CodeInvalid)
 		}
 	}
