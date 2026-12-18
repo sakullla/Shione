@@ -14,6 +14,7 @@ import (
 	"github.com/tideecho/tideecho/internal/buildinfo"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/report"
 )
 
 func TestReportMetaPropagationAcrossResultAndFallbacks(t *testing.T) {
@@ -439,6 +440,50 @@ func TestShareRedactionAndWatermarkProtection(t *testing.T) {
 	classicMbps := fetchPNG("?style=classic&speed_unit=Mbps")
 	if bytes.Equal(baseline, classicMbps) {
 		t.Fatal("expected ?style=classic&speed_unit=Mbps to render differently from default modern MB/s")
+	}
+
+	// 3. When instance enables watermark with empty WatermarkText (default brand fallback),
+	// passing ?brand=HACKED must NOT rewrite the diagonal anti-theft watermark text.
+	if _, err := env.ctrl.SaveReportDefaults(ctx, "root", model.ReportPreferences{
+		Brand:            "SHIONE-BRAND",
+		WatermarkEnabled: boolPtr(true),
+		WatermarkText:    "",
+		WatermarkOpacity: 25,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	brandQueryPNG := fetchPNG("?brand=HACKED")
+
+	// Render expected (watermark pinned to instance brand) vs vulnerable (watermark = HACKED).
+	renderDirect := func(watermarkText string) []byte {
+		t.Helper()
+		opts := report.OptionsFromPreferences(model.DefaultReportPreferences().Merge(model.ReportPreferences{
+			Brand:            "HACKED",
+			MaskIP:           boolPtr(true),
+			WatermarkEnabled: boolPtr(true),
+			WatermarkText:    watermarkText,
+			WatermarkOpacity: 25,
+		}))
+		opts.Lang = model.ReportLangZH
+		opts.Now = now
+		sampleView := report.BuildView(sv.Result.ResultSet, model.NewPage(0, max(1, min(40, len(sv.Result.NodeOrder))), len(sv.Result.NodeOrder)), opts)
+		autoSize, autoScale := report.AutoPageLayout(sampleView, opts)
+		opts.PageSize = autoSize
+		opts.Scale = autoScale
+		size := report.EffectivePageSize(opts.PageSize, len(sv.Result.NodeOrder))
+		page, err := report.RenderPage(sv.Result.ResultSet, model.NewPage(0, size, len(sv.Result.NodeOrder)), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return page.PNG
+	}
+	wantPinned := renderDirect("SHIONE-BRAND")
+	vulnerable := renderDirect("")
+	if !bytes.Equal(brandQueryPNG, wantPinned) {
+		t.Fatal("sharedReportPNG did not pin default brand watermark text when ?brand=HACKED was supplied")
+	}
+	if bytes.Equal(brandQueryPNG, vulnerable) {
+		t.Fatal("sharedReportPNG allowed ?brand=HACKED to tamper with diagonal anti-theft watermark text")
 	}
 }
 

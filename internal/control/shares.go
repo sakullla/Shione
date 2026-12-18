@@ -663,6 +663,16 @@ func (s *Server) sharedReportPNG(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	opts.MaskIP = boolPtr(true)
+	if opts.WatermarkEnabled != nil && *opts.WatermarkEnabled && strings.TrimSpace(opts.WatermarkText) == "" {
+		instDefaults, err := s.ctrl.LoadStoredReportDefaults(r.Context())
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if instBrand := strings.TrimSpace(model.DefaultReportPreferences().Merge(instDefaults).Brand); instBrand != "" {
+			opts.WatermarkText = instBrand
+		}
+	}
 	if ExplicitAutoPageSizeQuery(r) {
 		opts.PageSize = 0
 	}
