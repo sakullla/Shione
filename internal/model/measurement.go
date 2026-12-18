@@ -241,6 +241,56 @@ type Measurement struct {
 	Attempt int `json:"attempt"`
 }
 
+// ReportMeta carries task-level execution metadata surfaced on API results and
+// rendered into report footers. Missing or legacy fields remain zero and are
+// omitted from JSON and rendered footers.
+type ReportMeta struct {
+	AppVersion        string            `json:"app_version,omitempty"`
+	BackendVersions   map[string]string `json:"backend_versions,omitempty"`
+	ElapsedSeconds    float64           `json:"elapsed_seconds,omitempty"`
+	HasElapsed        bool              `json:"has_elapsed,omitempty"`
+	TotalTrafficBytes int64             `json:"total_traffic_bytes,omitempty"`
+	DownloadThreads   int               `json:"download_threads,omitempty"`
+	UploadThreads     int               `json:"upload_threads,omitempty"`
+	PingCount         int               `json:"ping_count,omitempty"`
+	FilterSummary     string            `json:"filter_summary,omitempty"`
+	SortBy            string            `json:"sort_by,omitempty"`
+}
+
+// Clone returns a deep copy of m, or nil when m is nil.
+func (m *ReportMeta) Clone() *ReportMeta {
+	if m == nil {
+		return nil
+	}
+	cp := *m
+	if len(m.BackendVersions) > 0 {
+		cp.BackendVersions = make(map[string]string, len(m.BackendVersions))
+		for k, v := range m.BackendVersions {
+			cp.BackendVersions[k] = v
+		}
+	} else {
+		cp.BackendVersions = nil
+	}
+	return &cp
+}
+
+// IsEmpty reports whether m is nil or has no populated metadata fields.
+func (m *ReportMeta) IsEmpty() bool {
+	if m == nil {
+		return true
+	}
+	return strings.TrimSpace(m.AppVersion) == "" &&
+		len(m.BackendVersions) == 0 &&
+		!m.HasElapsed &&
+		m.ElapsedSeconds == 0 &&
+		m.TotalTrafficBytes == 0 &&
+		m.DownloadThreads == 0 &&
+		m.UploadThreads == 0 &&
+		m.PingCount == 0 &&
+		strings.TrimSpace(m.FilterSummary) == "" &&
+		strings.TrimSpace(m.SortBy) == ""
+}
+
 // ResultSet is the structured API result for one task. NodeOrder preserves the
 // submission order and SelectedItems preserves the user selection, including
 // items that were not executed or produced no value.
@@ -260,6 +310,9 @@ type ResultSet struct {
 	Measurements []Measurement `json:"measurements"`
 	Failure      *Failure      `json:"failure,omitempty"`
 	GeneratedAt  time.Time     `json:"generated_at"`
+	// Meta holds optional task-level execution metadata surfaced on API
+	// results and report footers. Nil on legacy records.
+	Meta *ReportMeta `json:"meta,omitempty"`
 	// BackendStates is the run state of each task backend. Report views use
 	// it to tell a cell that is still pending, canceled or skipped from one
 	// the backend did not return. Results without it render missing cells

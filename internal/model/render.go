@@ -112,6 +112,8 @@ type ReportView struct {
 	Page         Page              `json:"page"`
 	GeneratedAt  time.Time         `json:"generated_at"`
 	Failure      *Failure          `json:"failure,omitempty"`
+	// Meta carries optional task-level execution metadata copied from ResultSet.
+	Meta *ReportMeta `json:"meta,omitempty"`
 	// Stats counts nodes in the report's statistics semantics: pending and
 	// canceled nodes are neither healthy nor issues.
 	Stats ReportStats `json:"stats"`
@@ -153,6 +155,16 @@ const (
 
 	ReportViewMatrix   = "matrix"
 	ReportViewTopology = "topology"
+
+	SpeedUnitMBs  = "MB/s"
+	SpeedUnitMbps = "Mbps"
+
+	ReportStyleModern  = "modern"
+	ReportStyleClassic = "classic"
+	ReportStyleMinimal = "minimal"
+
+	SingleNodeViewCard  = "card"
+	SingleNodeViewTable = "table"
 
 	ColorPresetDefault      = "default"
 	ColorPresetVivid        = "vivid"
@@ -227,6 +239,93 @@ func ValidReportViewMode(mode string) bool {
 	}
 }
 
+// ReportSpeedUnits returns all supported bandwidth display speed units in
+// canonical order.
+func ReportSpeedUnits() []string {
+	return []string{SpeedUnitMBs, SpeedUnitMbps}
+}
+
+// ValidSpeedUnit reports whether unit is empty (unset/inherit) or one of the
+// supported speed display units ("MB/s", "Mbps"), matched case-insensitively.
+func ValidSpeedUnit(unit string) bool {
+	switch strings.ToLower(strings.TrimSpace(unit)) {
+	case "", "mb/s", "mbps":
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeSpeedUnit normalizes a speed display unit to canonical casing
+// ("MB/s" or "Mbps"), safely defaulting empty or unsupported values to "MB/s".
+func NormalizeSpeedUnit(unit string) string {
+	switch strings.ToLower(strings.TrimSpace(unit)) {
+	case "mbps":
+		return SpeedUnitMbps
+	default:
+		return SpeedUnitMBs
+	}
+}
+
+// ReportStyles returns all supported report visual style identifiers in
+// canonical order.
+func ReportStyles() []string {
+	return []string{ReportStyleModern, ReportStyleClassic, ReportStyleMinimal}
+}
+
+// ValidReportStyle reports whether style is empty (unset/inherit) or one of
+// the supported report styles ("modern", "classic", "minimal").
+func ValidReportStyle(style string) bool {
+	switch strings.ToLower(strings.TrimSpace(style)) {
+	case "", ReportStyleModern, ReportStyleClassic, ReportStyleMinimal:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeReportStyle normalizes a report style identifier to one of the
+// supported styles ("modern", "classic", "minimal"), safely defaulting empty
+// or unsupported values to "modern".
+func NormalizeReportStyle(style string) string {
+	switch strings.ToLower(strings.TrimSpace(style)) {
+	case ReportStyleClassic:
+		return ReportStyleClassic
+	case ReportStyleMinimal:
+		return ReportStyleMinimal
+	default:
+		return ReportStyleModern
+	}
+}
+
+// SingleNodeViews returns all supported single-node report view identifiers in
+// canonical order.
+func SingleNodeViews() []string {
+	return []string{SingleNodeViewCard, SingleNodeViewTable}
+}
+
+// ValidSingleNodeView reports whether view is empty (unset/inherit) or one of
+// the supported single-node views ("card", "table").
+func ValidSingleNodeView(view string) bool {
+	switch strings.ToLower(strings.TrimSpace(view)) {
+	case "", SingleNodeViewCard, SingleNodeViewTable:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeSingleNodeView normalizes a single-node view identifier to "card"
+// or "table", safely defaulting empty or unsupported values to "card".
+func NormalizeSingleNodeView(view string) string {
+	switch strings.ToLower(strings.TrimSpace(view)) {
+	case SingleNodeViewTable:
+		return SingleNodeViewTable
+	default:
+		return SingleNodeViewCard
+	}
+}
+
 // ReportColorPresets returns all supported report color preset identifiers in
 // canonical order.
 func ReportColorPresets() []string {
@@ -266,6 +365,9 @@ func NormalizeReportColorPreset(preset string) string {
 type ReportPreferences struct {
 	Scale             int       `json:"scale,omitempty"`
 	Theme             string    `json:"theme,omitempty"`
+	Style             string    `json:"style,omitempty"`
+	SpeedUnit         string    `json:"speed_unit,omitempty"`
+	SingleNodeView    string    `json:"single_node_view,omitempty"`
 	Title             string    `json:"title,omitempty"`
 	Brand             string    `json:"brand,omitempty"`
 	Footer            string    `json:"footer,omitempty"`
@@ -285,6 +387,9 @@ type ReportPreferences struct {
 type reportPreferencesJSON struct {
 	Scale             int       `json:"scale,omitempty"`
 	Theme             string    `json:"theme,omitempty"`
+	Style             string    `json:"style,omitempty"`
+	SpeedUnit         string    `json:"speed_unit,omitempty"`
+	SingleNodeView    string    `json:"single_node_view,omitempty"`
 	Title             string    `json:"title,omitempty"`
 	Brand             string    `json:"brand,omitempty"`
 	Footer            string    `json:"footer,omitempty"`
@@ -307,6 +412,9 @@ func (p ReportPreferences) MarshalJSON() ([]byte, error) {
 	wire := reportPreferencesJSON{
 		Scale:             p.Scale,
 		Theme:             p.Theme,
+		Style:             p.Style,
+		SpeedUnit:         p.SpeedUnit,
+		SingleNodeView:    p.SingleNodeView,
 		Title:             p.Title,
 		Brand:             p.Brand,
 		Footer:            p.Footer,
@@ -340,6 +448,9 @@ func (p *ReportPreferences) UnmarshalJSON(data []byte) error {
 	}
 	p.Scale = wire.Scale
 	p.Theme = wire.Theme
+	p.Style = wire.Style
+	p.SpeedUnit = wire.SpeedUnit
+	p.SingleNodeView = wire.SingleNodeView
 	p.Title = wire.Title
 	p.Brand = wire.Brand
 	p.Footer = wire.Footer
@@ -366,6 +477,9 @@ func (p *ReportPreferences) UnmarshalJSON(data []byte) error {
 func (p ReportPreferences) IsEmpty() bool {
 	return p.Scale == 0 &&
 		strings.TrimSpace(p.Theme) == "" &&
+		strings.TrimSpace(p.Style) == "" &&
+		strings.TrimSpace(p.SpeedUnit) == "" &&
+		strings.TrimSpace(p.SingleNodeView) == "" &&
 		strings.TrimSpace(p.Title) == "" &&
 		strings.TrimSpace(p.Brand) == "" &&
 		strings.TrimSpace(p.Footer) == "" &&
@@ -418,6 +532,15 @@ func (p ReportPreferences) Validate() error {
 	}
 	if !ValidReportTheme(p.Theme) {
 		return fmt.Errorf("theme: must be light, dark, ocean, or paper")
+	}
+	if !ValidReportStyle(p.Style) {
+		return fmt.Errorf("style: must be modern, classic, or minimal")
+	}
+	if !ValidSpeedUnit(p.SpeedUnit) {
+		return fmt.Errorf("speed_unit: must be MB/s or Mbps")
+	}
+	if !ValidSingleNodeView(p.SingleNodeView) {
+		return fmt.Errorf("single_node_view: must be card or table")
 	}
 	if !ValidSortBy(p.SortBy) {
 		return fmt.Errorf("sort_by: unsupported sort order %q", p.SortBy)
@@ -480,6 +603,18 @@ func (p ReportPreferences) Validate() error {
 func (p ReportPreferences) Normalized() ReportPreferences {
 	out := p.Clone()
 	out.Theme = strings.ToLower(strings.TrimSpace(out.Theme))
+	out.Style = strings.ToLower(strings.TrimSpace(out.Style))
+	switch strings.ToLower(strings.TrimSpace(out.SpeedUnit)) {
+	case "":
+		out.SpeedUnit = ""
+	case "mb/s":
+		out.SpeedUnit = SpeedUnitMBs
+	case "mbps":
+		out.SpeedUnit = SpeedUnitMbps
+	default:
+		out.SpeedUnit = strings.TrimSpace(out.SpeedUnit)
+	}
+	out.SingleNodeView = strings.ToLower(strings.TrimSpace(out.SingleNodeView))
 	out.Title = strings.TrimSpace(out.Title)
 	out.Brand = strings.TrimSpace(out.Brand)
 	out.Footer = strings.TrimSpace(out.Footer)
@@ -517,6 +652,15 @@ func (p ReportPreferences) Merge(override ReportPreferences) ReportPreferences {
 	}
 	if ov.Theme != "" && ValidReportTheme(ov.Theme) {
 		out.Theme = ov.Theme
+	}
+	if ov.Style != "" && ValidReportStyle(ov.Style) {
+		out.Style = ov.Style
+	}
+	if ov.SpeedUnit != "" && ValidSpeedUnit(ov.SpeedUnit) {
+		out.SpeedUnit = ov.SpeedUnit
+	}
+	if ov.SingleNodeView != "" && ValidSingleNodeView(ov.SingleNodeView) {
+		out.SingleNodeView = ov.SingleNodeView
 	}
 	if ov.Title != "" {
 		out.Title = ov.Title
@@ -566,14 +710,18 @@ func (p ReportPreferences) Merge(override ReportPreferences) ReportPreferences {
 	return out
 }
 
-// DefaultReportPreferences returns the built-in report defaults (2x light, IP masked).
+// DefaultReportPreferences returns the built-in report defaults (2x light,
+// modern style, MB/s speed unit, single-node card view, IP masked).
 func DefaultReportPreferences() ReportPreferences {
 	mask := true
 	return ReportPreferences{
-		Scale:  2,
-		Theme:  ReportThemeLight,
-		Brand:  "Shione",
-		SortBy: SortOriginal,
-		MaskIP: &mask,
+		Scale:          2,
+		Theme:          ReportThemeLight,
+		Style:          ReportStyleModern,
+		SpeedUnit:      SpeedUnitMBs,
+		SingleNodeView: SingleNodeViewCard,
+		Brand:          "Shione",
+		SortBy:         SortOriginal,
+		MaskIP:         &mask,
 	}
 }

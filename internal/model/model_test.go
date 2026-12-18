@@ -958,3 +958,412 @@ func TestMeasurementScriptColorsAndScriptFormat(t *testing.T) {
 		t.Fatalf("decoded Script.Format = %q, want %q", decScript.Format, ScriptFormatMiaoSpeed)
 	}
 }
+
+func TestReportPreferencesSpeedUnitStyleAndSingleNodeView(t *testing.T) {
+	// 1. Canonical lists return expected order and fresh copies.
+	units := ReportSpeedUnits()
+	if len(units) != 2 || units[0] != SpeedUnitMBs || units[1] != SpeedUnitMbps {
+		t.Fatalf("ReportSpeedUnits() = %v", units)
+	}
+	units[0] = "mutated"
+	if ReportSpeedUnits()[0] != SpeedUnitMBs {
+		t.Fatalf("ReportSpeedUnits() aliased internal slice: %v", ReportSpeedUnits())
+	}
+
+	styles := ReportStyles()
+	if len(styles) != 3 || styles[0] != ReportStyleModern || styles[1] != ReportStyleClassic || styles[2] != ReportStyleMinimal {
+		t.Fatalf("ReportStyles() = %v", styles)
+	}
+	styles[0] = "mutated"
+	if ReportStyles()[0] != ReportStyleModern {
+		t.Fatalf("ReportStyles() aliased internal slice: %v", ReportStyles())
+	}
+
+	views := SingleNodeViews()
+	if len(views) != 2 || views[0] != SingleNodeViewCard || views[1] != SingleNodeViewTable {
+		t.Fatalf("SingleNodeViews() = %v", views)
+	}
+	views[0] = "mutated"
+	if SingleNodeViews()[0] != SingleNodeViewCard {
+		t.Fatalf("SingleNodeViews() aliased internal slice: %v", SingleNodeViews())
+	}
+
+	// 2. DefaultReportPreferences sets canonical defaults.
+	def := DefaultReportPreferences()
+	if def.SpeedUnit != SpeedUnitMBs || def.Style != ReportStyleModern || def.SingleNodeView != SingleNodeViewCard {
+		t.Fatalf("DefaultReportPreferences() = %+v, want SpeedUnit=%q Style=%q SingleNodeView=%q",
+			def, SpeedUnitMBs, ReportStyleModern, SingleNodeViewCard)
+	}
+	if err := def.Validate(); err != nil {
+		t.Fatalf("DefaultReportPreferences().Validate() = %v", err)
+	}
+
+	// 3. Empty and legacy JSON unmarshals cleanly with zero breaking changes.
+	for _, raw := range []string{`{}`, `{"scale":2,"theme":"ocean","brand":"Shione"}`} {
+		var legacy ReportPreferences
+		if err := json.Unmarshal([]byte(raw), &legacy); err != nil {
+			t.Fatalf("unmarshal legacy %s: %v", raw, err)
+		}
+		if legacy.SpeedUnit != "" || legacy.Style != "" || legacy.SingleNodeView != "" {
+			t.Fatalf("legacy prefs polluted for %s: %+v", raw, legacy)
+		}
+		if err := legacy.Validate(); err != nil {
+			t.Fatalf("legacy prefs Validate() = %v", err)
+		}
+		encoded, err := json.Marshal(legacy)
+		if err != nil {
+			t.Fatalf("marshal legacy: %v", err)
+		}
+		for _, key := range []string{`"speed_unit"`, `"style"`, `"single_node_view"`} {
+			if strings.Contains(string(encoded), key) {
+				t.Fatalf("unset field %s not omitted in %s", key, encoded)
+			}
+		}
+	}
+
+	// 4. Case-insensitive validation and normalization for SpeedUnit.
+	unitCases := []struct {
+		raw        string
+		normalized string
+		resolved   string
+	}{
+		{"", "", SpeedUnitMBs},
+		{"   ", "", SpeedUnitMBs},
+		{"MB/s", SpeedUnitMBs, SpeedUnitMBs},
+		{" mb/s ", SpeedUnitMBs, SpeedUnitMBs},
+		{"Mb/S", SpeedUnitMBs, SpeedUnitMBs},
+		{"Mbps", SpeedUnitMbps, SpeedUnitMbps},
+		{" MBPS ", SpeedUnitMbps, SpeedUnitMbps},
+		{"\tmbps\n", SpeedUnitMbps, SpeedUnitMbps},
+	}
+	for _, tc := range unitCases {
+		if !ValidSpeedUnit(tc.raw) {
+			t.Fatalf("ValidSpeedUnit(%q) = false, want true", tc.raw)
+		}
+		if got := NormalizeSpeedUnit(tc.raw); got != tc.resolved {
+			t.Fatalf("NormalizeSpeedUnit(%q) = %q, want %q", tc.raw, got, tc.resolved)
+		}
+		p := ReportPreferences{SpeedUnit: tc.raw}
+		if err := p.Validate(); err != nil {
+			t.Fatalf("ReportPreferences{SpeedUnit:%q}.Validate() = %v", tc.raw, err)
+		}
+		if got := p.Normalized().SpeedUnit; got != tc.normalized {
+			t.Fatalf("ReportPreferences{SpeedUnit:%q}.Normalized().SpeedUnit = %q, want %q", tc.raw, got, tc.normalized)
+		}
+	}
+	for _, bad := range []string{"kbps", "B/s", "mbs", "gbps"} {
+		if ValidSpeedUnit(bad) {
+			t.Fatalf("ValidSpeedUnit(%q) = true, want false", bad)
+		}
+		if got := NormalizeSpeedUnit(bad); got != SpeedUnitMBs {
+			t.Fatalf("NormalizeSpeedUnit(%q) = %q, want default %q", bad, got, SpeedUnitMBs)
+		}
+		p := ReportPreferences{SpeedUnit: bad}
+		if err := p.Validate(); err == nil || !strings.HasPrefix(err.Error(), "speed_unit:") {
+			t.Fatalf("ReportPreferences{SpeedUnit:%q}.Validate() = %v, want speed_unit: prefix", bad, err)
+		}
+		if err := p.Normalized().Validate(); err == nil || !strings.HasPrefix(err.Error(), "speed_unit:") {
+			t.Fatalf("normalized invalid SpeedUnit %q Validate() = %v, want speed_unit: prefix", bad, err)
+		}
+	}
+
+	// 5. Case-insensitive validation and normalization for Style.
+	styleCases := []struct {
+		raw        string
+		normalized string
+		resolved   string
+	}{
+		{"", "", ReportStyleModern},
+		{"  ", "", ReportStyleModern},
+		{"modern", ReportStyleModern, ReportStyleModern},
+		{" MODERN ", ReportStyleModern, ReportStyleModern},
+		{"classic", ReportStyleClassic, ReportStyleClassic},
+		{" Classic ", ReportStyleClassic, ReportStyleClassic},
+		{"minimal", ReportStyleMinimal, ReportStyleMinimal},
+		{"\tMinimal\n", ReportStyleMinimal, ReportStyleMinimal},
+	}
+	for _, tc := range styleCases {
+		if !ValidReportStyle(tc.raw) {
+			t.Fatalf("ValidReportStyle(%q) = false, want true", tc.raw)
+		}
+		if got := NormalizeReportStyle(tc.raw); got != tc.resolved {
+			t.Fatalf("NormalizeReportStyle(%q) = %q, want %q", tc.raw, got, tc.resolved)
+		}
+		p := ReportPreferences{Style: tc.raw}
+		if err := p.Validate(); err != nil {
+			t.Fatalf("ReportPreferences{Style:%q}.Validate() = %v", tc.raw, err)
+		}
+		if got := p.Normalized().Style; got != tc.normalized {
+			t.Fatalf("ReportPreferences{Style:%q}.Normalized().Style = %q, want %q", tc.raw, got, tc.normalized)
+		}
+	}
+	for _, bad := range []string{"retro", "koipy", "flat", "neon"} {
+		if ValidReportStyle(bad) {
+			t.Fatalf("ValidReportStyle(%q) = true, want false", bad)
+		}
+		if got := NormalizeReportStyle(bad); got != ReportStyleModern {
+			t.Fatalf("NormalizeReportStyle(%q) = %q, want default %q", bad, got, ReportStyleModern)
+		}
+		p := ReportPreferences{Style: bad}
+		if err := p.Validate(); err == nil || !strings.HasPrefix(err.Error(), "style:") {
+			t.Fatalf("ReportPreferences{Style:%q}.Validate() = %v, want style: prefix", bad, err)
+		}
+		if err := p.Normalized().Validate(); err == nil || !strings.HasPrefix(err.Error(), "style:") {
+			t.Fatalf("normalized invalid Style %q Validate() = %v, want style: prefix", bad, err)
+		}
+	}
+
+	// 6. Case-insensitive validation and normalization for SingleNodeView.
+	viewCases := []struct {
+		raw        string
+		normalized string
+		resolved   string
+	}{
+		{"", "", SingleNodeViewCard},
+		{"  ", "", SingleNodeViewCard},
+		{"card", SingleNodeViewCard, SingleNodeViewCard},
+		{" CARD ", SingleNodeViewCard, SingleNodeViewCard},
+		{"table", SingleNodeViewTable, SingleNodeViewTable},
+		{"\tTable\n", SingleNodeViewTable, SingleNodeViewTable},
+	}
+	for _, tc := range viewCases {
+		if !ValidSingleNodeView(tc.raw) {
+			t.Fatalf("ValidSingleNodeView(%q) = false, want true", tc.raw)
+		}
+		if got := NormalizeSingleNodeView(tc.raw); got != tc.resolved {
+			t.Fatalf("NormalizeSingleNodeView(%q) = %q, want %q", tc.raw, got, tc.resolved)
+		}
+		p := ReportPreferences{SingleNodeView: tc.raw}
+		if err := p.Validate(); err != nil {
+			t.Fatalf("ReportPreferences{SingleNodeView:%q}.Validate() = %v", tc.raw, err)
+		}
+		if got := p.Normalized().SingleNodeView; got != tc.normalized {
+			t.Fatalf("ReportPreferences{SingleNodeView:%q}.Normalized().SingleNodeView = %q, want %q", tc.raw, got, tc.normalized)
+		}
+	}
+	for _, bad := range []string{"list", "compact", "sheet"} {
+		if ValidSingleNodeView(bad) {
+			t.Fatalf("ValidSingleNodeView(%q) = true, want false", bad)
+		}
+		if got := NormalizeSingleNodeView(bad); got != SingleNodeViewCard {
+			t.Fatalf("NormalizeSingleNodeView(%q) = %q, want default %q", bad, got, SingleNodeViewCard)
+		}
+		p := ReportPreferences{SingleNodeView: bad}
+		if err := p.Validate(); err == nil || !strings.HasPrefix(err.Error(), "single_node_view:") {
+			t.Fatalf("ReportPreferences{SingleNodeView:%q}.Validate() = %v, want single_node_view: prefix", bad, err)
+		}
+		if err := p.Normalized().Validate(); err == nil || !strings.HasPrefix(err.Error(), "single_node_view:") {
+			t.Fatalf("normalized invalid SingleNodeView %q Validate() = %v, want single_node_view: prefix", bad, err)
+		}
+	}
+
+	// 7. IsEmpty recognizes each new field and ignores whitespace-only strings.
+	if !(ReportPreferences{SpeedUnit: "  ", Style: "\t", SingleNodeView: " "}).IsEmpty() {
+		t.Fatal("whitespace-only new fields should be considered empty")
+	}
+	if (ReportPreferences{SpeedUnit: SpeedUnitMbps}).IsEmpty() {
+		t.Fatal("SpeedUnit set should not be empty")
+	}
+	if (ReportPreferences{Style: ReportStyleClassic}).IsEmpty() {
+		t.Fatal("Style set should not be empty")
+	}
+	if (ReportPreferences{SingleNodeView: SingleNodeViewTable}).IsEmpty() {
+		t.Fatal("SingleNodeView set should not be empty")
+	}
+
+	// 8. JSON round-trip and Clone preserve new fields and deep copy slices/pointers.
+	mask := false
+	orig := ReportPreferences{
+		Theme:          ReportThemeDark,
+		Style:          " CLASSIC ",
+		SpeedUnit:      " mbps ",
+		SingleNodeView: " TABLE ",
+		MaskIP:         &mask,
+		HideColumns:    []string{"speed_max"},
+	}.Normalized()
+	raw, err := json.Marshal(orig)
+	if err != nil {
+		t.Fatalf("marshal prefs: %v", err)
+	}
+	var dec ReportPreferences
+	if err := json.Unmarshal(raw, &dec); err != nil {
+		t.Fatalf("unmarshal prefs: %v", err)
+	}
+	if dec.Style != ReportStyleClassic || dec.SpeedUnit != SpeedUnitMbps || dec.SingleNodeView != SingleNodeViewTable {
+		t.Fatalf("decoded prefs mismatch: %+v", dec)
+	}
+	cloned := dec.Clone()
+	cloned.Style = ReportStyleMinimal
+	cloned.SpeedUnit = SpeedUnitMBs
+	cloned.SingleNodeView = SingleNodeViewCard
+	*cloned.MaskIP = true
+	cloned.HideColumns[0] = "speed_series"
+	if dec.Style != ReportStyleClassic || dec.SpeedUnit != SpeedUnitMbps || dec.SingleNodeView != SingleNodeViewTable ||
+		*dec.MaskIP != false || dec.HideColumns[0] != "speed_max" {
+		t.Fatalf("Clone mutated original: %+v", dec)
+	}
+
+	// 9. Merge precedence: valid overrides win, empty inherits, invalid is ignored.
+	step1 := DefaultReportPreferences().Merge(ReportPreferences{
+		Style:          " CLASSIC ",
+		SpeedUnit:      " mbps ",
+		SingleNodeView: " TABLE ",
+	})
+	if step1.Style != ReportStyleClassic || step1.SpeedUnit != SpeedUnitMbps || step1.SingleNodeView != SingleNodeViewTable {
+		t.Fatalf("step1 merged = %+v", step1)
+	}
+	step2 := step1.Merge(ReportPreferences{
+		Style:          "   ",
+		SpeedUnit:      "",
+		SingleNodeView: "\t",
+	})
+	if step2.Style != ReportStyleClassic || step2.SpeedUnit != SpeedUnitMbps || step2.SingleNodeView != SingleNodeViewTable {
+		t.Fatalf("empty override clobbered step1: %+v", step2)
+	}
+	step3 := step2.Merge(ReportPreferences{
+		Style:          "retro",
+		SpeedUnit:      "kbps",
+		SingleNodeView: "list",
+	})
+	if step3.Style != ReportStyleClassic || step3.SpeedUnit != SpeedUnitMbps || step3.SingleNodeView != SingleNodeViewTable {
+		t.Fatalf("invalid override clobbered step2: %+v", step3)
+	}
+	step4 := step3.Merge(ReportPreferences{
+		Style:          "minimal",
+		SpeedUnit:      "MB/s",
+		SingleNodeView: "card",
+	})
+	if step4.Style != ReportStyleMinimal || step4.SpeedUnit != SpeedUnitMBs || step4.SingleNodeView != SingleNodeViewCard {
+		t.Fatalf("step4 merged = %+v", step4)
+	}
+}
+
+func TestReportMetaJSONAndClone(t *testing.T) {
+	// 1. Nil and empty metadata checks.
+	var nilMeta *ReportMeta
+	if !nilMeta.IsEmpty() || nilMeta.Clone() != nil {
+		t.Fatal("nil ReportMeta must be empty and Clone to nil")
+	}
+	if !(&ReportMeta{}).IsEmpty() {
+		t.Fatal("zero ReportMeta should be empty")
+	}
+	if (&ReportMeta{HasElapsed: true}).IsEmpty() {
+		t.Fatal("ReportMeta with HasElapsed=true should not be empty")
+	}
+
+	// 2. Legacy ResultSet and ReportView JSON without meta unmarshal cleanly and omit nil meta.
+	var legacyRS ResultSet
+	if err := json.Unmarshal([]byte(`{"task_id":"t1","state":"completed","node_order":["n1"],"node_names":{"n1":"HK"},"selected_items":["latency.tcp"],"backends":["local"],"measurements":[]}`), &legacyRS); err != nil {
+		t.Fatalf("unmarshal legacy ResultSet: %v", err)
+	}
+	if legacyRS.Meta != nil {
+		t.Fatalf("legacy ResultSet.Meta = %+v, want nil", legacyRS.Meta)
+	}
+	rawRS, err := json.Marshal(legacyRS)
+	if err != nil {
+		t.Fatalf("marshal legacy ResultSet: %v", err)
+	}
+	if strings.Contains(string(rawRS), `"meta"`) {
+		t.Fatalf("nil ResultSet.Meta not omitted: %s", rawRS)
+	}
+
+	var legacyRV ReportView
+	if err := json.Unmarshal([]byte(`{"task_id":"t1","title":"Report","state":"completed","nodes":[],"items":[]}`), &legacyRV); err != nil {
+		t.Fatalf("unmarshal legacy ReportView: %v", err)
+	}
+	if legacyRV.Meta != nil {
+		t.Fatalf("legacy ReportView.Meta = %+v, want nil", legacyRV.Meta)
+	}
+	rawRV, err := json.Marshal(legacyRV)
+	if err != nil {
+		t.Fatalf("marshal legacy ReportView: %v", err)
+	}
+	if strings.Contains(string(rawRV), `"meta"`) {
+		t.Fatalf("nil ReportView.Meta not omitted: %s", rawRV)
+	}
+
+	// 3. Full ReportMeta round-trip on ResultSet and ReportView plus deep Clone.
+	meta := &ReportMeta{
+		AppVersion: "v1.8.0",
+		BackendVersions: map[string]string{
+			"local":  "mihomo 1.19.0",
+			"remote": "shione-agent 1.8.0",
+		},
+		ElapsedSeconds:    14.6,
+		HasElapsed:        true,
+		TotalTrafficBytes: 512 * 1024 * 1024,
+		DownloadThreads:   4,
+		UploadThreads:     2,
+		PingCount:         5,
+		FilterSummary:     "include: HK, JP; exclude: 过期",
+		SortBy:            SortDownloadDesc,
+	}
+	if meta.IsEmpty() {
+		t.Fatal("populated ReportMeta reported empty")
+	}
+
+	rs := ResultSet{
+		TaskID: "t2",
+		State:  TaskCompleted,
+		Meta:   meta,
+	}
+	rsJSON, err := json.Marshal(rs)
+	if err != nil {
+		t.Fatalf("marshal ResultSet with meta: %v", err)
+	}
+	var decRS ResultSet
+	if err := json.Unmarshal(rsJSON, &decRS); err != nil {
+		t.Fatalf("unmarshal ResultSet with meta: %v", err)
+	}
+	if decRS.Meta == nil ||
+		decRS.Meta.AppVersion != "v1.8.0" ||
+		decRS.Meta.BackendVersions["local"] != "mihomo 1.19.0" ||
+		decRS.Meta.BackendVersions["remote"] != "shione-agent 1.8.0" ||
+		decRS.Meta.ElapsedSeconds != 14.6 ||
+		!decRS.Meta.HasElapsed ||
+		decRS.Meta.TotalTrafficBytes != 512*1024*1024 ||
+		decRS.Meta.DownloadThreads != 4 ||
+		decRS.Meta.UploadThreads != 2 ||
+		decRS.Meta.PingCount != 5 ||
+		decRS.Meta.FilterSummary != "include: HK, JP; exclude: 过期" ||
+		decRS.Meta.SortBy != SortDownloadDesc {
+		t.Fatalf("decoded ResultSet.Meta mismatch: %+v", decRS.Meta)
+	}
+
+	// ReportView round-trip with cloned Meta.
+	rv := ReportView{
+		TaskID: "t2",
+		Title:  "Test",
+		State:  TaskCompleted,
+		Meta:   meta.Clone(),
+	}
+	rv.Meta.BackendVersions["local"] = "mutated"
+	if meta.BackendVersions["local"] != "mihomo 1.19.0" {
+		t.Fatalf("ReportMeta.Clone aliased BackendVersions: %+v", meta.BackendVersions)
+	}
+	rvJSON, err := json.Marshal(rv)
+	if err != nil {
+		t.Fatalf("marshal ReportView with meta: %v", err)
+	}
+	var decRV ReportView
+	if err := json.Unmarshal(rvJSON, &decRV); err != nil {
+		t.Fatalf("unmarshal ReportView with meta: %v", err)
+	}
+	if decRV.Meta == nil || decRV.Meta.BackendVersions["local"] != "mutated" || !decRV.Meta.HasElapsed || decRV.Meta.PingCount != 5 {
+		t.Fatalf("decoded ReportView.Meta mismatch: %+v", decRV.Meta)
+	}
+
+	// Zero elapsed seconds with HasElapsed=true preserves HasElapsed across JSON round-trip.
+	zeroElapsed := ReportMeta{HasElapsed: true, ElapsedSeconds: 0}
+	zeRaw, err := json.Marshal(zeroElapsed)
+	if err != nil {
+		t.Fatalf("marshal zero elapsed meta: %v", err)
+	}
+	var zeDec ReportMeta
+	if err := json.Unmarshal(zeRaw, &zeDec); err != nil {
+		t.Fatalf("unmarshal zero elapsed meta: %v", err)
+	}
+	if !zeDec.HasElapsed || zeDec.ElapsedSeconds != 0 {
+		t.Fatalf("zero elapsed round-trip = %+v", zeDec)
+	}
+}
