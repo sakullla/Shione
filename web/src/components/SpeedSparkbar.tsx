@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useId, useMemo, useState } from "react";
 import { t } from "@/i18n";
 import { formatMetricCell, readableReason, type Tone } from "@/lib/format";
 import {
@@ -7,6 +7,7 @@ import {
   formatSpeedCompact,
   normalizeSpeedSparkData,
   speedHeatTier,
+  type SpeedSamplePoint,
   type SpeedUnit,
 } from "@/lib/speedUnit";
 import type { Measurement } from "@/types/api";
@@ -22,24 +23,75 @@ const STATUS_PILL_CLASSES: Record<Tone, string> = {
 export interface SpeedSparkbarProps {
   measurement?: Measurement | null;
   speedUnit?: SpeedUnit;
+  /** Column-wide peak speed (Mbps) so heights compare truthfully across rows. */
+  scaleMaxMbps?: number;
   compact?: boolean;
   interactive?: boolean;
   className?: string;
 }
 
 /**
- * SpeedSparkbar renders a compact per-second speed heatmap bar chart inside
- * NodeResultsTable desktop cells (interactive hover/focus tooltip) and mobile
- * node cards (compact mini bar), deterministically degrading for 0/1-sample,
+ * Perceptual height curve matching internal/report/speed_series.go so slow vs
+ * fast nodes are visually distinct across rows while keeping wave detail crisp.
+ */
+function speedHeightFrac(mbps: number, refMax: number): number {
+  if (!Number.isFinite(mbps) || mbps <= 0 || refMax <= 0) return 0;
+  const ratio = Math.max(0, Math.min(1, mbps / refMax));
+  return 0.14 + 0.76 * Math.pow(ratio, 0.48);
+}
+
+interface PlotPoint {
+  x: number;
+  y: number;
+  pt: SpeedSamplePoint;
+  tier: number;
+}
+
+function buildSmoothPaths(
+  pts: PlotPoint[],
+  bottomY: number
+): { linePath: string; areaPath: string } {
+  if (pts.length === 0) return { linePath: "", areaPath: "" };
+  if (pts.length === 1) {
+    const p = pts[0];
+    const line = `M ${p.x.toFixed(2)} ${p.y.toFixed(2)} L ${(p.x + 1).toFixed(2)} ${p.y.toFixed(2)}`;
+    const area = `${line} L ${(p.x + 1).toFixed(2)} ${bottomY.toFixed(2)} L ${p.x.toFixed(2)} ${bottomY.toFixed(2)} Z`;
+    return { linePath: line, areaPath: area };
+  }
+
+  let line = `M ${pts[0].x.toFixed(2)} ${pts[0].y.toFixed(2)}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[i];
+    const p1 = pts[i + 1];
+    if (p0.pt.mbps <= 0 || p1.pt.mbps <= 0) {
+      // Linear segment across zero drops so stalls remain crisp without overshoot.
+      line += ` L ${p1.x.toFixed(2)} ${p1.y.toFixed(2)}`;
+    } else {
+      const mx = ((p0.x + p1.x) / 2).toFixed(2);
+      line += ` C ${mx} ${p0.y.toFixed(2)}, ${mx} ${p1.y.toFixed(2)}, ${p1.x.toFixed(2)} ${p1.y.toFixed(2)}`;
+    }
+  }
+  const first = pts[0];
+  const last = pts[pts.length - 1];
+  const area = `${line} L ${last.x.toFixed(2)} ${bottomY.toFixed(2)} L ${first.x.toFixed(2)} ${bottomY.toFixed(2)} Z`;
+  return { linePath: line, areaPath: area };
+}
+
+/**
+ * SpeedSparkbar renders a sleek, cross-row-scaled per-second speed area
+ * waveform inside NodeResultsTable desktop cells (interactive crosshair +
+ * tooltip) and mobile node cards, cleanly degrading for 0/1-sample,
  * zero-drop, all-zero, and non-success states.
  */
 export const SpeedSparkbar = React.memo(function SpeedSparkbar({
   measurement,
   speedUnit = DEFAULT_SPEED_UNIT,
+  scaleMaxMbps,
   compact = false,
   interactive = !compact,
   className = "",
 }: SpeedSparkbarProps) {
+  const uid = useId().replace(/:/g, "");
   const maxBars = compact ? 24 : 36;
   const data = useMemo(
     () => normalizeSpeedSparkData(measurement, maxBars),
@@ -56,11 +108,11 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
   }, [data.points]);
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
 
-  // Non-success / missing states render unified semantic status chip (no fake bars).
+  // Non-success / missing states render unified semantic status chip.
   if (data.kind === "status") {
     if (!measurement) {
       return (
-        <span className="inline-flex h-[24px] items-center text-xs text-[var(--muted)]">
+        <span className="inline-flex h-[26px] items-center text-xs text-[var(--muted)]">
           —
         </span>
       );
@@ -77,34 +129,35 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
     );
   }
 
-  const svgW = compact ? 96 : 116;
-  const svgH = compact ? 18 : 26;
-  const padX = compact ? 1 : 2;
-  const padY = compact ? 1 : 2;
-  const plotW = svgW - padX * 2;
-  const plotH = svgH - padY * 2;
+  const svgW = compact ? 240 : 124;
+  const svgH = compact ? 30 : 28;
+  const topPad = 3;
+  const bottomY = svgH;
+  const plotH = svgH - topPad;
 
   // All-zero speed -> quiet baseline + subtle "0" marker.
   if (data.kind === "zero") {
     return (
       <div
-        className={`relative inline-flex items-center justify-center rounded-md border border-[var(--line)] bg-[var(--surface-2)]/55 ${
-          compact ? "h-[18px] w-full" : "h-[26px] w-[116px]"
+        className={`relative inline-flex items-center justify-center rounded-lg border border-[var(--line)]/80 bg-[var(--surface-2)]/50 ${
+          compact ? "h-[30px] w-full" : "h-[28px] w-[124px]"
         } ${className}`}
         title={`0 ${speedUnit}`}
       >
         <svg
           viewBox={`0 0 ${svgW} ${svgH}`}
+          preserveAspectRatio="none"
           className="h-full w-full"
           aria-label={`0 ${speedUnit}`}
         >
-          <rect
-            x={padX}
-            y={svgH - padY - 2}
-            width={plotW}
-            height={2}
-            rx={1}
-            fill="var(--line-strong)"
+          <line
+            x1={0}
+            y1={svgH - 1.5}
+            x2={svgW}
+            y2={svgH - 1.5}
+            stroke="var(--line-strong)"
+            strokeWidth={2}
+            vectorEffect="non-scaling-stroke"
           />
         </svg>
         <span className="pointer-events-none absolute text-[10px] font-medium text-[var(--muted)] tabular-nums">
@@ -114,27 +167,33 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
     );
   }
 
-  // Flat 0- or 1-sample ribbon -> smooth full-width speed-tier ribbon.
+  // Column-relative reference max with sensible 40 Mbps (5 MB/s) floor.
+  let refMax = Math.max(data.scaleMaxMbps, scaleMaxMbps ?? 0);
+  if (scaleMaxMbps && scaleMaxMbps > 0 && refMax < 40) {
+    refMax = 40;
+  }
+  if (refMax <= 0) refMax = 1;
+
+  // Flat 0- or 1-sample -> proportional smooth horizon waveform.
   if (data.kind === "flat") {
     const pt = data.points[0];
     const tier = speedHeatTier(pt.mbps);
     const barColor = `var(--heat-s${tier}-bar)`;
     const topColor = `var(--heat-s${tier}-top)`;
-    const bgColor = `var(--heat-s${tier}-bg)`;
-    const ribbonH = Math.max(4, Math.round(plotH * 0.58));
-    const ribbonY = padY + plotH - ribbonH;
+    const hFrac = speedHeightFrac(pt.mbps, refMax);
+    const lineY = Math.max(topPad, bottomY - plotH * hFrac);
     const isHovered = interactive && activeIdx !== null;
     const singleLabel =
       Array.isArray(measurement?.samples) && measurement.samples.length === 1
         ? `${pt.sec}s · ${formatSpeed(pt.mbps, speedUnit)}`
         : `${t("平均")} ${formatSpeed(data.avgMbps, speedUnit)}`;
+    const fillId = `sp-flat-${uid}`;
 
     return (
       <div
-        className={`relative inline-flex select-none items-center rounded-md border border-[var(--line)] ${
-          compact ? "h-[18px] w-full" : "h-[26px] w-[116px]"
+        className={`relative inline-flex select-none items-center overflow-hidden rounded-lg border border-[var(--line)]/80 bg-[var(--surface-2)]/45 ${
+          compact ? "h-[30px] w-full" : "h-[28px] w-[124px]"
         } ${interactive ? "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]" : ""} ${className}`}
-        style={{ backgroundColor: bgColor }}
         tabIndex={interactive ? 0 : undefined}
         role={interactive ? "group" : undefined}
         aria-label={singleLabel}
@@ -146,25 +205,31 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
       >
         <svg
           viewBox={`0 0 ${svgW} ${svgH}`}
-          className="h-full w-full overflow-hidden rounded-[5px]"
+          preserveAspectRatio="none"
+          className="h-full w-full"
           aria-hidden="true"
         >
+          <defs>
+            <linearGradient id={fillId} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={barColor} stopOpacity={isHovered ? 0.56 : 0.44} />
+              <stop offset="100%" stopColor={barColor} stopOpacity={0.08} />
+            </linearGradient>
+          </defs>
           <rect
-            x={padX}
-            y={ribbonY}
-            width={plotW}
-            height={ribbonH}
-            rx={1.5}
-            fill={barColor}
-            fillOpacity={isHovered ? 1 : 0.92}
+            x={0}
+            y={lineY}
+            width={svgW}
+            height={Math.max(1, bottomY - lineY)}
+            fill={`url(#${fillId})`}
           />
-          <rect
-            x={padX}
-            y={ribbonY}
-            width={plotW}
-            height={Math.min(ribbonH, 1.8)}
-            rx={1}
-            fill={topColor}
+          <line
+            x1={0}
+            y1={lineY}
+            x2={svgW}
+            y2={lineY}
+            stroke={topColor}
+            strokeWidth={1.75}
+            vectorEffect="non-scaling-stroke"
           />
         </svg>
 
@@ -177,20 +242,36 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
     );
   }
 
-  // Multi-sample heatmap bar series (N >= 2).
+  // Multi-sample smooth area waveform (N >= 2).
   const bars = data.points;
   const n = bars.length;
-  const gap = n <= 16 && plotW / n >= 5 ? 1.2 : n <= 24 ? 0.6 : 0;
-  const slotW = plotW / n;
+  const plotPts: PlotPoint[] = bars.map((pt, i) => {
+    const x = n > 1 ? (i / (n - 1)) * svgW : 0;
+    const hFrac = speedHeightFrac(pt.mbps, refMax);
+    const y =
+      pt.mbps <= 0 ? bottomY - 1 : Math.max(topPad, bottomY - plotH * hFrac);
+    return { x, y, pt, tier: speedHeatTier(pt.mbps) };
+  });
+
+  const { linePath, areaPath } = buildSmoothPaths(plotPts, bottomY);
   const clampedActiveIdx =
     activeIdx !== null && activeIdx >= 0 && activeIdx < n ? activeIdx : null;
-  const activePoint = clampedActiveIdx !== null ? bars[clampedActiveIdx] : null;
+  const activePlot =
+    clampedActiveIdx !== null ? plotPts[clampedActiveIdx] : null;
+  const activePoint = activePlot?.pt ?? null;
+
+  const avgTier = speedHeatTier(data.avgMbps > 0 ? data.avgMbps : data.peakMbps);
+  const hasTierVariance = plotPts.some((p) => p.tier !== plotPts[0].tier);
+  const areaGradId = `sp-area-${uid}`;
+  const strokeGradId = `sp-stroke-${uid}`;
+  const maskGradId = `sp-vfade-${uid}`;
+  const areaMaskId = `sp-mask-${uid}`;
 
   const handlePointer = (clientX: number, rect: DOMRect) => {
     if (rect.width <= 0 || n === 0) return;
-    const rel = Math.max(0, Math.min(0.9999, (clientX - rect.left) / rect.width));
-    const idx = Math.floor(rel * n);
-    setActiveIdx(idx);
+    const rel = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const idx = Math.round(rel * (n - 1));
+    setActiveIdx(Math.max(0, Math.min(n - 1, idx)));
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -212,8 +293,8 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
 
   return (
     <div
-      className={`relative inline-flex select-none items-center rounded-md border border-[var(--line)] bg-[var(--surface-2)]/55 ${
-        compact ? "h-[18px] w-full" : "h-[26px] w-[116px]"
+      className={`relative inline-flex select-none items-center rounded-lg border border-[var(--line)]/80 bg-[var(--surface-2)]/45 ${
+        compact ? "h-[30px] w-full" : "h-[28px] w-[124px]"
       } ${interactive ? "cursor-crosshair focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]" : ""} ${className}`}
       tabIndex={interactive ? 0 : undefined}
       role={interactive ? "group" : undefined}
@@ -233,60 +314,122 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
       <svg
         viewBox={`0 0 ${svgW} ${svgH}`}
         preserveAspectRatio="none"
-        className="h-full w-full overflow-hidden rounded-[5px]"
+        className="h-full w-full overflow-hidden rounded-[7px]"
         aria-hidden="true"
       >
-        {bars.map((pt, i) => {
-          const x = padX + i * slotW;
-          const bw = Math.max(1, slotW - gap);
-          const isActive = clampedActiveIdx === i;
-          const dimmed = clampedActiveIdx !== null && !isActive;
-
-          if (pt.mbps <= 0) {
-            return (
-              <rect
-                key={i}
-                x={Number(x.toFixed(2))}
-                y={svgH - padY - 2}
-                width={Number(bw.toFixed(2))}
-                height={2}
-                fill={isActive ? "var(--bad)" : "var(--line-strong)"}
-                fillOpacity={dimmed ? 0.45 : 0.9}
+        <defs>
+          {hasTierVariance ? (
+            <>
+              <linearGradient id={areaGradId} x1="0" y1="0" x2="1" y2="0">
+                {plotPts.map((p, i) => (
+                  <stop
+                    key={i}
+                    offset={`${((i / (n - 1)) * 100).toFixed(1)}%`}
+                    stopColor={`var(--heat-s${p.tier}-bar)`}
+                  />
+                ))}
+              </linearGradient>
+              <linearGradient id={strokeGradId} x1="0" y1="0" x2="1" y2="0">
+                {plotPts.map((p, i) => (
+                  <stop
+                    key={i}
+                    offset={`${((i / (n - 1)) * 100).toFixed(1)}%`}
+                    stopColor={`var(--heat-s${p.tier}-top)`}
+                  />
+                ))}
+              </linearGradient>
+              <linearGradient id={maskGradId} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="white" stopOpacity={0.54} />
+                <stop offset="100%" stopColor="white" stopOpacity={0.08} />
+              </linearGradient>
+              <mask id={areaMaskId}>
+                <rect x={0} y={0} width={svgW} height={svgH} fill={`url(#${maskGradId})`} />
+              </mask>
+            </>
+          ) : (
+            <linearGradient id={areaGradId} x1="0" y1="0" x2="0" y2="1">
+              <stop
+                offset="0%"
+                stopColor={`var(--heat-s${avgTier}-bar)`}
+                stopOpacity={0.5}
               />
-            );
+              <stop
+                offset="100%"
+                stopColor={`var(--heat-s${avgTier}-bar)`}
+                stopOpacity={0.07}
+              />
+            </linearGradient>
+          )}
+        </defs>
+
+        {/* Subtle 50% horizontal reference guide */}
+        <line
+          x1={0}
+          y1={svgH * 0.5}
+          x2={svgW}
+          y2={svgH * 0.5}
+          stroke="var(--line)"
+          strokeOpacity={0.45}
+          strokeDasharray="2 3"
+          strokeWidth={1}
+          vectorEffect="non-scaling-stroke"
+        />
+
+        {/* Smooth translucent gradient area fill */}
+        <path
+          d={areaPath}
+          fill={`url(#${areaGradId})`}
+          mask={hasTierVariance ? `url(#${areaMaskId})` : undefined}
+        />
+
+        {/* Crisp anti-aliased top ridge curve */}
+        <path
+          d={linePath}
+          fill="none"
+          stroke={
+            hasTierVariance
+              ? `url(#${strokeGradId})`
+              : `var(--heat-s${avgTier}-top)`
           }
+          strokeWidth={1.75}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          vectorEffect="non-scaling-stroke"
+        />
 
-          const ratio = Math.max(0, Math.min(1, pt.mbps / data.scaleMaxMbps));
-          const hFrac = 0.14 + 0.86 * ratio;
-          const bh = Math.max(2.5, Math.min(plotH, plotH * hFrac));
-          const y = padY + plotH - bh;
-          const tier = speedHeatTier(pt.mbps);
-          return (
-            <g key={i} opacity={dimmed ? 0.55 : 1}>
-              <rect
-                x={Number(x.toFixed(2))}
-                y={Number(y.toFixed(2))}
-                width={Number(bw.toFixed(2))}
-                height={Number(bh.toFixed(2))}
-                rx={bw >= 3.5 ? 0.8 : 0}
-                fill={`var(--heat-s${tier}-bar)`}
-              />
-              <rect
-                x={Number(x.toFixed(2))}
-                y={Number(y.toFixed(2))}
-                width={Number(bw.toFixed(2))}
-                height={Number(Math.min(bh, 1.6).toFixed(2))}
-                fill={`var(--heat-s${tier}-top)`}
-              />
-            </g>
-          );
-        })}
+        {/* Interactive hover vertical crosshair */}
+        {activePlot && (
+          <line
+            x1={activePlot.x}
+            y1={0}
+            x2={activePlot.x}
+            y2={svgH}
+            stroke="var(--ink)"
+            strokeOpacity={0.32}
+            strokeWidth={1}
+            vectorEffect="non-scaling-stroke"
+          />
+        )}
       </svg>
 
+      {/* Non-distorted active dot indicator positioned via % coordinates */}
+      {activePlot && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-[var(--surface)]"
+          style={{
+            left: `${(activePlot.x / svgW) * 100}%`,
+            top: `${(activePlot.y / svgH) * 100}%`,
+            backgroundColor:
+              activePlot.pt.mbps <= 0
+                ? "var(--bad)"
+                : `var(--heat-s${activePlot.tier}-top)`,
+          }}
+        />
+      )}
+
       {interactive && activePoint && (
-        <div
-          className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-lg border border-[var(--line-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink)] shadow-[var(--shadow-md)] tabular-nums"
-        >
+        <div className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-lg border border-[var(--line-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink)] shadow-[var(--shadow-md)] tabular-nums">
           <span className="font-semibold text-[var(--muted)]">
             {activePoint.sec}s
           </span>

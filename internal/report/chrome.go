@@ -160,8 +160,8 @@ func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 			bw := int(math.Ceil(c.face.measureW(fittedB, 11, weightMedium))) + 14
 			if rightEdge-bw > padX+100 {
 				bx := rightEdge - bw
-				c.roundRectBorder(bx, row2Y+1, bw, 18, 4, pal.badgeEntry.bg, pal.badgeEntry.border)
-				c.textCenterMidW(bx, bw, row2Y+1, 18, 11, weightMedium, fittedB, pal.badgeEntry.fg)
+				c.roundRectBorder(bx, row2Y+1, bw, 18, 4, pal.badgeNeutral.bg, pal.badgeNeutral.border)
+				c.textCenterMidW(bx, bw, row2Y+1, 18, 11, weightMedium, fittedB, pal.badgeNeutral.fg)
 				rightEdge = bx - 8
 			}
 		}
@@ -374,7 +374,7 @@ func buildFooterMeta(v model.ReportView, opts Options, backends []string, extraN
 	totalNodes := max(v.Page.Total, len(v.Nodes))
 	return footerMeta{
 		line1Tokens: line1,
-		line2Left:   strings.Join(line2Parts, "  ·  "),
+		line2Left:   strings.Join(line2Parts, " · "),
 		line2Right:  loc.totalNodesFooter(totalNodes),
 	}
 }

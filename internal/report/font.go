@@ -1267,12 +1267,22 @@ func flagAdvanceFor(size, scale int) float64 {
 }
 
 func (f *fontFace) measureWScaled(text string, size, weight, scale int) float64 {
+	if scale <= 0 {
+		scale = 1
+	}
 	total := 0.0
+	var prevRune rune
+	hasPrev := false
 	for text != "" {
 		_, rest, r, flag := nextTextToken(text)
 		text = rest
 		if flag {
+			if hasPrev && prevRune != ' ' && prevRune != '\t' && prevRune != '\n' {
+				total += float64(2 * scale)
+			}
 			total += flagAdvanceFor(size, scale)
+			prevRune = ' '
+			hasPrev = true
 			continue
 		}
 		if r == '\n' || r == '\r' || r < 0x20 || isZeroWidthEmojiModifier(r) {
@@ -1280,18 +1290,26 @@ func (f *fontFace) measureWScaled(text string, size, weight, scale int) float64 
 		}
 		if isSupportedEmoji(r) {
 			total += emojiAdvanceFor(size, scale)
+			prevRune = r
+			hasPrev = true
 			continue
 		}
 		gid := f.glyphIndex(r)
 		if gid == 0 {
 			if fb, ok := fallbackGlyphText(r); ok {
 				total += f.measureFallbackText(fb, size, weight, scale)
+				prevRune = r
+				hasPrev = true
 				continue
 			}
 			total += fallbackGlyphAdvanceFor(size, scale)
+			prevRune = r
+			hasPrev = true
 			continue
 		}
 		total += f.advanceForW(gid, size, weight)
+		prevRune = r
+		hasPrev = true
 	}
 	return total
 }
@@ -1378,18 +1396,25 @@ func (f *fontFace) drawTextWScaled(dst *image.RGBA, x, top float64, text string,
 		return x
 	}
 	pen := x
+	var prevRune rune
+	hasPrev := false
 	for text != "" {
 		token, rest, r, flag := nextTextToken(text)
 		text = rest
 		if flag {
+			if hasPrev && prevRune != ' ' && prevRune != '\t' && prevRune != '\n' {
+				pen += float64(2 * scale)
+			}
 			fw := flagWidthFor(size, scale)
 			fh := max(1, (fw*3+2)/4)
-			fy := int(math.Round(baseline - 0.36*float64(size) - float64(fh)/2.0))
+			fy := int(math.Round(baseline - 0.38*float64(size) - float64(fh)/2.0))
 			regionflags.DrawWithOptions(dst, int(math.Round(pen)), fy, fw, token, regionflags.DrawOptions{
 				Scale:       scale,
 				BorderColor: flagBorder,
 			})
 			pen += flagAdvanceFor(size, scale)
+			prevRune = ' '
+			hasPrev = true
 			continue
 		}
 		if r == '\n' || r == '\r' || r < 0x20 || isZeroWidthEmojiModifier(r) {
@@ -1397,16 +1422,22 @@ func (f *fontFace) drawTextWScaled(dst *image.RGBA, x, top float64, text string,
 		}
 		if drawEmojiIcon(dst, pen, baseline, size, scale, r, col) {
 			pen += emojiAdvanceFor(size, scale)
+			prevRune = r
+			hasPrev = true
 			continue
 		}
 		gid := f.glyphIndex(r)
 		if gid == 0 {
 			if fb, ok := fallbackGlyphText(r); ok {
 				pen = f.drawFallbackText(dst, pen, baseline, fb, size, weight, scale, col)
+				prevRune = r
+				hasPrev = true
 				continue
 			}
 			drawMissingGlyphFallback(dst, pen, baseline, size, scale, col)
 			pen += fallbackGlyphAdvanceFor(size, scale)
+			prevRune = r
+			hasPrev = true
 			continue
 		}
 		mask := f.maskW(gid, size, weight)
@@ -1416,10 +1447,14 @@ func (f *fontFace) drawTextWScaled(dst *image.RGBA, x, top float64, text string,
 			blendMask(dst, ox, oy, mask, col)
 			if mask.advance == 0 {
 				pen += mask.advance
+				prevRune = r
+				hasPrev = true
 				continue
 			}
 		}
 		pen += f.advanceForW(gid, size, weight)
+		prevRune = r
+		hasPrev = true
 	}
 	return pen
 }

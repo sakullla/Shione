@@ -3008,6 +3008,7 @@ export const EN_DICT: Record<string, string> = {
   "没有匹配的拓扑分流路径": "No matching topology routes",
   "拓扑分流": "Topology flow",
   "PNG 预览与导出": "PNG studio",
+  "PNG 导出": "PNG studio",
   "解锁命中": "Unlock hits",
   "{0} 节点解锁": "{0} nodes unlocked",
   "报告视图切换": "Report view switcher",

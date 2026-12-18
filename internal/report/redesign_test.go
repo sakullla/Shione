@@ -671,3 +671,36 @@ func TestStyleAndWatermarkCompatibilityAcrossLayouts(t *testing.T) {
 		}
 	}
 }
+
+func TestPolishVisualInvariants(t *testing.T) {
+	// 1. Cross-row height scaling must visibly separate slow vs fast nodes.
+	fastH := speedSeriesHeightFrac(919.44, 919.44)
+	slowH := speedSeriesHeightFrac(32.32, 919.44)
+	if fastH < 0.85 || slowH > 0.40 || fastH-slowH < 0.45 {
+		t.Fatalf("expected strong height separation for 115 MB/s vs 4 MB/s, got fast=%.3f slow=%.3f", fastH, slowH)
+	}
+	if z := speedSeriesHeightFrac(0, 919.44); z != 0 {
+		t.Fatalf("expected zero speed height 0, got %v", z)
+	}
+
+	// 2. ColorPresetVivid bucket 1 (1.25-6.25 MB/s) must be cool sky-blue, not warm amber.
+	for _, theme := range []string{model.ReportThemeLight, model.ReportThemeDark} {
+		pal := paletteForOptions(Options{Theme: theme, Style: model.ReportStyleModern, ColorPreset: model.ColorPresetVivid})
+		slowCell := pal.speedHeatCell(32.32) // 4.04 MB/s -> bucket 1
+		if slowCell.bar.B <= slowCell.bar.R {
+			t.Errorf("theme=%s vivid slow bucket should be cool blue (B>R), got bar=%+v", theme, slowCell.bar)
+		}
+	}
+
+	// 3. Inline flag preceded by non-space text includes a leading breathing gap.
+	face, err := parseFont(embeddedFont)
+	if err != nil {
+		t.Fatalf("parseFont: %v", err)
+	}
+	prefixW := face.measureW("[ikuuu]", 13, weightSemiBold)
+	withFlagW := face.measureW("[ikuuu]🇭🇰", 13, weightSemiBold)
+	wantMin := prefixW + flagAdvanceFor(13, 1) + 1.5
+	if withFlagW < wantMin {
+		t.Errorf("expected leading gap before inline flag: got %.2f, want >= %.2f", withFlagW, wantMin)
+	}
+}

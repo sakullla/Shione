@@ -69,6 +69,8 @@ type reportLocale struct {
 
 	rateAvail          string
 	rateAvailPage      string
+	rateSummary        string
+	rateSummaryPage    string
 	rateUnlock         string
 	rateUnlockPage     string
 	noSamples          string
@@ -161,6 +163,8 @@ func localeFor(lang string) reportLocale {
 
 			rateAvail:          "Availability",
 			rateAvailPage:      "Page Avail.",
+			rateSummary:        "Summary",
+			rateSummaryPage:    "Page Summary",
 			rateUnlock:         "Unlock Rate",
 			rateUnlockPage:     "Page Unlock",
 			noSamples:          "No samples",
@@ -251,6 +255,8 @@ func localeFor(lang string) reportLocale {
 
 		rateAvail:          "可用率",
 		rateAvailPage:      "本页可用率",
+		rateSummary:        "汇总",
+		rateSummaryPage:    "本页汇总",
 		rateUnlock:         "解锁率",
 		rateUnlockPage:     "本页解锁率",
 		noSamples:          "未记录分段采样",

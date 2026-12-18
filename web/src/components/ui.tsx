@@ -1035,8 +1035,8 @@ export function SegmentedControl<T extends string = string>({
       role="tablist"
       aria-label={ariaLabel}
       className={`${
-        fullWidth ? "flex w-full" : "inline-flex"
-      } max-w-full items-center gap-1 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/90 p-1 ${className}`}
+        fullWidth ? "flex w-full" : "inline-flex w-max"
+      } items-center gap-1 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/90 p-1 ${className}`}
     >
       {options.map((opt, idx) => {
         const active = opt.value === value;
@@ -1056,12 +1056,12 @@ export function SegmentedControl<T extends string = string>({
             disabled={opt.disabled}
             onClick={() => !opt.disabled && onChange(opt.value)}
             onKeyDown={(e) => handleKeyDown(e, idx)}
-            className={`inline-flex min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-semibold transition-all ${
-              fullWidth ? "flex-1" : ""
+            className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-semibold transition-all ${
+              fullWidth ? "min-w-0 flex-1" : "shrink-0"
             } ${
               size === "sm"
                 ? "px-2.5 py-1 text-xs"
-                : "px-3.5 py-1.5 text-[13px]"
+                : "px-2.5 py-1.5 text-[12.5px] sm:px-3.5 sm:text-[13px]"
             } ${
               opt.disabled
                 ? "cursor-not-allowed text-[var(--muted)] opacity-45"
@@ -1079,7 +1079,7 @@ export function SegmentedControl<T extends string = string>({
                 {opt.icon}
               </span>
             )}
-            <span className="truncate">{opt.label}</span>
+            <span className={fullWidth ? "truncate" : ""}>{opt.label}</span>
             {opt.badge !== undefined && opt.badge !== null && (
               <span
                 className={`shrink-0 rounded-full px-1.5 py-0.25 text-[10px] tabular-nums ${

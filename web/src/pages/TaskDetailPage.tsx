@@ -969,7 +969,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       ? [
           {
             value: "png" as const,
-            label: t("PNG 预览与导出"),
+            label: t("PNG 导出"),
             icon: <ImageIcon className="h-3.5 w-3.5" />,
           },
         ]

@@ -600,6 +600,12 @@ func (l matrixLayout) prepare(face *fontFace, v model.ReportView, pureUnlock boo
 					if len(m.Samples) > colMaxSamples[i] {
 						colMaxSamples[i] = len(m.Samples)
 					}
+					if pk, ok := extractPeakSpeedMbps(m); ok && pk > colMaxBW[i] {
+						colMaxBW[i] = pk
+					}
+					if m.HasValue && m.Value > colMaxBW[i] {
+						colMaxBW[i] = m.Value
+					}
 				}
 			}
 		}
@@ -921,7 +927,11 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 
 			switch col.kind {
 			case colKindSpeedSeries:
-				drawSpeedSeriesCell(c, cellX, ry, cellW, rowFillH, m, opts)
+				colScaleMax := 0.0
+				if i < len(p.colMaxBW) {
+					colScaleMax = p.colMaxBW[i]
+				}
+				drawSpeedSeriesCell(c, cellX, ry, cellW, rowFillH, m, colScaleMax, opts)
 
 			case colKindSpeedAvg, colKindSpeedMax:
 				if m.Status == model.StatusSuccess {
@@ -999,17 +1009,30 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 		c.rect(margin+1, ry, cardW-2, 1, cardBorder)
 		drawVertGrid(ry+1, matrixSummaryRowH-2, pal.gridV)
 
+		hasMixedSummary := false
+		for _, col := range l.cols {
+			if col.kind == colKindSpeedMax || col.kind == colKindSpeedSeries {
+				hasMixedSummary = true
+				break
+			}
+		}
 		footerLabel := loc.rateAvail
 		if v.Page.TotalPages > 1 {
 			footerLabel = loc.rateAvailPage
 		}
-		if p.pureUnlock {
+		if hasMixedSummary {
+			footerLabel = loc.rateSummary
+			if v.Page.TotalPages > 1 {
+				footerLabel = loc.rateSummaryPage
+			}
+		} else if p.pureUnlock {
 			footerLabel = loc.rateUnlock
 			if v.Page.TotalPages > 1 {
 				footerLabel = loc.rateUnlockPage
 			}
 		}
-		c.textMidW(margin+12, ry, matrixSummaryRowH, 12, weightSemiBold, footerLabel, pal.inkSecondary)
+		c.textCenterMidW(colX, matrixColIdxW, ry, matrixSummaryRowH, 11, weightMedium, "Σ", pal.subtle)
+		c.textMidW(nameX+8, ry, matrixSummaryRowH, 12, weightSemiBold, fitW(face, footerLabel, 12, weightSemiBold, max(24, l.name-14)), pal.inkSecondary)
 
 		x := metricsStartX
 		for i, col := range l.cols {

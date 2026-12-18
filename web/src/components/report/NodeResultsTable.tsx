@@ -607,7 +607,7 @@ export function NodeResultsTable({
   return (
     <Card noPadding>
       {/* Unified Precision Toolbar */}
-      <div className="flex flex-col gap-2.5 border-b border-[var(--line)] px-4 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-2 border-b border-[var(--line)] px-3.5 py-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-2.5 sm:px-4 sm:py-3">
         <SearchInput
           size="sm"
           value={search}
@@ -617,7 +617,7 @@ export function NodeResultsTable({
           containerClassName="w-full min-w-0 sm:min-w-[180px] sm:flex-1 sm:max-w-xs"
         />
 
-        <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end">
+        <div className="flex flex-wrap items-center justify-between gap-1.5 sm:justify-end sm:gap-2">
           <SegmentedControl<ReportRowFilter>
             size="sm"
             ariaLabel={t("节点状态筛选")}
@@ -700,8 +700,8 @@ export function NodeResultsTable({
         </div>
       </div>
 
-      {/* Column Category Quick Filter Bar (when table has multiple item categories) */}
-      {!isCompare && availableCategories.length > 1 && (
+      {/* Column Category Quick Filter Bar (when table has many columns across categories) */}
+      {!isCompare && availableCategories.length > 1 && selectedItems.length > 4 && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--surface-2)]/30 px-4 py-2">
           <div className="flex flex-wrap items-center gap-1.5">
             {(["all", ...availableCategories] as ColumnCategory[]).map((cat) => {
@@ -775,12 +775,28 @@ export function NodeResultsTable({
                         inferItemCategory(id, offeredCatMap) !== "service" &&
                         !isBandwidthItemId(id)
                     );
+                    const isRouteItem = (id: string) =>
+                      id.startsWith("topology.");
+                    const scalarItems = coreItems.filter(
+                      (id) => !isRouteItem(id)
+                    );
+                    const routeItems = coreItems
+                      .filter((id) => isRouteItem(id))
+                      .sort((a, b) => {
+                        const rank = (id: string) =>
+                          id === "topology.node_entry"
+                            ? 0
+                            : id === "topology.exit_ip"
+                              ? 1
+                              : 2;
+                        return rank(a) - rank(b);
+                      });
                     return (
                       <button
                         key={row.nodeId}
                         type="button"
                         onClick={() => onSelectNode(row.nodeId)}
-                        className="flex w-full flex-col gap-3 px-4 py-3.5 text-left transition-colors hover:bg-[var(--surface-2)]/50 active:bg-[var(--surface-2)]"
+                        className="flex w-full flex-col gap-2.5 px-3.5 py-3 text-left transition-colors hover:bg-[var(--surface-2)]/50 active:bg-[var(--surface-2)]"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex min-w-0 items-center gap-2">
@@ -865,6 +881,12 @@ export function NodeResultsTable({
                                     <SpeedSparkbar
                                       measurement={meas}
                                       speedUnit={speedUnit}
+                                      scaleMaxMbps={
+                                        itemMaxPeaks.get(itemId) ||
+                                        (itemId.includes("upload")
+                                          ? columnPeaks.maxUploadMbps
+                                          : columnPeaks.maxDownloadMbps)
+                                      }
                                       compact
                                       interactive={false}
                                     />
@@ -875,14 +897,44 @@ export function NodeResultsTable({
                           </div>
                         )}
 
-                        {coreItems.length > 0 && (
-                          <div className="grid grid-cols-2 gap-2 text-xs min-[440px]:grid-cols-3">
-                            {coreItems.map((itemId) => {
+                        {scalarItems.length > 0 && (
+                          <div
+                            className={
+                              scalarItems.length === 1
+                                ? "flex items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 px-3 py-2 text-xs"
+                                : "grid grid-cols-2 gap-2 text-xs"
+                            }
+                          >
+                            {scalarItems.map((itemId) => {
                               const meas = row.measurements.get(itemId);
+                              if (scalarItems.length === 1) {
+                                return (
+                                  <React.Fragment key={itemId}>
+                                    <span className="truncate text-[11px] font-medium text-[var(--muted)]">
+                                      {itemLabels.get(itemId) || itemId}
+                                    </span>
+                                    {!meas && (row.queued || row.inProgress) ? (
+                                      <span className="inline-flex items-center gap-1 text-[11px] text-[var(--muted)]">
+                                        {row.inProgress && (
+                                          <Loader2 className="h-3 w-3 animate-spin text-[var(--brand)]" />
+                                        )}
+                                        {row.queued ? t("排队中") : t("检测中")}
+                                      </span>
+                                    ) : (
+                                      <MetricCellView
+                                        measurement={meas}
+                                        peaks={columnPeaks}
+                                        speedUnit={speedUnit}
+                                        compact
+                                      />
+                                    )}
+                                  </React.Fragment>
+                                );
+                              }
                               return (
                                 <div
                                   key={itemId}
-                                  className="flex min-w-0 flex-col gap-1 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-2.5 py-2"
+                                  className="flex min-w-0 flex-col gap-1 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 px-2.5 py-2 [&:last-child:nth-child(odd)]:col-span-2 [&:last-child:nth-child(odd)]:flex-row [&:last-child:nth-child(odd)]:items-center [&:last-child:nth-child(odd)]:justify-between"
                                 >
                                   <span className="truncate text-[10.5px] font-medium text-[var(--muted)]">
                                     {itemLabels.get(itemId) || itemId}
@@ -902,6 +954,47 @@ export function NodeResultsTable({
                                       compact
                                     />
                                   )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {routeItems.length > 0 && (
+                          <div className="divide-y divide-[var(--line)]/60 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 text-xs">
+                            {routeItems.map((itemId) => {
+                              const meas = row.measurements.get(itemId);
+                              const shortLabel =
+                                itemId === "topology.node_entry"
+                                  ? t("入口")
+                                  : itemId === "topology.exit_ip"
+                                    ? t("出口")
+                                    : itemLabels.get(itemId) || itemId;
+                              return (
+                                <div
+                                  key={itemId}
+                                  className="flex items-center justify-between gap-3 px-3 py-1.5"
+                                >
+                                  <span className="shrink-0 text-[11px] font-medium text-[var(--muted)]">
+                                    {shortLabel}
+                                  </span>
+                                  <div className="min-w-0 truncate text-right">
+                                    {!meas && (row.queued || row.inProgress) ? (
+                                      <span className="inline-flex items-center gap-1 text-[11px] text-[var(--muted)]">
+                                        {row.inProgress && (
+                                          <Loader2 className="h-3 w-3 animate-spin text-[var(--brand)]" />
+                                        )}
+                                        {row.queued ? t("排队中") : t("检测中")}
+                                      </span>
+                                    ) : (
+                                      <MetricCellView
+                                        measurement={meas}
+                                        peaks={columnPeaks}
+                                        speedUnit={speedUnit}
+                                        compact
+                                      />
+                                    )}
+                                  </div>
                                 </div>
                               );
                             })}
@@ -1120,6 +1213,12 @@ export function NodeResultsTable({
                                   <SpeedSparkbar
                                     measurement={meas}
                                     speedUnit={speedUnit}
+                                    scaleMaxMbps={
+                                      itemMaxPeaks.get(col.itemId) ||
+                                      (col.itemId.includes("upload")
+                                        ? columnPeaks.maxUploadMbps
+                                        : columnPeaks.maxDownloadMbps)
+                                    }
                                   />
                                 </td>
                               );
