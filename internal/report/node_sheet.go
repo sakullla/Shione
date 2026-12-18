@@ -744,7 +744,7 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 	c.cardBordered(x, y, w, h, cardR, cardBorder)
 
 	// Header row: directional icon badge + title (+ optional multi-thread chip) on left, duration/sample meta on right
-	drawDirectionBadge(c, x+14, y+12, isUpload, accentCol, tintBadge.bg)
+	drawDirectionBadge(c, x+14, y+12, isUpload, tintBadge.fg, tintBadge.bg)
 	title := localizeItemLabel(m.ItemID, m.Label, lang, true)
 	c.textMidW(x+46, y+12, 24, 14, weightSemiBold, title, pal.ink)
 

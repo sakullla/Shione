@@ -143,6 +143,49 @@ func TestAllThemesStylesPresetsChromeAndHeatmapWCAG(t *testing.T) {
 							theme, style, bName, ratio)
 					}
 				}
+
+				// 4. Matrix availability rateTone & top-bar KPI tokens on headerBg and surface.
+				kpiSurfs := map[string]color.RGBA{"headerBg": pal.headerBg, "surface": pal.surface}
+				for _, pct := range []float64{0, 50, 100} {
+					rc := pal.rateTone(pct)
+					for sName, bg := range kpiSurfs {
+						if ratio := wcagContrastRatio(rc, bg); ratio < 4.5 {
+							t.Errorf("theme=%s style=%s preset=%s rateTone(%.0f) on %s contrast=%.2f:1, want >= 4.5:1",
+								theme, style, preset, pct, sName, ratio)
+						}
+					}
+				}
+				for name, fg := range map[string]color.RGBA{
+					"badgeSuccess.fg": pal.badgeSuccess.fg,
+					"badgePartial.fg": pal.badgePartial.fg,
+					"badgeFailure.fg": pal.badgeFailure.fg,
+					"badgeEntry.fg":   pal.badgeEntry.fg,
+				} {
+					for sName, bg := range kpiSurfs {
+						if ratio := wcagContrastRatio(fg, bg); ratio < 4.5 {
+							t.Errorf("theme=%s style=%s preset=%s %s on %s contrast=%.2f:1, want >= 4.5:1",
+								theme, style, preset, name, sName, ratio)
+						}
+					}
+				}
+				for _, ms := range []float64{20, 150, 300, 500, 800} {
+					fg := pal.latencyTone(ms)
+					for sName, bg := range kpiSurfs {
+						if ratio := wcagContrastRatio(fg, bg); ratio < 4.5 {
+							t.Errorf("theme=%s style=%s preset=%s latencyTone(%.0f) on %s contrast=%.2f:1, want >= 4.5:1",
+								theme, style, preset, ms, sName, ratio)
+						}
+					}
+				}
+				for _, mbps := range []float64{5, 30, 100, 220, 450, 800} {
+					fg := pal.speedTone(mbps, false)
+					for sName, bg := range kpiSurfs {
+						if ratio := wcagContrastRatio(fg, bg); ratio < 4.5 {
+							t.Errorf("theme=%s style=%s preset=%s speedTone(%.0f) on %s contrast=%.2f:1, want >= 4.5:1",
+								theme, style, preset, mbps, sName, ratio)
+						}
+					}
+				}
 			}
 		}
 	}
@@ -161,6 +204,23 @@ func TestBandwidthTriColumnsHideColumnsAndUnitConversion(t *testing.T) {
 	}
 	if got := formatSpeed(math.NaN(), model.SpeedUnitMBs); got != "0.00 MB/s" {
 		t.Fatalf("formatSpeed(NaN, MB/s) = %q, want 0.00 MB/s", got)
+	}
+
+	// 1b. Bucket grading guards NaN / -Inf / negative values to bucket 0 (lowest tier).
+	pal := paletteFor(model.ReportThemeLight)
+	for _, bad := range []float64{math.NaN(), math.Inf(-1), -10, 0} {
+		if b, _ := pal.speedBucket(bad); b != 0 {
+			t.Fatalf("speedBucket(%v) = %d, want 0", bad, b)
+		}
+		if b, _ := pal.latencyBucket(bad); b != 0 {
+			t.Fatalf("latencyBucket(%v) = %d, want 0", bad, b)
+		}
+	}
+	if pal.speedHeatCell(math.NaN()) != pal.speedHeatCell(0) {
+		t.Fatalf("speedHeatCell(NaN) diverged from speedHeatCell(0)")
+	}
+	if pal.latencyHeatCell(math.NaN()) != pal.latencyHeatCell(0) {
+		t.Fatalf("latencyHeatCell(NaN) diverged from latencyHeatCell(0)")
 	}
 
 	// 2. Peak extraction priority: Stats.Peak -> Stats.Max -> max(Samples) -> Value.
@@ -521,6 +581,24 @@ func TestStructuredTwoLineFooterMetaOmissionAndMasking(t *testing.T) {
 	}
 	if containsCJK(l1Nil) || containsCJK(nilMeta.line2Left) || containsCJK(nilMeta.line2Right) {
 		t.Errorf("nil Meta EN footer leaked CJK: %q / %q", l1Nil, nilMeta.line2Left)
+	}
+
+	// 4. Explicit Options{SortBy: "original"} must override Meta.SortBy="download_desc",
+	//    while unset Options{SortBy: ""} falls back to Meta.SortBy.
+	origZH := buildFooterMeta(fullView, Options{Lang: "zh", SortBy: model.SortOriginal}, []string{"b1"}, "", "")
+	origL1ZH := strings.Join(origZH.line1Tokens, " ")
+	if !strings.Contains(origL1ZH, "排序=订阅原序") || strings.Contains(origL1ZH, "排序=按下载") {
+		t.Errorf("explicit SortOriginal ZH footer = %q, want 排序=订阅原序", origL1ZH)
+	}
+	origEN := buildFooterMeta(fullView, Options{Lang: "en", SortBy: model.SortOriginal}, []string{"b1"}, "", "")
+	origL1EN := strings.Join(origEN.line1Tokens, " ")
+	if !strings.Contains(origL1EN, "Sort=Original") || strings.Contains(origL1EN, "Sort=Download") {
+		t.Errorf("explicit SortOriginal EN footer = %q, want Sort=Original", origL1EN)
+	}
+	fallbackEN := buildFooterMeta(fullView, Options{Lang: "en", SortBy: ""}, []string{"b1"}, "", "")
+	fallbackL1EN := strings.Join(fallbackEN.line1Tokens, " ")
+	if !strings.Contains(fallbackL1EN, "Sort=Download") {
+		t.Errorf("unset opts.SortBy EN footer = %q, want fallback Sort=Download from Meta", fallbackL1EN)
 	}
 }
 

@@ -2,6 +2,7 @@ package report
 
 import (
 	"image/color"
+	"math"
 	"strings"
 
 	"github.com/tideecho/tideecho/internal/model"
@@ -555,12 +556,12 @@ func lightPalette() reportPalette {
 		badgeSuccess: badgeColors{
 			bg:     color.RGBA{0xec, 0xfd, 0xf5, 0xff}, // #ECFDF5
 			border: color.RGBA{0xb7, 0xf0, 0xd8, 0xff}, // #B7F0D8
-			fg:     color.RGBA{0x04, 0x78, 0x57, 0xff}, // #047857
+			fg:     color.RGBA{0x04, 0x6c, 0x4e, 0xff}, // #046C4E (>= 5.4:1 on light+classic headerBg)
 		},
 		badgePartial: badgeColors{
 			bg:     color.RGBA{0xff, 0xfb, 0xeb, 0xff}, // #FFFBEB
 			border: color.RGBA{0xfd, 0xe6, 0x8a, 0xff}, // #FDE68A
-			fg:     color.RGBA{0xb4, 0x53, 0x09, 0xff}, // #B45309
+			fg:     color.RGBA{0x9a, 0x43, 0x06, 0xff}, // #9A4306 (>= 5.6:1 on light+classic headerBg)
 		},
 		badgeRestricted: badgeColors{
 			bg:     color.RGBA{0xff, 0xf7, 0xed, 0xff}, // #FFF7ED
@@ -1039,6 +1040,9 @@ func (p reportPalette) latencyBucket(ms float64) (bucket, totalBuckets int) {
 		thresholds = defaultBaselineLatencyThresholds
 	}
 	totalBuckets = len(thresholds) + 1
+	if math.IsNaN(ms) || math.IsInf(ms, -1) || ms <= 0 {
+		return 0, totalBuckets
+	}
 	for i, th := range thresholds {
 		if ms < float64(th) {
 			return i, totalBuckets
@@ -1081,6 +1085,9 @@ func (p reportPalette) speedBucket(mbps float64) (bucket, totalBuckets int) {
 		thresholds = defaultPresetSpeedThresholds
 	}
 	totalBuckets = len(thresholds) + 1
+	if math.IsNaN(mbps) || math.IsInf(mbps, -1) || mbps <= 0 {
+		return 0, totalBuckets
+	}
 	for i, th := range thresholds {
 		if mbps < th {
 			return i, totalBuckets
@@ -1112,11 +1119,11 @@ func (p reportPalette) speedTone(mbps float64, isUpload bool) color.RGBA {
 func (p reportPalette) rateTone(pct float64) color.RGBA {
 	switch {
 	case pct >= 80:
-		return p.success
+		return p.badgeSuccess.fg
 	case pct >= 50:
-		return p.partial
+		return p.badgePartial.fg
 	default:
-		return p.failure
+		return p.badgeFailure.fg
 	}
 }
 

@@ -310,10 +310,15 @@ func buildFooterMeta(v model.ReportView, opts Options, backends []string, extraN
 		line1 = append(line1, loc.metaThreads+"="+strings.Join(tParts, " "))
 	}
 
-	// 5. Sort order
-	sortBy := opts.effectiveSortBy()
-	if (sortBy == "" || sortBy == model.SortOriginal) && meta != nil && strings.TrimSpace(meta.SortBy) != "" {
-		sortBy = strings.TrimSpace(meta.SortBy)
+	// 5. Sort order: explicit opts.SortBy (including "original") always wins over Meta.SortBy.
+	rawOptSort := strings.ToLower(strings.TrimSpace(opts.SortBy))
+	sortBy := ""
+	if rawOptSort != "" && model.ValidSortBy(rawOptSort) {
+		sortBy = rawOptSort
+	} else if meta != nil && strings.TrimSpace(meta.SortBy) != "" && model.ValidSortBy(meta.SortBy) {
+		sortBy = strings.ToLower(strings.TrimSpace(meta.SortBy))
+	} else if meta != nil {
+		sortBy = model.SortOriginal
 	}
 	if sortBy != "" && (sortBy != model.SortOriginal || meta != nil) {
 		if sl := sortByFooterLabelLang(sortBy, lang); sl != "" {

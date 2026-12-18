@@ -845,11 +845,11 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 
 	kpis := []summaryItem{
 		{label: loc.kpiNodes, val: strconv.Itoa(len(v.Nodes)), col: pal.ink},
-		{label: loc.kpiEntries, val: strconv.Itoa(len(pt.groups)), col: pal.accent},
+		{label: loc.kpiEntries, val: strconv.Itoa(len(pt.groups)), col: pal.badgeEntry.fg},
 		{label: loc.kpiExits, val: strconv.Itoa(pt.uniqueExits), col: pal.ink},
 	}
 	if len(pt.diagnostics) > 0 {
-		kpis = append(kpis, summaryItem{label: loc.kpiIssues, val: strconv.Itoa(len(pt.diagnostics)), col: pal.failure})
+		kpis = append(kpis, summaryItem{label: loc.kpiIssues, val: strconv.Itoa(len(pt.diagnostics)), col: pal.badgeFailure.fg})
 	}
 	pageTag := ""
 	if v.Page.TotalPages > 1 {

@@ -648,14 +648,7 @@ func (p *preparedMatrix) buildSummaryItems(v model.ReportView, opts Options) {
 	healthyCol := pal.ink
 	if p.stats.completedNodes > 0 {
 		pct := 100 * float64(p.stats.okNodes) / float64(p.stats.completedNodes)
-		switch {
-		case pct >= 80:
-			healthyCol = pal.badgeSuccess.fg
-		case pct >= 50:
-			healthyCol = pal.badgePartial.fg
-		default:
-			healthyCol = pal.badgeFailure.fg
-		}
+		healthyCol = pal.rateTone(pct)
 	}
 	items = append(items, summaryItem{label: loc.kpiHealthy, val: fmt.Sprintf("%d/%d", p.stats.okNodes, p.stats.completedNodes), col: healthyCol})
 	if p.stats.issueNodes > 0 {
