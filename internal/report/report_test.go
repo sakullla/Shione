@@ -234,7 +234,6 @@ func TestNodeStateReflectsItemOutcomes(t *testing.T) {
 }
 
 func TestSpeedBarsRequireRecordedSamples(t *testing.T) {
-	pal := lightPalette()
 	for _, scale := range []int{1, 2} {
 		t.Run(fmt.Sprintf("scale_%dx", scale), func(t *testing.T) {
 			result := sampleResult()
@@ -270,11 +269,13 @@ func TestSpeedBarsRequireRecordedSamples(t *testing.T) {
 					t.Fatalf("samples=%t: width = %d, want %d", sampled, img.Bounds().Dx(), wantW)
 				}
 				heights[sampled] = img.Bounds().Dy()
-				// Inspect the speed plot box: nodeSheetHeaderH(52) + gap(10) + plotYOffset(88) = 150..272 (logical)
+				// Inspect the speed plot box: nodeSheetHeaderH(56) + gap(10) + plotYOffset(88) = 154..280 (logical).
+				// When sampled=true, heatmap bars and trend spline paint graded colors inside the plot box.
+				wantCurve := paletteFor(model.ReportThemeLight).speedHeatCell(3).barTop
 				plotAccent := 0
-				for y := 156 * scale; y < 248*scale; y++ {
+				for y := 162 * scale; y < 252*scale; y++ {
 					for x := 96 * scale; x < (singleNarrowWidth-36)*scale; x++ {
-						if color.RGBAModel.Convert(img.At(x, y)) == pal.speedDown {
+						if color.RGBAModel.Convert(img.At(x, y)) == wantCurve {
 							plotAccent++
 						}
 					}
@@ -323,8 +324,8 @@ func TestRenderPagesProducesPNGWithExpectedSizeAndColors(t *testing.T) {
 			if img.Bounds().Dy() < pageMinH*tc.wantScale {
 				t.Fatalf("height = %d, want >= %d", img.Bounds().Dy(), pageMinH*tc.wantScale)
 			}
-			if topBar := color.RGBAModel.Convert(img.At(2, 1)); topBar != pal.surface {
-				t.Fatalf("header top surface = %v, want flat %v", topBar, pal.surface)
+			if topBar := color.RGBAModel.Convert(img.At(0, 1)); topBar != pal.accent {
+				t.Fatalf("modern header top accent bar = %v, want %v", topBar, pal.accent)
 			}
 			if topSurface := color.RGBAModel.Convert(img.At(2, 8*tc.wantScale)); topSurface != pal.surface {
 				t.Fatalf("header surface = %v, want %v", topSurface, pal.surface)
@@ -744,19 +745,23 @@ func TestLightAndDarkThemesAcrossAllReportLayouts(t *testing.T) {
 				if err != nil {
 					t.Fatalf("decode(%s, %s): %v", theme, name, err)
 				}
-				// Minimalist top bar is flat pal.surface across the full width (zero gradient ribbon/wash).
-				leftTop := color.RGBAModel.Convert(img.At(0, 1))
-				if leftTop != pal.surface {
-					t.Errorf("%s/%s left top bar pixel = %v, want flat surface %v", theme, name, leftTop, pal.surface)
+				// Modern top bar paints a 3pt brand gradient accent strip across the top edge,
+				// flat pal.surface below it, and pal.paper in the outer side margins.
+				leftAccent := color.RGBAModel.Convert(img.At(0, 1))
+				if leftAccent != pal.accent {
+					t.Errorf("%s/%s left top accent pixel = %v, want %v", theme, name, leftAccent, pal.accent)
 				}
-				rightTop := color.RGBAModel.Convert(img.At(img.Bounds().Dx()-1, 1))
-				if rightTop != pal.surface {
-					t.Errorf("%s/%s right top bar pixel = %v, want flat surface %v", theme, name, rightTop, pal.surface)
+				rightAccent := color.RGBAModel.Convert(img.At(img.Bounds().Dx()-1, 1))
+				if rightAccent != pal.accent3 {
+					t.Errorf("%s/%s right top accent pixel = %v, want %v", theme, name, rightAccent, pal.accent3)
 				}
-				// Bottom-right outer margin must be cleared to the theme paper color.
-				bottomCorner := color.RGBAModel.Convert(img.At(img.Bounds().Dx()-3, img.Bounds().Dy()-3))
-				if bottomCorner != pal.paper {
-					t.Errorf("%s/%s paper pixel = %v, want %v", theme, name, bottomCorner, pal.paper)
+				hdrBody := color.RGBAModel.Convert(img.At(2, 16))
+				if hdrBody != pal.surface {
+					t.Errorf("%s/%s header body pixel = %v, want surface %v", theme, name, hdrBody, pal.surface)
+				}
+				sideMargin := color.RGBAModel.Convert(img.At(2, (matrixHeaderH+18)*2))
+				if sideMargin != pal.paper {
+					t.Errorf("%s/%s outer margin paper pixel = %v, want %v", theme, name, sideMargin, pal.paper)
 				}
 			})
 		}
@@ -1644,11 +1649,12 @@ func TestMixedUnlockMatrixPreservesEntranceAndAllFooterBars(t *testing.T) {
 		t.Fatal("mixed unlock matrix lost Entrance column")
 	}
 	pm := ml.prepare(face, mixed, false, Options{})
-	if pm.colMaxBW[1] != 300 {
-		t.Fatalf("colMaxBW[download] = %.1f, want 300", pm.colMaxBW[1])
+	// Columns: tcp(0), dl avg(1), dl max(2), dl series(3), netflix(4), youtube(5).
+	if pm.colMaxBW[1] != 300 || pm.colMaxBW[2] != 300 {
+		t.Fatalf("colMaxBW[download avg/max] = %.1f/%.1f, want 300/300", pm.colMaxBW[1], pm.colMaxBW[2])
 	}
-	if pm.success[0] != 1 || pm.success[1] != 2 || pm.success[2] != 1 || pm.success[3] != 2 {
-		t.Fatalf("success counts = %v, want [1 2 1 2]", pm.success)
+	if len(pm.success) != 6 || pm.success[0] != 1 || pm.success[1] != 2 || pm.success[2] != 2 || pm.success[3] != 2 || pm.success[4] != 1 || pm.success[5] != 2 {
+		t.Fatalf("success counts = %v, want [1 2 2 2 1 2]", pm.success)
 	}
 
 	// Render 1x and inspect text-only availability percentages in the compact summary row (no progress bars).
@@ -2366,11 +2372,12 @@ func TestMatrixBandwidthBarsPeakHighlightAndHealthGauge(t *testing.T) {
 	}
 	ml := sizeMatrix(face, view, Options{})
 	pm := ml.prepare(face, view, false, Options{})
+	// Columns: tcp(0), dl avg(1), dl max(2), dl series(3), ul avg(4), ul max(5), ul series(6).
 	if pm.colBWCount[1] != 2 || pm.colMaxBW[1] != 420.5 {
 		t.Fatalf("download bw stats = count:%d max:%.1f, want 2 / 420.5", pm.colBWCount[1], pm.colMaxBW[1])
 	}
-	if pm.colBWCount[2] != 2 || pm.colMaxBW[2] != 185.0 {
-		t.Fatalf("upload bw stats = count:%d max:%.1f, want 2 / 185.0", pm.colBWCount[2], pm.colMaxBW[2])
+	if pm.colBWCount[4] != 2 || pm.colMaxBW[4] != 185.0 {
+		t.Fatalf("upload bw stats = count:%d max:%.1f, want 2 / 185.0", pm.colBWCount[4], pm.colMaxBW[4])
 	}
 	if len(pm.summaryItems) == 0 || pm.summaryItems[0].val != "2/3" {
 		t.Fatalf("expected compact summary line to start with Healthy 2/3, got %+v", pm.summaryItems)
@@ -2386,22 +2393,24 @@ func TestMatrixBandwidthBarsPeakHighlightAndHealthGauge(t *testing.T) {
 		if err != nil {
 			t.Fatalf("theme=%s decode: %v", theme, err)
 		}
-		// Verify both download and upload semantic text colors appear in the matrix body.
+		// Verify full-cell heatmap background fills appear for graded download (420.5 Mbps) and upload (185 Mbps).
+		wantDownBg := pal.speedHeatCell(420.5).bg
+		wantUpBg := pal.speedHeatCell(185.0).bg
 		var downPx, upPx int
 		b := img.Bounds()
-		for y := matrixHeaderH + 10 + pm.headerRowH; y < b.Max.Y-28; y++ {
+		for y := matrixHeaderH + 10 + pm.headerRowH; y < b.Max.Y-footerMinH; y++ {
 			for x := b.Min.X; x < b.Max.X; x++ {
 				c := color.RGBAModel.Convert(img.At(x, y)).(color.RGBA)
-				if c == pal.speedDown {
+				if c == wantDownBg {
 					downPx++
 				}
-				if c == pal.speedUp {
+				if c == wantUpBg {
 					upPx++
 				}
 			}
 		}
-		if downPx < 20 || upPx < 20 {
-			t.Fatalf("theme=%s expected download/upload semantic numeral ink, got down=%d up=%d", theme, downPx, upPx)
+		if downPx < 200 || upPx < 200 {
+			t.Fatalf("theme=%s expected download/upload heatmap cell fills, got down=%d up=%d", theme, downPx, upPx)
 		}
 	}
 }
@@ -2589,38 +2598,42 @@ func TestPrecisionMinimalistVisualInvariantsAndBandedEquivalence(t *testing.T) {
 	}
 
 	for _, theme := range model.ReportThemes() {
-		pal := paletteFor(theme)
-		opts := Options{Theme: theme, Scale: 1}
+		for _, style := range model.ReportStyles() {
+			opts := Options{Theme: theme, Style: style, Scale: 1}
+			pal := paletteForOptions(opts)
 
-		sw := nodeSheetWidth(singleView)
-		sh := drawNodeSheet(nil, face, singleView, sw, pal, 1, opts)
-		checkBanded(t, theme+"/single", pal, sw, sh, func(dst *image.RGBA) {
-			drawNodeSheet(dst, face, singleView, sw, pal, 1, opts)
-		})
+			sw := nodeSheetWidth(singleView)
+			sh := drawNodeSheet(nil, face, singleView, sw, pal, 1, opts)
+			checkBanded(t, theme+"/"+style+"/single", pal, sw, sh, func(dst *image.RGBA) {
+				drawNodeSheet(dst, face, singleView, sw, pal, 1, opts)
+			})
 
-		ml := sizeMatrix(face, matrixView, opts)
-		pm := ml.prepare(face, matrixView, false, opts)
-		mh := pm.draw(nil, face, matrixView, pal, 1, opts)
-		checkBanded(t, theme+"/matrix", pal, ml.width, mh, func(dst *image.RGBA) {
-			pm.draw(dst, face, matrixView, pal, 1, opts)
-		})
+			ml := sizeMatrix(face, matrixView, opts)
+			pm := ml.prepare(face, matrixView, false, opts)
+			mh := pm.draw(nil, face, matrixView, pal, 1, opts)
+			checkBanded(t, theme+"/"+style+"/matrix", pal, ml.width, mh, func(dst *image.RGBA) {
+				pm.draw(dst, face, matrixView, pal, 1, opts)
+			})
 
-		// Top pixel row of matrix must be pure flat surface (no rainbow gradient bar).
-		flatImg := image.NewRGBA(image.Rect(0, 0, ml.width, mh))
-		for y := 0; y < mh; y++ {
-			for x := 0; x < ml.width; x++ {
-				flatImg.SetRGBA(x, y, pal.paper)
+			// Minimal style uses pure flat surface at row 0; modern style paints the 3pt brand gradient bar.
+			if style == model.ReportStyleMinimal {
+				flatImg := image.NewRGBA(image.Rect(0, 0, ml.width, mh))
+				for y := 0; y < mh; y++ {
+					for x := 0; x < ml.width; x++ {
+						flatImg.SetRGBA(x, y, pal.paper)
+					}
+				}
+				pm.draw(flatImg, face, matrixView, pal, 1, opts)
+				if got := flatImg.RGBAAt(ml.width/2, 0); got != pal.surface {
+					t.Fatalf("theme=%s minimal matrix top bar pixel(mid,0) = %v, want flat surface %v", theme, got, pal.surface)
+				}
 			}
-		}
-		pm.draw(flatImg, face, matrixView, pal, 1, opts)
-		if got := flatImg.RGBAAt(ml.width/2, 0); got != pal.surface {
-			t.Fatalf("theme=%s matrix top bar pixel(mid,0) = %v, want flat surface %v (no gradient ribbon)", theme, got, pal.surface)
-		}
 
-		pt := prepareTopology(face, topoView, opts)
-		th := pt.draw(nil, face, topoView, pal, 1, opts)
-		checkBanded(t, theme+"/topology", pal, pt.width, th, func(dst *image.RGBA) {
-			pt.draw(dst, face, topoView, pal, 1, opts)
-		})
+			pt := prepareTopology(face, topoView, opts)
+			th := pt.draw(nil, face, topoView, pal, 1, opts)
+			checkBanded(t, theme+"/"+style+"/topology", pal, pt.width, th, func(dst *image.RGBA) {
+				pt.draw(dst, face, topoView, pal, 1, opts)
+			})
+		}
 	}
 }

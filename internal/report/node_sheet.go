@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	nodeSheetHeaderH    = 52
+	nodeSheetHeaderH    = 56
 	speedAxisFontSize   = 11
 	speedAvgTagFontSize = 11
 )
@@ -86,54 +86,89 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 	const margin = matrixMargin
 	w := width - 2*margin
 	n := v.Nodes[0]
-	brand := opts.effectiveBrand()
-	customFooter := opts.effectiveFooter()
 	maskIP := opts.maskIPEnabled()
 
 	groups := groupNodeMetricsByBackend(v, n, loc)
 	multiBackend := len(groups) > 1
 
-	// 1. Compact Minimalist Top Bar (52pt, flat surface, 1px bottom border)
-	c.rect(0, 0, width, nodeSheetHeaderH, pal.surface)
-	c.rect(0, nodeSheetHeaderH-1, width, 1, pal.border)
+	cardR := 8
+	cardBorder := pal.border
+	if pal.style == model.ReportStyleClassic {
+		cardR = 4
+		cardBorder = pal.borderStrong
+	}
+
+	// 1. Unified Top Bar (56pt) matching modern / classic / minimal visual language
+	hdrBg := pal.surface
+	hdrBorder := pal.border
+	if pal.style == model.ReportStyleClassic {
+		hdrBg = pal.headerBg
+		hdrBorder = pal.borderStrong
+	}
+	c.rect(0, 0, width, nodeSheetHeaderH, hdrBg)
+	topOff := 0
+	if pal.style == model.ReportStyleModern {
+		c.hGradRect(0, 0, width, modernAccentBarH)
+		topOff = modernAccentBarH
+	}
+	c.rect(0, nodeSheetHeaderH-1, width, 1, hdrBorder)
 
 	tsText := v.GeneratedAt.Format(reportTimestampFormat)
 	tsW := int(math.Ceil(face.measureW(tsText, 11, weightRegular)))
-	c.textRightMidW(width-margin, 5, 22, 11, weightRegular, tsText, pal.subtle)
+	c.textRightMidW(width-margin, topOff+4, 22, 11, weightRegular, tsText, pal.subtle)
 
 	nodeTitle := fitW(face, printableName(n.Name), 17, weightBold, max(80, w-tsW-14))
-	c.textMidW(margin, 5, 22, 17, weightBold, nodeTitle, pal.ink)
+	c.textMidW(margin, topOff+4, 22, 17, weightBold, nodeTitle, pal.ink)
 
+	var siteIDs []string
 	var siteNames []string
 	for _, g := range groups {
+		if g.id != "" {
+			siteIDs = append(siteIDs, g.id)
+		}
 		if g.name != "" {
 			siteNames = append(siteNames, g.name)
 		}
 	}
-	var metaParts []string
-	if n.Protocol != "" {
-		metaParts = append(metaParts, strings.ToUpper(n.Protocol))
-	}
-	if len(siteNames) > 0 {
-		metaParts = append(metaParts, loc.backendLabel(siteNames))
-	}
-	if opts.hasCustomTitle() && strings.TrimSpace(opts.Title) != printableName(n.Name) {
-		metaParts = append(metaParts, strings.TrimSpace(opts.Title))
-	}
-	if n.Entrance != "" && !hasEntryMetric(n) && isPassiveEntranceNote(n.Entrance) {
-		metaParts = append(metaParts, n.Entrance)
-	}
 
+	row2Y := topOff + 29
 	pc := pal.statePill(v.State)
 	stateText := TaskStateLabelLang(v.State, lang)
 	stateW := int(math.Ceil(face.measureW(stateText, 11, weightSemiBold))) + 14
-	c.roundRect(margin, 29, stateW, 18, 4, pc.bg)
-	c.textCenterMidW(margin, stateW, 29, 18, 11, weightSemiBold, stateText, pc.fg)
+	c.roundRectBorder(margin, row2Y, stateW, 18, 4, pc.bg, pc.border)
+	c.textCenterMidW(margin, stateW, row2Y, 18, 11, weightSemiBold, stateText, pc.fg)
 
-	metaX := margin + stateW + 8
-	if len(metaParts) > 0 {
-		metaLine := strings.Join(metaParts, " · ")
-		c.textMidW(metaX, 29, 18, 12, weightMedium, fitW(face, metaLine, 12, weightMedium, max(60, width-margin-metaX)), pal.muted)
+	metaX := margin + stateW + 6
+	if n.Protocol != "" {
+		protoStr := strings.ToUpper(strings.TrimSpace(n.Protocol))
+		pw := int(math.Ceil(face.measureW(protoStr, 11, weightSemiBold))) + 12
+		if metaX+pw < width-margin-40 {
+			c.roundRectBorder(metaX, row2Y, pw, 18, 4, pal.badgeNeutral.bg, pal.badgeNeutral.border)
+			c.textCenterMidW(metaX, pw, row2Y, 18, 11, weightSemiBold, protoStr, pal.badgeNeutral.fg)
+			metaX += pw + 6
+		}
+	}
+	if len(siteNames) > 0 {
+		bStr := loc.backendLabel(siteNames)
+		maxBW := max(60, width-margin-metaX)
+		fittedB := fitW(face, bStr, 11, weightMedium, maxBW-12)
+		bw := int(math.Ceil(face.measureW(fittedB, 11, weightMedium))) + 14
+		if metaX+bw <= width-margin {
+			c.roundRectBorder(metaX, row2Y, bw, 18, 4, pal.badgeEntry.bg, pal.badgeEntry.border)
+			c.textCenterMidW(metaX, bw, row2Y, 18, 11, weightMedium, fittedB, pal.badgeEntry.fg)
+			metaX += bw + 8
+		}
+	}
+	var extraParts []string
+	if opts.hasCustomTitle() && strings.TrimSpace(opts.Title) != printableName(n.Name) {
+		extraParts = append(extraParts, strings.TrimSpace(opts.Title))
+	}
+	if n.Entrance != "" && !hasEntryMetric(n) && isPassiveEntranceNote(n.Entrance) {
+		extraParts = append(extraParts, n.Entrance)
+	}
+	if len(extraParts) > 0 && metaX < width-margin-40 {
+		metaLine := strings.Join(extraParts, " · ")
+		c.textMidW(metaX, row2Y, 18, 11, weightMedium, fitW(face, metaLine, 11, weightMedium, width-margin-metaX), pal.muted)
 	}
 
 	y := nodeSheetHeaderH + 10
@@ -144,7 +179,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 		entryX := margin + 10 + tagW + 10
 		entryLines := wrapTextW(face, n.Entrance, 12, weightMedium, margin+w-12-entryX)
 		stripH := max(34, len(entryLines)*17+16)
-		c.card(margin, y, w, stripH, 8)
+		c.cardBordered(margin, y, w, stripH, cardR, cardBorder)
 		c.roundRect(margin+10, y+(stripH-20)/2, tagW, 20, 4, pal.badgeEntry.bg)
 		c.textCenterMidW(margin+10, tagW, y+(stripH-20)/2, 20, 11, weightSemiBold, loc.entryTag, pal.badgeEntry.fg)
 		if len(entryLines) == 1 {
@@ -182,7 +217,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 					okCnt++
 				}
 			}
-			c.roundRectBorder(margin, y, w, barH, 6, pal.surfaceSubtle, pal.border)
+			c.roundRectBorder(margin, y, w, barH, 6, pal.headerBg, cardBorder)
 			c.circle(float64(margin+12), float64(y)+float64(barH)/2.0, 3.0, pal.accent)
 			bLabel := grp.name
 			if bLabel == "" {
@@ -230,7 +265,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 			}
 		}
 
-		// 4. Clean Speed Test Panels (smooth spline curve, >= 11pt axis labels, no shadows)
+		// 4. Upgraded Speed Test Hero Panels (combined heatmap bars + trend spline + SpeedUnit sync)
 		if len(speed) > 0 {
 			panels := min(2, len(speed))
 			const gap = 12
@@ -243,18 +278,20 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 				}
 				for j, m := range speed[rowStart:rowEnd] {
 					panelX := margin + j*(pw+gap)
-					c.speedPanel(panelX, y, pw, ph, m, lang)
+					c.speedPanel(panelX, y, pw, ph, m, opts)
 				}
 				y += ph + 10
 			}
 		}
 
-		// 5. Single Unified Structured Metrics Table (no fragmented Bento tile + wide table split)
+		// 5. Unified Structured Metrics Table with heatmap tinting & crisp 1px grid
 		type metricRow struct {
 			label   string
 			lines   []string
 			metric  model.MetricView
 			tone    color.RGBA
+			cellBg  color.RGBA
+			hasFill bool
 			isBadge bool
 			h       int
 		}
@@ -280,6 +317,9 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 					val = "No"
 				}
 			}
+			if m.Status == model.StatusSuccess && m.Unit == model.UnitMillisecond && m.HasValue {
+				val = formatLatencyCompact(m.Value)
+			}
 			if strings.HasPrefix(m.ItemID, "service.") {
 				val = formatServiceSummaryLang(m, lang, false)
 			} else if hasSTUNNATType(m) {
@@ -297,7 +337,10 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 			if m.ItemID == "connectivity.http" && m.HasValue && m.Text != "" {
 				val += " · " + m.Text
 			}
+
 			tone := pal.ink
+			var cellBg color.RGBA
+			hasFill := false
 			if hasSTUNNATType(m) {
 				tone = pal.natTone(m.NATType)
 			} else if m.ItemID == "network.ip_risk" && m.Status == model.StatusSuccess && m.IPQuality != nil {
@@ -305,9 +348,19 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 			} else if m.Status != model.StatusSuccess {
 				tone = pal.metricTone(m.Status)
 			} else if m.Unit == model.UnitMillisecond && m.HasValue {
-				tone = pal.latencyTone(m.Value)
+				hc := pal.latencyHeatCell(m.Value)
+				tone = hc.fg
+				if pal.grading.tintCells || pal.style == model.ReportStyleMinimal {
+					cellBg = hc.bg
+					hasFill = true
+				}
 			} else if m.ItemID == "latency.loss" && m.HasValue {
-				tone = pal.lossTone(m.Value)
+				hc := pal.lossHeatCell(m.Value)
+				tone = hc.fg
+				if pal.grading.tintCells || pal.style == model.ReportStyleMinimal {
+					cellBg = hc.bg
+					hasFill = true
+				}
 			}
 			isBadge := m.Status != model.StatusSuccess ||
 				m.ItemID == "network.ip_risk" ||
@@ -316,13 +369,13 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 
 			wrapW := valMaxW
 			fontSize := 13
-			if isBadge {
+			if isBadge || hasFill {
 				wrapW = max(180, valMaxW-18)
 				fontSize = 12
 			}
 			lines := wrapTextW(face, val, fontSize, weightSemiBold, wrapW)
 			rh := max(34, len(lines)*18+16)
-			if isBadge && len(lines) > 1 {
+			if (isBadge || hasFill) && len(lines) > 1 {
 				rh = max(rh, len(lines)*18+20)
 			}
 			rows = append(rows, metricRow{
@@ -330,6 +383,8 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 				lines:   lines,
 				metric:  m,
 				tone:    tone,
+				cellBg:  cellBg,
+				hasFill: hasFill,
 				isBadge: isBadge,
 				h:       rh,
 			})
@@ -342,10 +397,13 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 			}
 			const headH = 30
 			cardH := headH + bodyH
-			c.card(margin, y, w, cardH, 8)
-			c.roundRect(margin+1, y+1, w-2, headH-1, 7, pal.surfaceSubtle)
-			c.rect(margin+1, y+headH-8, w-2, 8, pal.surfaceSubtle)
-			c.rect(margin+1, y+headH-1, w-2, 1, pal.border)
+			c.cardBordered(margin, y, w, cardH, cardR, cardBorder)
+			hdrR := max(0, cardR-1)
+			c.roundRect(margin+1, y+1, w-2, headH-1, hdrR, pal.headerBg)
+			if hdrR > 0 {
+				c.rect(margin+1, y+headH-hdrR-1, w-2, hdrR+1, pal.headerBg)
+			}
+			c.rect(margin+1, y+headH-1, w-2, 1, cardBorder)
 			c.textMidW(margin+14, y, headH, 12, weightSemiBold, loc.colMetric, pal.inkSecondary)
 			c.textRightMidW(margin+w-14, y, headH, 12, weightSemiBold, loc.colResult, pal.inkSecondary)
 
@@ -353,21 +411,30 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 			for i, r := range rows {
 				if i%2 == 1 {
 					if i == len(rows)-1 {
-						c.roundRect(margin+1, ry, w-2, r.h-1, 7, pal.rowStripe)
-						c.rect(margin+1, ry, w-2, min(7, r.h-1), pal.rowStripe)
+						c.roundRect(margin+1, ry, w-2, r.h-1, hdrR, pal.rowStripe)
+						if hdrR > 0 {
+							c.rect(margin+1, ry, w-2, min(hdrR, r.h-1), pal.rowStripe)
+						}
 					} else {
 						c.rect(margin+1, ry, w-2, r.h-1, pal.rowStripe)
 					}
 				}
 				dot := r.tone
-				if dot == pal.ink {
+				if r.metric.Unit == model.UnitMillisecond && r.metric.Status == model.StatusSuccess {
+					dot = pal.latencyHeatCell(r.metric.Value).bar
+				} else if r.metric.ItemID == "latency.loss" && r.metric.Status == model.StatusSuccess {
+					dot = pal.lossHeatCell(r.metric.Value).bar
+				} else if dot == pal.ink {
 					dot = pal.success
 				}
 				c.circle(float64(margin+16), float64(ry)+float64(r.h)/2.0, 2.5, dot)
 				c.textMidW(margin+26, ry, r.h, 13, weightMedium, fitW(face, r.label, 13, weightMedium, labelColW), pal.inkSecondary)
 
-				if r.isBadge {
-					bg, _, fg := pal.metricBadge(r.metric)
+				if r.isBadge || r.hasFill {
+					bg, fg := r.cellBg, r.tone
+					if r.isBadge {
+						bg, _, fg = pal.metricBadge(r.metric)
+					}
 					if len(r.lines) == 1 {
 						tw := int(math.Ceil(face.measureW(r.lines[0], 12, weightSemiBold)))
 						bw := min(valMaxW, tw+16)
@@ -400,7 +467,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 					}
 				}
 				if i < len(rows)-1 {
-					c.rect(margin+14, ry+r.h-1, w-28, 1, pal.rule)
+					c.rect(margin+14, ry+r.h-1, w-28, 1, pal.gridH)
 				}
 				ry += r.h
 			}
@@ -455,13 +522,10 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 		y += dh + 10
 	}
 
-	// 7. Minimal Single-Line Footer (24pt, no duplicate timestamp)
-	leftFoot := brand
-	if kernelText != "" {
-		leftFoot = kernelText + " · " + brand
-	}
-	drawReportFooter(c, margin, y, w, leftFoot, customFooter, loc.totalNodesFooter(1))
-	return y + reportFooterH + 6
+	// 7. Unified 2-Line Structured Metadata Footer
+	fm := buildFooterMeta(v, opts, siteIDs, "", kernelText)
+	fl := measureStructuredFooter(face, width, fm)
+	return y + drawStructuredFooter(c, width, y, fl)
 }
 
 func speedPanelHeight(m model.MetricView) int {
@@ -469,12 +533,12 @@ func speedPanelHeight(m model.MetricView) int {
 		return 94
 	}
 	if len(m.Samples) == 0 {
-		return 104
+		return 112
 	}
-	return 264
+	return 270
 }
 
-func formatAxisMbps(v float64) string {
+func formatAxisSpeed(v float64) string {
 	switch {
 	case v <= 0:
 		return "0"
@@ -648,9 +712,13 @@ func monotoneSpline(xs, ys []float64, steps int, minY, maxY float64) ([]float64,
 	return outX, outY
 }
 
-func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, lang string) {
+func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options) {
 	pal := c.pal
+	lang := opts.effectiveLang()
 	loc := localeFor(lang)
+	speedUnit := opts.effectiveSpeedUnit()
+	style := opts.effectiveStyle()
+
 	isUpload := m.ItemID == "bandwidth.upload"
 	accentCol := pal.speedDown
 	tintBadge := pal.badgeInfo
@@ -659,11 +727,21 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, lang string)
 		tintBadge = pal.badgeIndigo
 	}
 	if m.Status == model.StatusSuccess && m.HasValue && pal.speedGraded() {
-		accentCol = pal.speedTone(m.Value, isUpload)
-		tintBadge = pal.tintedBadgeFor(accentCol)
+		hc := pal.speedHeatCell(m.Value)
+		accentCol = hc.barTop
+		if style == model.ReportStyleClassic {
+			accentCol = hc.bar
+		}
+		tintBadge = badgeColors{bg: hc.bg, border: blendRGBA(pal.surface, hc.bar, 0.45), fg: hc.fg}
 	}
 
-	c.card(x, y, w, h, 8)
+	cardR := 8
+	cardBorder := pal.border
+	if style == model.ReportStyleClassic {
+		cardR = 4
+		cardBorder = pal.borderStrong
+	}
+	c.cardBordered(x, y, w, h, cardR, cardBorder)
 
 	// Header row: directional icon badge + title (+ optional multi-thread chip) on left, duration/sample meta on right
 	drawDirectionBadge(c, x+14, y+12, isUpload, accentCol, tintBadge.bg)
@@ -691,40 +769,44 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, lang string)
 		return
 	}
 
-	unitStr := string(m.Unit)
-	if unitStr == "" {
-		unitStr = "Mbps"
-	}
+	numStr, unitStr := formatSpeedParts(m.Value, speedUnit)
 
 	if len(m.Samples) == 0 {
 		tw := int(math.Ceil(c.face.measureW(loc.noSamples, 11, weightMedium))) + 8
 		tagX := x + w - 14 - tw
 		drawThreadChip(tagX - 6)
 		c.textRightMidW(x+w-14, y+14, 20, 11, weightMedium, loc.noSamples, pal.subtle)
-		number := fmt.Sprintf("%.2f", m.Value)
 		numY := y + 46
-		c.textW(x+14, numY, 30, weightBold, number, pal.ink)
+		c.textW(x+14, numY, 30, weightBold, numStr, pal.ink)
 		baseline := float64(numY) + c.face.ascentPixels(30)
-		numW := c.face.measureW(number, 30, weightBold)
+		numW := c.face.measureW(numStr, 30, weightBold)
 		c.textBaselineW(float64(x+14)+numW+6, baseline, 13, weightSemiBold, unitStr, pal.muted)
+		// Subtle flat heatmap bar indicator at bottom of unsampled panel
+		barY := y + h - 14
+		c.roundRect(x+14, barY, w-28, 5, 2, pal.gaugeTrack)
+		if m.Value > 0 {
+			hc := pal.speedHeatCell(m.Value)
+			c.roundRect(x+14, barY, w-28, 5, 2, hc.bar)
+		}
 		return
 	}
 
 	end := m.Samples[len(m.Samples)-1].Offset
+	rawVals := sanitizeSpeedSamples(m.Samples)
 	peak := 0.0
 	peakIdx := 0
 	minPos := math.MaxFloat64
-	for i, s := range m.Samples {
-		if s.Value > peak {
-			peak = s.Value
+	for i, val := range rawVals {
+		if val > peak {
+			peak = val
 			peakIdx = i
 		}
-		if s.Value > 0 && s.Value < minPos {
-			minPos = s.Value
+		if val > 0 && val < minPos {
+			minPos = val
 		}
 	}
-	if m.Stats != nil && m.Stats.Peak > peak {
-		peak = m.Stats.Peak
+	if pk, ok := extractPeakSpeedMbps(m); ok && pk > peak {
+		peak = pk
 	}
 	if minPos == math.MaxFloat64 {
 		minPos = 0
@@ -739,40 +821,47 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, lang string)
 	drawThreadChip(metaX - 6)
 	c.textRightMidW(x+w-14, y+14, 20, 11, weightMedium, metaRight, pal.muted)
 
-	// Hero readout row: bold average Mbps on left + tinted Peak chip on right
-	number := fmt.Sprintf("%.2f", m.Value)
+	// Hero readout row: bold average speed on left + heatmap-tinted Peak badge on right
 	numY := y + 42
-	c.textW(x+14, numY, 30, weightBold, number, pal.ink)
+	c.textW(x+14, numY, 30, weightBold, numStr, pal.ink)
 	baseline := float64(numY) + c.face.ascentPixels(30)
-	numW := c.face.measureW(number, 30, weightBold)
+	numW := c.face.measureW(numStr, 30, weightBold)
 	unitX := float64(x+14) + numW + 6
 	c.textBaselineW(unitX, baseline, 13, weightSemiBold, unitStr, pal.muted)
 
-	peakChipText := fmt.Sprintf("%s %.2f %s", loc.peakLabel, peak, unitStr)
+	peakChipText := loc.peakLabel + " " + formatSpeed(peak, speedUnit)
+	peakHC := pal.speedHeatCell(peak)
 	chipTW := int(math.Ceil(c.face.measureW(peakChipText, 12, weightSemiBold)))
 	chipW := chipTW + 18
 	chipH := 24
 	chipX := x + w - 14 - chipW
 	chipY := y + 47
-	if float64(chipX) > unitX+28 {
-		c.roundRect(chipX, chipY, chipW, chipH, 5, tintBadge.bg)
-		c.textCenterMidW(chipX, chipW, chipY, chipH, 12, weightSemiBold, peakChipText, tintBadge.fg)
+	if float64(chipX) > unitX+20 {
+		c.roundRectBorder(chipX, chipY, chipW, chipH, 5, peakHC.bg, blendRGBA(pal.surface, peakHC.bar, 0.40))
+		c.textCenterMidW(chipX, chipW, chipY, chipH, 12, weightSemiBold, peakChipText, peakHC.fg)
 	}
 
-	// Smooth Area-Spline Plot Container with >= 11pt crisp axis labels
-	plotX, plotY, plotW, plotH := x+14, y+88, w-28, 122
+	// Combined Per-Second Heatmap Bars + Smooth Trend Spline Plot Container
+	plotX, plotY, plotW, plotH := x+14, y+88, w-28, 126
 	c.roundRectBorder(plotX, plotY, plotW, plotH, 6, pal.plotBg, pal.rule)
 
-	yCeil := niceAxisCeil(math.Max(peak, m.Value))
-	yTopLabel := formatAxisMbps(yCeil) + " " + unitStr
-	yMidLabel := formatAxisMbps(yCeil / 2.0)
+	// Compute ceiling in display unit so Y-axis ticks are crisp round numbers in MB/s or Mbps!
+	peakDisp := speedDisplayValue(math.Max(peak, m.Value), speedUnit)
+	yCeilDisp := niceAxisCeil(peakDisp)
+	yCeilMbps := yCeilDisp
+	if model.NormalizeSpeedUnit(speedUnit) == model.SpeedUnitMBs {
+		yCeilMbps = yCeilDisp * 8.0
+	}
+
+	yTopLabel := formatAxisSpeed(yCeilDisp) + " " + unitStr
+	yMidLabel := formatAxisSpeed(yCeilDisp / 2.0)
 	yBotLabel := "0"
-	yAxisW := max(58, min(98, int(math.Ceil(c.face.measureW(yTopLabel, speedAxisFontSize, weightMedium)))+16))
+	yAxisW := max(58, min(102, int(math.Ceil(c.face.measureW(yTopLabel, speedAxisFontSize, weightMedium)))+16))
 
 	innerX := plotX + yAxisW
 	innerY := plotY + 14
 	innerW := max(48, plotW-yAxisW-14)
-	innerH := 78
+	innerH := 82
 	baseLineY := float64(innerY + innerH)
 
 	majorGridA, minorGridA := 0.34, 0.16
@@ -785,7 +874,7 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, lang string)
 	drawDashedHLine(c, innerX, innerY+innerH*3/4, innerW, pal.borderStrong, minorGridA, 2, 5)
 	c.rect(innerX, innerY+innerH, innerW, 1, pal.borderStrong)
 
-	// Y-axis Mbps tick marks & >= 11pt labels
+	// Y-axis tick marks & >= 11pt labels
 	c.rect(innerX-3, innerY, 3, 1, pal.borderStrong)
 	c.rect(innerX-3, innerY+innerH/2, 3, 1, pal.borderStrong)
 	c.rect(innerX-3, innerY+innerH, 3, 1, pal.borderStrong)
@@ -820,70 +909,58 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, lang string)
 		}
 	}
 
-	// Build time-proportional sample coordinates
-	nSamples := len(m.Samples)
+	// Layer 1: Per-second heatmap bars
+	drawSingleNodeHeatmapBars(c, innerX, innerY, innerW, innerH, rawVals, yCeilMbps, style)
+
+	// Layer 2: Smooth trend spline + average dashed line + peak highlight dot
+	nSamples := len(rawVals)
 	valToY := func(v float64) float64 {
-		clamped := math.Max(0, math.Min(yCeil, v))
-		return baseLineY - (float64(innerH-2) * clamped / yCeil)
+		clamped := math.Max(0, math.Min(yCeilMbps, v))
+		return baseLineY - (float64(innerH-2) * clamped / yCeilMbps)
 	}
 	xs := make([]float64, nSamples)
 	ys := make([]float64, nSamples)
-	useOffset := end > 0 && nSamples > 1 && m.Samples[0].Offset < end
-	for i, s := range m.Samples {
+	for i, val := range rawVals {
 		var frac float64
 		if nSamples == 1 {
 			frac = 0.5
-		} else if useOffset {
-			startOff := m.Samples[0].Offset.Seconds()
-			span := end.Seconds() - startOff
-			if span > 0 {
-				frac = (s.Offset.Seconds() - startOff) / span
-			} else {
-				frac = float64(i) / float64(nSamples-1)
-			}
 		} else {
-			frac = float64(i) / float64(nSamples-1)
+			frac = (float64(i) + 0.5) / float64(nSamples)
 		}
 		xs[i] = float64(innerX) + frac*float64(innerW)
-		ys[i] = valToY(s.Value)
+		ys[i] = valToY(val)
 	}
 
-	// Smooth spline gradient fill & crisp curve
-	topAlpha, botAlpha := 0.16, 0.01
-	if pal.dark {
-		topAlpha, botAlpha = 0.22, 0.02
+	curveCol := accentCol
+	if style == model.ReportStyleClassic {
+		curveCol = pal.ink
 	}
+
 	if nSamples == 1 {
 		sy := ys[0]
-		c.fillAreaSegment(float64(innerX), sy, float64(innerX+innerW), sy, baseLineY, accentCol, topAlpha*0.75, botAlpha)
-		c.lineSegment(float64(innerX), sy, float64(innerX+innerW), sy, 2.0, accentCol, 1.0)
-		c.circle(xs[0], sy, 3.4, pal.surface)
-		c.circle(xs[0], sy, 2.2, accentCol)
+		c.lineSegment(float64(innerX), sy, float64(innerX+innerW), sy, 2.0, curveCol, 0.95)
+		c.circle(xs[0], sy, 3.8, pal.surface)
+		c.circle(xs[0], sy, 2.5, curveCol)
 	} else {
-		steps := max(72, min(200, innerW/2))
-		sx, sy := monotoneSpline(xs, ys, steps, float64(innerY), baseLineY)
-		for i := 1; i < len(sx); i++ {
-			c.fillAreaSegment(sx[i-1], sy[i-1], sx[i], sy[i], baseLineY, accentCol, topAlpha, botAlpha)
-		}
-
-		hasAvgLine := m.Value > 0 && m.Value <= yCeil
+		hasAvgLine := m.Value > 0 && m.Value <= yCeilMbps
 		avgY := 0
 		if hasAvgLine {
 			avgY = int(math.Round(valToY(m.Value)))
-			drawDashedHLine(c, innerX, avgY, innerW, accentCol, 0.45, 3, 4)
+			drawDashedHLine(c, innerX, avgY, innerW, pal.inkSecondary, 0.55, 3, 4)
 		}
 
+		steps := max(72, min(200, innerW/2))
+		sx, sy := monotoneSpline(xs, ys, steps, float64(innerY), baseLineY)
 		for i := 1; i < len(sx); i++ {
-			c.lineSegment(sx[i-1], sy[i-1], sx[i], sy[i], 2.0, accentCol, 1.0)
+			c.lineSegment(sx[i-1], sy[i-1], sx[i], sy[i], 2.0, curveCol, 0.95)
 		}
 
 		if peak > 0 && peakIdx >= 0 && peakIdx < len(xs) {
 			px, py := xs[peakIdx], ys[peakIdx]
-			c.circle(px, py, 3.6, pal.surface)
-			c.circle(px, py, 2.4, accentCol)
+			c.circle(px, py, 4.0, pal.surface)
+			c.circle(px, py, 2.6, peakHC.barTop)
 		}
 
-		// Crisp >= 11pt AVG label tag
 		if hasAvgLine {
 			avgLabel := loc.avgLabel
 			aw := int(math.Ceil(c.face.measureW(avgLabel, speedAvgTagFontSize, weightSemiBold))) + 10
@@ -896,7 +973,7 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, lang string)
 	}
 
 	// Bottom 3-column telemetry footer strip inside the card (>= 11pt labels)
-	footY := y + 216
+	footY := y + 220
 	c.rect(x+14, footY-1, w-28, 1, pal.rule)
 
 	type kvCell struct {
@@ -907,16 +984,16 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, lang string)
 	if m.Stats != nil && m.Stats.Min > 0 {
 		minVal = m.Stats.Min
 	}
-	cells = append(cells, kvCell{loc.minLabel, fmt.Sprintf("%.2f %s", minVal, unitStr)})
+	cells = append(cells, kvCell{loc.minLabel, formatSpeed(minVal, speedUnit)})
 	if m.Stats != nil && m.Stats.StdDev > 0 {
-		cells = append(cells, kvCell{loc.jitterLabel, fmt.Sprintf("±%.1f %s", m.Stats.StdDev, unitStr)})
+		cells = append(cells, kvCell{loc.jitterLabel, formatSpeedDelta(m.Stats.StdDev, speedUnit)})
 	} else {
-		cells = append(cells, kvCell{loc.peakLabel, fmt.Sprintf("%.2f %s", peak, unitStr)})
+		cells = append(cells, kvCell{loc.peakLabel, formatSpeed(peak, speedUnit)})
 	}
 	if m.Stats != nil && m.Stats.Total > 0 {
 		cells = append(cells, kvCell{loc.dataLabel, formatBytesShort(m.Stats.Total)})
 	} else {
-		cells = append(cells, kvCell{loc.avgLabel, fmt.Sprintf("%.2f %s", m.Value, unitStr)})
+		cells = append(cells, kvCell{loc.avgLabel, formatSpeed(m.Value, speedUnit)})
 	}
 
 	colW := (w - 28) / len(cells)

@@ -47,6 +47,12 @@ type Options struct {
 	Scale int
 	// Theme selects the visual color palette ("light", "dark", "ocean", or "paper"). Empty defaults to "light".
 	Theme string
+	// Style selects the visual rendering style ("modern", "classic", or "minimal"). Empty defaults to "modern".
+	Style string
+	// SpeedUnit selects the bandwidth display unit ("MB/s" or "Mbps"). Empty defaults to "MB/s".
+	SpeedUnit string
+	// SingleNodeView selects the single-node layout ("card" or "table"). Empty defaults to "card".
+	SingleNodeView string
 	// Lang selects the report language ("zh" or "en"). Empty or unsupported defaults to "zh".
 	Lang string
 	// Title overrides the default report title.
@@ -97,6 +103,9 @@ func OptionsFromPreferences(prefs model.ReportPreferences) Options {
 		PageSize:         p.PageSize,
 		Scale:            p.Scale,
 		Theme:            p.Theme,
+		Style:            p.Style,
+		SpeedUnit:        p.SpeedUnit,
+		SingleNodeView:   p.SingleNodeView,
 		Title:            p.Title,
 		Brand:            p.Brand,
 		Footer:           p.Footer,
@@ -180,10 +189,14 @@ func measureAutoPageMetrics(view model.ReportView, opts Options) autoPageMetrics
 		pt := prepareTopology(face, sample, opts)
 		m.logicalW = pt.width
 		const colHeadH = 30
-		m.singleChromeH = matrixHeaderH + 10 + colHeadH + 10 + reportFooterH + 6
+		footH := pt.footer.height
+		if footH < footerMinH {
+			footH = footerMinH
+		}
+		m.singleChromeH = matrixHeaderH + 10 + colHeadH + 10 + footH
 		m.firstChromeH = matrixHeaderH + 10 + colHeadH + 10
 		m.contChromeH = matrixContHeaderH + 8 + colHeadH + 10
-		m.lastChromeH = matrixContHeaderH + 8 + colHeadH + 10 + reportFooterH + 6
+		m.lastChromeH = matrixContHeaderH + 8 + colHeadH + 10 + footH
 		totalH := pt.tableBodyH
 		if totalH <= 0 || len(sample.Nodes) == 0 {
 			m.avgRowH = 38
@@ -199,10 +212,14 @@ func measureAutoPageMetrics(view model.ReportView, opts Options) autoPageMetrics
 		ml := sizeMatrix(face, sample, opts)
 		pm := ml.prepare(face, sample, false, opts)
 		m.logicalW = ml.width
-		m.singleChromeH = matrixHeaderH + 10 + pm.headerRowH + matrixSummaryRowH + 10 + reportFooterH + 6
+		footH := pm.footer.height
+		if footH < footerMinH {
+			footH = footerMinH
+		}
+		m.singleChromeH = matrixHeaderH + 10 + pm.headerRowH + matrixSummaryRowH + 10 + footH
 		m.firstChromeH = matrixHeaderH + 10 + pm.headerRowH + matrixSummaryRowH + 10
 		m.contChromeH = matrixContHeaderH + 8 + pm.headerRowH + matrixSummaryRowH + 10
-		m.lastChromeH = matrixContHeaderH + 8 + pm.headerRowH + matrixSummaryRowH + 10 + reportFooterH + 6
+		m.lastChromeH = matrixContHeaderH + 8 + pm.headerRowH + matrixSummaryRowH + 10 + footH
 		if len(pm.rows) == 0 {
 			m.avgRowH = matrixRowMinH
 			m.minRowH = matrixRowMinH
@@ -437,6 +454,18 @@ func (o Options) effectiveTheme() string {
 	return model.NormalizeReportTheme(o.Theme)
 }
 
+func (o Options) effectiveStyle() string {
+	return model.NormalizeReportStyle(o.Style)
+}
+
+func (o Options) effectiveSpeedUnit() string {
+	return model.NormalizeSpeedUnit(o.SpeedUnit)
+}
+
+func (o Options) effectiveSingleNodeView() string {
+	return model.NormalizeSingleNodeView(o.SingleNodeView)
+}
+
 func (o Options) effectiveLang() string {
 	return normalizeLang(o.Lang)
 }
@@ -565,6 +594,9 @@ func (o Options) hidesColumn(name string) bool {
 func normalized(opts Options) Options {
 	opts.Scale = opts.effectiveScale()
 	opts.Theme = opts.effectiveTheme()
+	opts.Style = opts.effectiveStyle()
+	opts.SpeedUnit = opts.effectiveSpeedUnit()
+	opts.SingleNodeView = opts.effectiveSingleNodeView()
 	opts.Lang = opts.effectiveLang()
 	opts.Brand = opts.effectiveBrand()
 	opts.Footer = opts.effectiveFooter()
@@ -653,6 +685,7 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 		Page:        page,
 		GeneratedAt: now,
 		Failure:     result.Failure,
+		Meta:        result.Meta.Clone(),
 	}
 	view.BackendNames = make(map[string]string, len(result.Backends))
 	for index, id := range result.Backends {

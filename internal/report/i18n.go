@@ -43,6 +43,12 @@ type reportLocale struct {
 	colEntryCIDR      string
 	colMetric         string
 	colResult         string
+	colAvgDown        string
+	colMaxDown        string
+	colSeriesDown     string
+	colAvgUp          string
+	colMaxUp          string
+	colSeriesUp       string
 	groupBase         string
 	groupConnectivity string
 	groupBandwidth    string
@@ -97,6 +103,18 @@ type reportLocale struct {
 	reportTooLarge     string
 	boolTrue           string
 	boolFalse          string
+
+	metaVersion    string
+	metaBackend    string
+	metaTraffic    string
+	metaThreads    string
+	metaSort       string
+	metaElapsed    string
+	metaPing       string
+	metaFilter     string
+	metaTested     string
+	metaDisclaimer string
+	pingUnitSuffix string
 }
 
 func localeFor(lang string) reportLocale {
@@ -117,6 +135,12 @@ func localeFor(lang string) reportLocale {
 			colEntryCIDR:      "Entry / ASN / CIDR",
 			colMetric:         "Metric",
 			colResult:         "Result",
+			colAvgDown:        "Avg Down",
+			colMaxDown:        "Max Down",
+			colSeriesDown:     "Down Series",
+			colAvgUp:          "Avg Up",
+			colMaxUp:          "Max Up",
+			colSeriesUp:       "Up Series",
 			groupBase:         "Node",
 			groupConnectivity: "Connectivity",
 			groupBandwidth:    "Bandwidth",
@@ -171,6 +195,18 @@ func localeFor(lang string) reportLocale {
 			reportTooLarge:     "report too large; reduce node count or set page_size",
 			boolTrue:           "Yes",
 			boolFalse:          "No",
+
+			metaVersion:    "Version",
+			metaBackend:    "Backend",
+			metaTraffic:    "Traffic",
+			metaThreads:    "Threads",
+			metaSort:       "Sort",
+			metaElapsed:    "Elapsed",
+			metaPing:       "Ping",
+			metaFilter:     "Filter",
+			metaTested:     "Tested",
+			metaDisclaimer: "For reference only; actual speeds may vary",
+			pingUnitSuffix: "",
 		}
 	}
 	return reportLocale{
@@ -189,6 +225,12 @@ func localeFor(lang string) reportLocale {
 		colEntryCIDR:      "入口地区 / ASN / CIDR",
 		colMetric:         "检测项目",
 		colResult:         "观测结果",
+		colAvgDown:        "平均下载",
+		colMaxDown:        "最大下载",
+		colSeriesDown:     "每秒下载",
+		colAvgUp:          "平均上传",
+		colMaxUp:          "最大上传",
+		colSeriesUp:       "每秒上传",
 		groupBase:         "基础",
 		groupConnectivity: "连通",
 		groupBandwidth:    "带宽",
@@ -243,6 +285,18 @@ func localeFor(lang string) reportLocale {
 		reportTooLarge:     "报告过大，请减少节点数或指定分页大小",
 		boolTrue:           "是",
 		boolFalse:          "否",
+
+		metaVersion:    "版本",
+		metaBackend:    "后端",
+		metaTraffic:    "消耗流量",
+		metaThreads:    "线程",
+		metaSort:       "排序",
+		metaElapsed:    "耗时",
+		metaPing:       "Ping",
+		metaFilter:     "过滤器",
+		metaTested:     "测试时间",
+		metaDisclaimer: "测试结果仅供参考，以实际情况为准",
+		pingUnitSuffix: "次",
 	}
 }
 
@@ -703,6 +757,46 @@ func sortByLabelLang(sortBy, lang string) string {
 		return "Sorted: Upload"
 	case model.SortUnlocksDesc:
 		return "Sorted: Unlocks"
+	default:
+		return ""
+	}
+}
+
+// sortByFooterLabelLang returns a concise sort name for the structured metadata
+// footer (including original subscription order).
+func sortByFooterLabelLang(sortBy, lang string) string {
+	en := isEnglish(lang)
+	switch strings.ToLower(strings.TrimSpace(sortBy)) {
+	case model.SortName:
+		if en {
+			return "Name"
+		}
+		return "按名称"
+	case model.SortLatencyAsc:
+		if en {
+			return "Latency"
+		}
+		return "按延迟"
+	case model.SortDownloadDesc:
+		if en {
+			return "Download"
+		}
+		return "按下载"
+	case model.SortUploadDesc:
+		if en {
+			return "Upload"
+		}
+		return "按上传"
+	case model.SortUnlocksDesc:
+		if en {
+			return "Unlocks"
+		}
+		return "按解锁"
+	case model.SortOriginal, "":
+		if en {
+			return "Original"
+		}
+		return "订阅原序"
 	default:
 		return ""
 	}

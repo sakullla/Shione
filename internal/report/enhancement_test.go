@@ -369,47 +369,52 @@ func TestWatermarkBandSafetyAcrossThemesAndScales(t *testing.T) {
 }
 
 func TestColorPresetsWCAGContrastAndThresholdBoundaries(t *testing.T) {
-	// 1. Default preset with empty thresholds preserves exact baseline colors & PNG bytes.
+	// 1. Default preset enables full latency [100,200,350,600] and speed [10,50,150,300,600] heatmap grading.
 	for _, theme := range model.ReportThemes() {
-		base := paletteFor(theme)
 		optPal := paletteForOptions(Options{Theme: theme, ColorPreset: model.ColorPresetDefault})
-		if optPal.latencyTone(199.9) != base.success ||
-			optPal.latencyTone(200.0) != base.partial ||
-			optPal.latencyTone(499.9) != base.partial ||
-			optPal.latencyTone(500.0) != base.restricted {
-			t.Fatalf("theme=%s default latency thresholds regressed", theme)
+		if b0, _ := optPal.latencyBucket(99.9); b0 != 0 {
+			t.Fatalf("theme=%s default latency 99.9ms bucket = %d, want 0", theme, b0)
 		}
-		if optPal.speedGraded() {
-			t.Fatalf("theme=%s default preset without custom speed thresholds should not enable speed grading", theme)
+		if b1, _ := optPal.latencyBucket(100.0); b1 != 1 {
+			t.Fatalf("theme=%s default latency 100ms bucket = %d, want 1", theme, b1)
 		}
-		if optPal.speedTone(5, false) != base.speedDown || optPal.speedTone(500, true) != base.speedUp {
-			t.Fatalf("theme=%s default speed colors regressed", theme)
+		if b4, _ := optPal.latencyBucket(600.0); b4 != 4 {
+			t.Fatalf("theme=%s default latency 600ms bucket = %d, want 4", theme, b4)
+		}
+		if !optPal.speedGraded() {
+			t.Fatalf("theme=%s default preset should enable heatmap speed grading by default", theme)
+		}
+		if optPal.speedHeatCell(5).bg == optPal.speedHeatCell(700).bg {
+			t.Fatalf("theme=%s default speed heatmap did not differentiate slow vs ultra-fast cells", theme)
 		}
 	}
 
-	// 2. Contrast check for all active ColorPresets across all 4 themes.
-	activePresets := []string{model.ColorPresetVivid, model.ColorPresetHighContrast, model.ColorPresetOceanGrad}
+	// 2. Contrast check for all ColorPresets across all 4 themes and all 3 visual styles.
+	allPresets := model.ReportColorPresets()
 	for _, theme := range model.ReportThemes() {
-		for _, preset := range activePresets {
-			pal := paletteForOptions(Options{Theme: theme, ColorPreset: preset})
-			minRatio := 4.5
-			if preset == model.ColorPresetHighContrast {
-				minRatio = 6.5
-			}
-			for i, col := range pal.grading.latencyScale {
-				if ratio := wcagContrastRatio(col, pal.surface); ratio < minRatio {
-					t.Errorf("theme=%s preset=%s latencyScale[%d](%#v) contrast=%.2f:1, want >= %.1f:1",
-						theme, preset, i, col, ratio, minRatio)
+		for _, style := range model.ReportStyles() {
+			for _, preset := range allPresets {
+				pal := paletteForOptions(Options{Theme: theme, Style: style, ColorPreset: preset})
+				minRatio := 4.5
+				if preset == model.ColorPresetHighContrast {
+					minRatio = 6.5
 				}
-			}
-			for i, col := range pal.grading.speedScale {
-				if ratio := wcagContrastRatio(col, pal.surface); ratio < minRatio {
-					t.Errorf("theme=%s preset=%s speedScale[%d](%#v) contrast=%.2f:1, want >= %.1f:1",
-						theme, preset, i, col, ratio, minRatio)
+				for i, cell := range pal.grading.latencyCells {
+					if ratio := wcagContrastRatio(cell.fg, cell.bg); ratio < minRatio {
+						t.Errorf("theme=%s style=%s preset=%s latencyCell[%d] fg(%#v)/bg(%#v) contrast=%.2f:1, want >= %.1f:1",
+							theme, style, preset, i, cell.fg, cell.bg, ratio, minRatio)
+					}
+				}
+				for i, cell := range pal.grading.speedCells {
+					if ratio := wcagContrastRatio(cell.fg, cell.bg); ratio < minRatio {
+						t.Errorf("theme=%s style=%s preset=%s speedCell[%d] fg(%#v)/bg(%#v) contrast=%.2f:1, want >= %.1f:1",
+							theme, style, preset, i, cell.fg, cell.bg, ratio, minRatio)
+					}
 				}
 			}
 		}
 	}
+	activePresets := []string{model.ColorPresetVivid, model.ColorPresetHighContrast, model.ColorPresetOceanGrad}
 
 	// 3. Exact boundary semantics for 2, 3, 4, and 5 latency & speed thresholds.
 	latCases := [][]int{
@@ -504,9 +509,9 @@ func TestColorPresetsWCAGContrastAndThresholdBoundaries(t *testing.T) {
 		if bytes.Equal(baseSinglePNG, singlePNG) {
 			t.Fatalf("single preset=%s rendered identically to default", preset)
 		}
-		// Verify speedPanel used the graded ultra-fast tier color for 350 Mbps download.
+		// Verify speedPanel used the graded fast tier color for 350 Mbps download.
 		pal := paletteForOptions(Options{Theme: model.ReportThemeLight, ColorPreset: preset})
-		wantFast := pal.speedTone(350, false)
+		wantFast := pal.speedHeatCell(350).barTop
 		img, err := png.Decode(bytes.NewReader(singlePNG))
 		if err != nil {
 			t.Fatalf("decode single preset=%s: %v", preset, err)

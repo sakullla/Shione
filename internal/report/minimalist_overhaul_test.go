@@ -506,8 +506,8 @@ func TestTableHeaderDoesNotBleedIntoFirstBodyRowAndZeroPageTotalFallback(t *test
 	if err != nil {
 		t.Fatalf("decode matrix: %v", err)
 	}
-	// Header spans y=[56, 88); border at y=87; body row 0 starts at y=88.
-	const matBodyY = matrixHeaderH + 10 + 32
+	// Header spans y=[64, 98); border at y=97; body row 0 starts at y=98.
+	const matBodyY = matrixHeaderH + 10 + 34
 	if got := color.RGBAModel.Convert(matImg.At(matrixMargin+4, matBodyY)); got != pal.surface {
 		t.Fatalf("matrix row 0 top pixel at y=%d = %v, want pure surface %v (no 1pt header bleed)", matBodyY, got, pal.surface)
 	}

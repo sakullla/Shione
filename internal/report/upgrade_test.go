@@ -31,25 +31,20 @@ func TestEmbeddedFontHasNewMetricGlyphs(t *testing.T) {
 func TestMultiThreadBandwidthDisplayAndSingleNodeChip(t *testing.T) {
 	at := time.Date(2026, 12, 6, 15, 30, 0, 0, time.UTC)
 
-	// 1. Matrix cell formatting: Threads <= 1 stays uncluttered; Threads > 1 appends " · NT".
-	cases := []struct {
-		threads int
-		want    string
-	}{
-		{0, "286.42 Mbps"},
-		{1, "286.42 Mbps"},
-		{4, "286.42 Mbps · 4T"},
-		{8, "286.42 Mbps · 8T"},
-	}
-	for _, tc := range cases {
+	// 1. Matrix cell formatting: no per-row " · NT" suffix noise (threads move to structured footer);
+	//    defaults to MB/s and converts cleanly when Mbps is requested.
+	for _, threads := range []int{0, 1, 4, 8} {
 		m := model.MetricView{
 			ItemID: "bandwidth.download", Kind: model.MetricDownload, Unit: model.UnitMegabit,
 			Status: model.StatusSuccess, HasValue: true, Value: 286.42, DisplayValue: "286.42 Mbps",
-			Threads: tc.threads,
+			Threads: threads,
 		}
 		for _, lang := range []string{"zh", "en"} {
-			if got := matrixValueLang(m, true, lang); got != tc.want {
-				t.Errorf("threads=%d lang=%s matrixValueLang = %q, want %q", tc.threads, lang, got, tc.want)
+			if got := matrixValueLang(m, true, lang); got != "35.80 MB/s" {
+				t.Errorf("threads=%d lang=%s matrixValueLang = %q, want %q", threads, lang, got, "35.80 MB/s")
+			}
+			if got := matrixCellValue(m, colKindSpeedAvg, true, lang, model.SpeedUnitMbps); got != "286.4 Mbps" {
+				t.Errorf("threads=%d lang=%s matrixCellValue(Mbps) = %q, want %q", threads, lang, got, "286.4 Mbps")
 			}
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/netinfo"
 )
 
 const (
@@ -246,7 +247,8 @@ func (c sheetCanvas) roundRectBorderPhys(x, y, w, h, r, borderW int, fill, borde
 
 // card draws a flat crisp themed card with a 1pt border, using a fast interior
 // fill so tall multi-hundred-node tables render quickly across 256px bands.
-func (c sheetCanvas) card(x, y, w, h, r int) {
+// cardBordered draws a flat crisp themed card with an explicit border color.
+func (c sheetCanvas) cardBordered(x, y, w, h, r int, borderCol color.RGBA) {
 	if c.img == nil || w <= 0 || h <= 0 {
 		return
 	}
@@ -258,7 +260,7 @@ func (c sheetCanvas) card(x, y, w, h, r int) {
 	}
 	inner := image.Rect(px, py, px+pw, py+ph).Inset(max(s, pr))
 	if inner.Empty() {
-		c.roundRectBorderPhys(px, py, pw, ph, pr, s, c.pal.surface, c.pal.border)
+		c.roundRectBorderPhys(px, py, pw, ph, pr, s, c.pal.surface, borderCol)
 		return
 	}
 	c.rectPhys(inner.Min.X, inner.Min.Y, inner.Dx(), inner.Dy(), c.pal.surface)
@@ -275,9 +277,13 @@ func (c sheetCanvas) card(x, y, w, h, r int) {
 				face:  c.face,
 				pal:   c.pal,
 				scale: s,
-			}.roundRectBorderPhys(px, py, pw, ph, pr, s, c.pal.surface, c.pal.border)
+			}.roundRectBorderPhys(px, py, pw, ph, pr, s, c.pal.surface, borderCol)
 		}
 	}
+}
+
+func (c sheetCanvas) card(x, y, w, h, r int) {
+	c.cardBordered(x, y, w, h, r, c.pal.border)
 }
 
 // circle fills an anti-aliased circle centered at logical (cx, cy) with logical radius r.
@@ -440,7 +446,7 @@ func RenderViewWithOptions(view model.ReportView, opts Options) ([]byte, error) 
 		renderAt = func(band *image.RGBA, activeScale int) {
 			prepared.draw(band, face, view, pal, activeScale, opts)
 		}
-	} else if !singleSite(view) {
+	} else if !singleSite(view) || norm.SingleNodeView == model.SingleNodeViewTable {
 		hasService := false
 		hasNonService := false
 		for _, n := range view.Nodes {
@@ -516,6 +522,18 @@ func applyViewOptions(view model.ReportView, opts Options) model.ReportView {
 	}
 	hidden := opts.hiddenSet()
 	maskIP := opts.maskIPEnabled()
+	if view.Meta != nil && maskIP {
+		metaCopy := view.Meta.Clone()
+		if metaCopy.FilterSummary != "" {
+			metaCopy.FilterSummary = loc.maskBrackets(netinfo.Mask(metaCopy.FilterSummary))
+		}
+		for k, val := range metaCopy.BackendVersions {
+			if val != "" {
+				metaCopy.BackendVersions[k] = loc.maskBrackets(netinfo.Mask(val))
+			}
+		}
+		view.Meta = metaCopy
+	}
 	if len(hidden) == 0 && !maskIP && !loc.en {
 		return view
 	}

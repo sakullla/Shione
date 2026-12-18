@@ -349,6 +349,8 @@ type preparedTopology struct {
 	diagnostics  []topoDiagnostic
 	entryNote    string
 	diagLines    [][]string
+	backends     []string
+	footer       footerLayout
 }
 
 func inColWeight(col, colCIDR int) int {
@@ -771,6 +773,21 @@ func prepareTopology(face *fontFace, v model.ReportView, opts Options) preparedT
 		tableBodyH = inBodyH
 	}
 
+	var backendIDs []string
+	for _, n := range v.Nodes {
+		for _, m := range n.Metrics {
+			if m.BackendID != "" && !slices.Contains(backendIDs, m.BackendID) {
+				backendIDs = append(backendIDs, m.BackendID)
+			}
+		}
+	}
+	topoExtra := loc.topoFooterMasked
+	if showCIDR {
+		topoExtra = loc.topoFooterCIDR
+	}
+	fm := buildFooterMeta(v, opts, backendIDs, topoExtra, "")
+	fl := measureStructuredFooter(face, width, fm)
+
 	return preparedTopology{
 		entryNote:    entryNote,
 		width:        width,
@@ -794,6 +811,8 @@ func prepareTopology(face *fontFace, v model.ReportView, opts Options) preparedT
 		tableBodyH:   tableBodyH,
 		diagnostics:  diags,
 		diagLines:    diagLines,
+		backends:     backendIDs,
+		footer:       fl,
 	}
 }
 
@@ -805,8 +824,6 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 	const margin = matrixMargin
 	width := pt.width
 	cardW := width - 2*margin
-	brand := opts.effectiveBrand()
-	customFooter := opts.effectiveFooter()
 	var bandMinY, bandMaxY int
 	if img != nil {
 		bandMinY, bandMaxY = img.Bounds().Min.Y, img.Bounds().Max.Y
@@ -819,17 +836,39 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 		title = strings.TrimSpace(v.Title)
 	}
 
-	summaryLine := loc.topoMeta(len(v.Nodes), len(pt.groups), pt.uniqueExits, pt.showCIDR)
-	if len(pt.diagnostics) > 0 {
-		summaryLine += " · " + loc.kpiIssues + " " + strconv.Itoa(len(pt.diagnostics))
+	var backendNames []string
+	for _, id := range pt.backends {
+		if name := loc.localizeBackendName(v.BackendNames[id]); name != "" {
+			backendNames = append(backendNames, name)
+		}
 	}
+
+	kpis := []summaryItem{
+		{label: loc.kpiNodes, val: strconv.Itoa(len(v.Nodes)), col: pal.ink},
+		{label: loc.kpiEntries, val: strconv.Itoa(len(pt.groups)), col: pal.accent},
+		{label: loc.kpiExits, val: strconv.Itoa(pt.uniqueExits), col: pal.ink},
+	}
+	if len(pt.diagnostics) > 0 {
+		kpis = append(kpis, summaryItem{label: loc.kpiIssues, val: strconv.Itoa(len(pt.diagnostics)), col: pal.failure})
+	}
+	pageTag := ""
 	if v.Page.TotalPages > 1 {
-		summaryLine += " · " + loc.pageOf(v.Page.Index+1, v.Page.TotalPages)
+		pageTag = loc.pageOf(v.Page.Index+1, v.Page.TotalPages)
 	}
 
 	totalNodes := max(v.Page.Total, len(v.Nodes))
-	// 1. Minimalist Top Bar (46pt first page, 28pt continuation pages)
-	headerH := drawMinimalTopBar(c, width, title, v.State, v.GeneratedAt.Format(reportTimestampFormat), summaryLine, loc.totalNodesFooter(totalNodes), v.Page, lang)
+	// 1. Unified Top Bar (54pt first page, 30pt continuation pages)
+	headerH := drawReportTopBar(c, width, topBarInfo{
+		title:     title,
+		state:     v.State,
+		timestamp: v.GeneratedAt.Format(reportTimestampFormat),
+		kpis:      kpis,
+		backends:  backendNames,
+		pageTag:   pageTag,
+		contRight: loc.totalNodesFooter(totalNodes),
+		page:      v.Page,
+		lang:      lang,
+	})
 	topGap := 10
 	if isContinuationPage(v.Page) {
 		topGap = 8
@@ -837,6 +876,24 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 	y := headerH + topGap
 
 	const colHeadH = 30
+	cardR := 8
+	cardBorder := pal.border
+	if pal.style == model.ReportStyleClassic {
+		cardR = 4
+		cardBorder = pal.borderStrong
+	}
+	hdrR := max(0, cardR-1)
+
+	drawColsGrid := func(startX, topY, h int, widths []int) {
+		if h <= 0 || len(widths) <= 1 {
+			return
+		}
+		gx := startX
+		for i := 0; i < len(widths)-1; i++ {
+			gx += widths[i]
+			c.rect(gx, topY, 1, h, pal.gridV)
+		}
+	}
 
 	// 2. Single Cohesive Entry Gateway -> Exit Routing Table (or Entry-only when exit is hidden)
 	if !pt.hideExit {
@@ -845,14 +902,16 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 			noteH = 30
 		}
 		outCardH := noteH + colHeadH + pt.outBodyH
-		c.card(margin, y, cardW, outCardH, 8)
+		c.cardBordered(margin, y, cardW, outCardH, cardR, cardBorder)
 
 		curY := y
 		if noteH > 0 {
 			if img == nil || ((curY+noteH)*s > bandMinY && curY*s < bandMaxY) {
-				c.roundRect(margin+1, curY+1, cardW-2, noteH-1, 7, pal.surfaceSubtle)
-				c.rect(margin+1, curY+noteH-8, cardW-2, 8, pal.surfaceSubtle)
-				c.rect(margin+1, curY+noteH-1, cardW-2, 1, pal.rule)
+				c.roundRect(margin+1, curY+1, cardW-2, noteH-1, hdrR, pal.headerBg)
+				if hdrR > 0 {
+					c.rect(margin+1, curY+noteH-hdrR-1, cardW-2, hdrR+1, pal.headerBg)
+				}
+				c.rect(margin+1, curY+noteH-1, cardW-2, 1, pal.gridH)
 				c.textMidW(margin+12, curY, noteH, 12, weightMedium, fitW(face, pt.entryNote, 12, weightMedium, cardW-24), pal.muted)
 			}
 			curY += noteH
@@ -860,15 +919,18 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 
 		if img == nil || ((curY+colHeadH)*s > bandMinY && curY*s < bandMaxY) {
 			if noteH == 0 {
-				c.roundRect(margin+1, curY+1, cardW-2, colHeadH-1, 7, pal.surfaceSubtle)
-				c.rect(margin+1, curY+colHeadH-8, cardW-2, 8, pal.surfaceSubtle)
+				c.roundRect(margin+1, curY+1, cardW-2, colHeadH-1, hdrR, pal.headerBg)
+				if hdrR > 0 {
+					c.rect(margin+1, curY+colHeadH-hdrR-1, cardW-2, hdrR+1, pal.headerBg)
+				}
 			} else {
-				c.rect(margin+1, curY, cardW-2, colHeadH, pal.surfaceSubtle)
+				c.rect(margin+1, curY, cardW-2, colHeadH, pal.headerBg)
 			}
-			c.rect(margin+1, curY+colHeadH-1, cardW-2, 1, pal.border)
+			drawColsGrid(margin, curY+1, colHeadH-2, pt.outWidths)
+			c.rect(margin+1, curY+colHeadH-1, cardW-2, 1, cardBorder)
 			cx := margin
 			for i, colTitle := range pt.outHeaders {
-				c.textMidW(cx+10, curY, colHeadH, 12, weightSemiBold, fitW(face, colTitle, 12, weightSemiBold, pt.outWidths[i]-16), pal.inkSecondary)
+				c.textMidW(cx+10, curY, colHeadH, 12, weightSemiBold, fitW(face, colTitle, 12, weightSemiBold, pt.outWidths[i]-16), pal.ink)
 				cx += pt.outWidths[i]
 			}
 		}
@@ -882,18 +944,21 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 		y += outCardH + 10
 	} else if !pt.hideEntry {
 		inCardH := colHeadH + pt.inBodyH
-		c.card(margin, y, cardW, inCardH, 8)
+		c.cardBordered(margin, y, cardW, inCardH, cardR, cardBorder)
 
 		if img == nil || ((y+colHeadH)*s > bandMinY && y*s < bandMaxY) {
-			c.roundRect(margin+1, y+1, cardW-2, colHeadH-1, 7, pal.surfaceSubtle)
-			c.rect(margin+1, y+colHeadH-8, cardW-2, 8, pal.surfaceSubtle)
-			c.rect(margin+1, y+colHeadH-1, cardW-2, 1, pal.border)
+			c.roundRect(margin+1, y+1, cardW-2, colHeadH-1, hdrR, pal.headerBg)
+			if hdrR > 0 {
+				c.rect(margin+1, y+colHeadH-hdrR-1, cardW-2, hdrR+1, pal.headerBg)
+			}
+			drawColsGrid(margin, y+1, colHeadH-2, pt.inWidths)
+			c.rect(margin+1, y+colHeadH-1, cardW-2, 1, cardBorder)
 			cx := margin
 			for i, colTitle := range pt.inHeaders {
 				if i == 0 || i >= len(pt.inHeaders)-2 {
-					c.textCenterMidW(cx, pt.inWidths[i], y, colHeadH, 12, weightSemiBold, fitW(face, colTitle, 12, weightSemiBold, pt.inWidths[i]-8), pal.inkSecondary)
+					c.textCenterMidW(cx, pt.inWidths[i], y, colHeadH, 12, weightSemiBold, fitW(face, colTitle, 12, weightSemiBold, pt.inWidths[i]-8), pal.ink)
 				} else {
-					c.textMidW(cx+10, y, colHeadH, 12, weightSemiBold, fitW(face, colTitle, 12, weightSemiBold, pt.inWidths[i]-16), pal.inkSecondary)
+					c.textMidW(cx+10, y, colHeadH, 12, weightSemiBold, fitW(face, colTitle, 12, weightSemiBold, pt.inWidths[i]-16), pal.ink)
 				}
 				cx += pt.inWidths[i]
 			}
@@ -910,8 +975,10 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 				}
 				if idx%2 == 1 {
 					if idx == len(pt.inRows)-1 {
-						c.roundRect(margin+1, ry, cardW-2, er.h-1, 7, pal.rowStripe)
-						c.rect(margin+1, ry, cardW-2, min(7, er.h-1), pal.rowStripe)
+						c.roundRect(margin+1, ry, cardW-2, er.h-1, hdrR, pal.rowStripe)
+						if hdrR > 0 {
+							c.rect(margin+1, ry, cardW-2, min(hdrR, er.h-1), pal.rowStripe)
+						}
 					} else {
 						c.rect(margin+1, ry, cardW-2, er.h-1, pal.rowStripe)
 					}
@@ -940,8 +1007,9 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 					}
 					cx += cw
 				}
+				drawColsGrid(margin, ry, er.h-1, pt.inWidths)
 				if idx < len(pt.inRows)-1 {
-					c.rect(margin+1, ry+er.h-1, cardW-2, 1, pal.rule)
+					c.rect(margin+1, ry+er.h-1, cardW-2, 1, pal.gridH)
 				}
 				ry += er.h
 			}
@@ -978,20 +1046,11 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 		y += dh + 10
 	}
 
-	// 4. Single-Line Bottom Footer (single-page or last page only)
+	// 4. Unified 2-Line Structured Metadata Footer (single-page or last page only)
 	if !showBottomFooter(v.Page) {
 		return y
 	}
-	footNote := customFooter
-	if footNote == "" {
-		if pt.showCIDR {
-			footNote = loc.topoFooterCIDR
-		} else {
-			footNote = loc.topoFooterMasked
-		}
-	}
-	drawReportFooter(c, margin, y, cardW, brand, footNote, loc.totalNodesFooter(totalNodes))
-	return y + reportFooterH + 6
+	return y + drawStructuredFooter(c, width, y, pt.footer)
 }
 
 func scaleCols(base []int, total int) []int {
@@ -1144,7 +1203,12 @@ func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW
 			}
 
 			if !isLastRowOverall && rIdx < len(sec.rows)-1 {
-				c.rect(startX+1, top+h-1, cardW-2, 1, pal.rule)
+				c.rect(startX+1, top+h-1, cardW-2, 1, pal.gridH)
+			}
+			gx := startX
+			for col := 0; col < len(widths)-1; col++ {
+				gx += widths[col]
+				c.rect(gx, top, 1, h-1, pal.gridV)
 			}
 		}
 	}

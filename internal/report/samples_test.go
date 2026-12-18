@@ -126,11 +126,29 @@ func TestRenderSamples(t *testing.T) {
 	unlock.Page = model.NewPage(0, 50, len(unlock.Nodes))
 	views["matrix-unlock"] = unlock
 
-	// Rich bandwidth + latency + STUN + IP risk + unlock comparison matrix
-	bwMatrix := model.ReportView{Title: "汐音测试报告", State: model.TaskPartial, BackendNames: backends, GeneratedAt: at}
+	// Rich bandwidth + latency + per-second timeseries + STUN + IP risk + unlock comparison matrix
+	bwMatrix := model.ReportView{
+		Title: "汐音测速报告", State: model.TaskPartial, BackendNames: backends, GeneratedAt: at,
+		Meta: &model.ReportMeta{
+			AppVersion:        "v2.4.0",
+			BackendVersions:   map[string]string{"sh": "4.8.0-shione"},
+			ElapsedSeconds:    18.4,
+			HasElapsed:        true,
+			TotalTrafficBytes: 1840 * 1000 * 1000,
+			DownloadThreads:   4,
+			UploadThreads:     4,
+			PingCount:         3,
+			FilterSummary:     "包含=HK|JP|SG|US 排除=过期",
+			SortBy:            model.SortOriginal,
+		},
+	}
 	bwSpecs := []struct {
 		name, proto string
 		tcp, dl, ul float64
+		dlPeak      float64
+		ulPeak      float64
+		dlSamples   []float64
+		ulSamples   []float64
 		nat         string
 		risk        *model.IPQuality
 		nf          string
@@ -139,18 +157,69 @@ func TestRenderSamples(t *testing.T) {
 		gptSt       model.MeasurementStatus
 		fail        bool
 	}{
-		{"🇭🇰 香港 01 · IPLC", "vless", 32.4, 486.2, 214.8, model.NATFullCone, &model.IPQuality{Score: floatPtr(6), RiskLevel: "low", IPType: "residential"}, "解锁 🇭🇰 HK", model.StatusSuccess, "地区受限", model.StatusRestricted, false},
-		{"🇯🇵 东京 01 · BGP", "trojan", 68.5, 342.6, 156.3, model.NATRestrictedCone, &model.IPQuality{Score: floatPtr(14), RiskLevel: "low", IPType: "business"}, "解锁 🇯🇵 JP", model.StatusSuccess, "解锁 🇯🇵 JP", model.StatusSuccess, false},
-		{"🇸🇬 新加坡 01 · CN2", "hysteria2", 95.1, 265.0, 118.4, model.NATPortRestrictedCone, &model.IPQuality{Score: floatPtr(32), RiskLevel: "medium", IPType: "hosting"}, "仅自制 🇸🇬 SG", model.StatusPartial, "解锁 🇸🇬 SG", model.StatusSuccess, false},
-		{"🇺🇸 洛杉矶 01 · GIA", "vless", 158.8, 198.4, 92.5, model.NATFullCone, &model.IPQuality{Score: floatPtr(8), RiskLevel: "low", IPType: "residential"}, "解锁 🇺🇸 US", model.StatusSuccess, "解锁 🇺🇸 US", model.StatusSuccess, false},
-		{"🇩🇪 法兰克福 01", "ss", 234.6, 112.8, 48.2, model.NATSymmetric, &model.IPQuality{Score: floatPtr(68), RiskLevel: "high", IPType: "hosting", Proxy: boolPtr(true)}, "仅自制 🇩🇪 DE", model.StatusPartial, "限流", model.StatusUnknown, false},
-		{"🇬🇧 伦敦 01", "vmess", 518.2, 64.5, 22.9, model.NATUDPBlocked, &model.IPQuality{Score: floatPtr(44), RiskLevel: "medium", IPType: "hosting"}, "解锁 🇬🇧 GB", model.StatusSuccess, "解锁 🇬🇧 GB", model.StatusSuccess, false},
-		{"🇰🇷 首尔 02 · 备用", "trojan", 0, 0, 0, model.NATUnknown, nil, "超时", model.StatusTimeout, "超时", model.StatusTimeout, true},
+		{
+			"🇭🇰 香港 01 · IPLC 满速", "vless", 18.4, 986.4, 512.0, 1048.0, 560.0,
+			[]float64{860, 960, 990, 1020, 1048, 1010, 980, 995, 1005, 975, 990, 1030, 985, 970, 980},
+			[]float64{450, 505, 520, 540, 560, 515, 510, 530, 500, 525, 510, 495, 520, 505, 515},
+			model.NATFullCone, &model.IPQuality{Score: floatPtr(6), RiskLevel: "low", IPType: "residential"}, "解锁 🇭🇰 HK", model.StatusSuccess, "地区受限", model.StatusRestricted, false,
+		},
+		{
+			"🇯🇵 东京 01 · 慢启动爬坡", "trojan", 58.5, 342.6, 156.3, 520.0, 210.0,
+			[]float64{18, 42, 85, 140, 210, 290, 360, 410, 455, 480, 502, 520, 510, 495, 508},
+			[]float64{25, 48, 82, 110, 145, 168, 185, 198, 204, 210, 200, 195, 188, 192, 196},
+			model.NATRestrictedCone, &model.IPQuality{Score: floatPtr(14), RiskLevel: "low", IPType: "business"}, "解锁 🇯🇵 JP", model.StatusSuccess, "解锁 🇯🇵 JP", model.StatusSuccess, false,
+		},
+		{
+			"🇸🇬 新加坡 01 · 中途限速跌零", "hysteria2", 95.1, 215.0, 88.4, 420.0, 165.0,
+			[]float64{380, 420, 395, 340, 0, 0, 180, 260, 290, 0, 240, 275, 210, 190, 185},
+			[]float64{140, 165, 150, 0, 0, 95, 120, 110, 85, 0, 105, 92, 88, 95, 90},
+			model.NATPortRestrictedCone, &model.IPQuality{Score: floatPtr(32), RiskLevel: "medium", IPType: "hosting"}, "仅自制 🇸🇬 SG", model.StatusPartial, "解锁 🇸🇬 SG", model.StatusSuccess, false,
+		},
+		{
+			"🇺🇸 洛杉矶 01 · 突刺抖动", "vless", 158.8, 148.4, 62.5, 340.0, 128.0,
+			[]float64{45, 340, 62, 195, 38, 280, 92, 310, 54, 165, 220, 48, 295, 76, 118},
+			[]float64{22, 128, 35, 78, 18, 112, 42, 95, 28, 65, 88, 24, 104, 38, 52},
+			model.NATFullCone, &model.IPQuality{Score: floatPtr(8), RiskLevel: "low", IPType: "residential"}, "解锁 🇺🇸 US", model.StatusSuccess, "解锁 🇺🇸 US", model.StatusSuccess, false,
+		},
+		{
+			"🇩🇪 法兰克福 01 · 单样本记录", "ss", 234.6, 112.8, 48.2, 112.8, 48.2,
+			[]float64{112.8},
+			nil,
+			model.NATSymmetric, &model.IPQuality{Score: floatPtr(68), RiskLevel: "high", IPType: "hosting", Proxy: boolPtr(true)}, "仅自制 🇩🇪 DE", model.StatusPartial, "限流", model.StatusUnknown, false,
+		},
+		{
+			"🇬🇧 伦敦 01 · 全零速降级", "vmess", 518.2, 0, 22.9, 0, 28.4,
+			[]float64{0, 0, 0, 0, 0},
+			[]float64{18, 24, 28.4, 22, 21},
+			model.NATUDPBlocked, &model.IPQuality{Score: floatPtr(44), RiskLevel: "medium", IPType: "hosting"}, "解锁 🇬🇧 GB", model.StatusSuccess, "解锁 🇬🇧 GB", model.StatusSuccess, false,
+		},
+		{
+			"🇰🇷 首尔 02 · 超时失败", "trojan", 0, 0, 0, 0, 0,
+			nil, nil,
+			model.NATUnknown, nil, "超时", model.StatusTimeout, "超时", model.StatusTimeout, true,
+		},
+	}
+	toSamples := func(vals []float64) []model.Sample {
+		out := make([]model.Sample, len(vals))
+		for i, v := range vals {
+			out[i] = model.Sample{Offset: time.Duration(i+1) * time.Second, Value: v}
+		}
+		return out
 	}
 	for i, sp := range bwSpecs {
 		tcpM := ms("latency.tcp", "TCP 延迟", sp.tcp)
-		dlM := model.MetricView{ItemID: "bandwidth.download", BackendID: "sh", Label: "下载速度", Kind: model.MetricDownload, Unit: model.UnitMegabit, Status: model.StatusSuccess, HasValue: true, Value: sp.dl, DisplayValue: fmt.Sprintf("%.1f Mbps", sp.dl), Threads: 4}
-		ulM := model.MetricView{ItemID: "bandwidth.upload", BackendID: "sh", Label: "上传速度", Kind: model.MetricUpload, Unit: model.UnitMegabit, Status: model.StatusSuccess, HasValue: true, Value: sp.ul, DisplayValue: fmt.Sprintf("%.1f Mbps", sp.ul), Threads: 4}
+		dlM := model.MetricView{
+			ItemID: "bandwidth.download", BackendID: "sh", Label: "下载速度", Kind: model.MetricDownload, Unit: model.UnitMegabit,
+			Status: model.StatusSuccess, HasValue: true, Value: sp.dl, DisplayValue: fmt.Sprintf("%.1f Mbps", sp.dl), Threads: 4,
+			Samples: toSamples(sp.dlSamples),
+			Stats:   &model.Stats{Count: len(sp.dlSamples), Peak: sp.dlPeak, Max: sp.dlPeak, Mean: sp.dl},
+		}
+		ulM := model.MetricView{
+			ItemID: "bandwidth.upload", BackendID: "sh", Label: "上传速度", Kind: model.MetricUpload, Unit: model.UnitMegabit,
+			Status: model.StatusSuccess, HasValue: true, Value: sp.ul, DisplayValue: fmt.Sprintf("%.1f Mbps", sp.ul), Threads: 4,
+			Samples: toSamples(sp.ulSamples),
+			Stats:   &model.Stats{Count: len(sp.ulSamples), Peak: sp.ulPeak, Max: sp.ulPeak, Mean: sp.ul},
+		}
 		natSt := model.StatusSuccess
 		if sp.nat == model.NATUDPBlocked {
 			natSt = model.StatusRestricted
@@ -270,6 +339,48 @@ func TestRenderSamples(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, filename), data, 0o644); err != nil {
 				t.Fatal(err)
 			}
+		}
+	}
+
+	// Additional style, speed unit, single-node table view, and watermark showcase PNGs.
+	type showcaseSpec struct {
+		name string
+		view model.ReportView
+		opts Options
+	}
+	singleWithMeta := views["single-speed"]
+	singleWithMeta.Meta = &model.ReportMeta{
+		AppVersion:        "v2.4.0",
+		BackendVersions:   map[string]string{"sh": "4.8.0-shione"},
+		ElapsedSeconds:    15.2,
+		HasElapsed:        true,
+		TotalTrafficBytes: 713 << 20,
+		DownloadThreads:   4,
+		UploadThreads:     4,
+		PingCount:         3,
+	}
+	showcases := []showcaseSpec{
+		{"showcase-bw-light-modern-mbs", bwMatrix, Options{Theme: model.ReportThemeLight, Style: model.ReportStyleModern, SpeedUnit: model.SpeedUnitMBs}},
+		{"showcase-bw-light-classic-mbs", bwMatrix, Options{Theme: model.ReportThemeLight, Style: model.ReportStyleClassic, SpeedUnit: model.SpeedUnitMBs, WatermarkEnabled: boolPtr(true), WatermarkText: "Shione UID:1024", WatermarkOpacity: 12}},
+		{"showcase-bw-light-minimal-mbs", bwMatrix, Options{Theme: model.ReportThemeLight, Style: model.ReportStyleMinimal, SpeedUnit: model.SpeedUnitMBs}},
+		{"showcase-bw-dark-modern-mbps", bwMatrix, Options{Theme: model.ReportThemeDark, Style: model.ReportStyleModern, SpeedUnit: model.SpeedUnitMbps}},
+		{"showcase-bw-dark-classic-mbs", bwMatrix, Options{Theme: model.ReportThemeDark, Style: model.ReportStyleClassic, SpeedUnit: model.SpeedUnitMBs}},
+		{"showcase-bw-ocean-modern-mbs", bwMatrix, Options{Theme: model.ReportThemeOcean, Style: model.ReportStyleModern, SpeedUnit: model.SpeedUnitMBs}},
+		{"showcase-bw-paper-classic-mbs", bwMatrix, Options{Theme: model.ReportThemePaper, Style: model.ReportStyleClassic, SpeedUnit: model.SpeedUnitMBs}},
+		{"showcase-single-card-light", singleWithMeta, Options{Theme: model.ReportThemeLight, Style: model.ReportStyleModern, SpeedUnit: model.SpeedUnitMBs, SingleNodeView: model.SingleNodeViewCard}},
+		{"showcase-single-card-dark", singleWithMeta, Options{Theme: model.ReportThemeDark, Style: model.ReportStyleModern, SpeedUnit: model.SpeedUnitMBs, SingleNodeView: model.SingleNodeViewCard}},
+		{"showcase-single-table-classic", singleWithMeta, Options{Theme: model.ReportThemeLight, Style: model.ReportStyleClassic, SpeedUnit: model.SpeedUnitMBs, SingleNodeView: model.SingleNodeViewTable}},
+		{"showcase-single-table-modern-en", singleWithMeta, Options{Theme: model.ReportThemeDark, Style: model.ReportStyleModern, SpeedUnit: model.SpeedUnitMbps, SingleNodeView: model.SingleNodeViewTable, Lang: model.ReportLangEN}},
+		{"showcase-topology-light-modern", topo, Options{Theme: model.ReportThemeLight, Style: model.ReportStyleModern}},
+		{"showcase-topology-dark-modern", topo, Options{Theme: model.ReportThemeDark, Style: model.ReportStyleModern}},
+	}
+	for _, sc := range showcases {
+		data, err := RenderViewWithOptions(sc.view, sc.opts)
+		if err != nil {
+			t.Fatalf("%s: %v", sc.name, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, sc.name+".png"), data, 0o644); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
