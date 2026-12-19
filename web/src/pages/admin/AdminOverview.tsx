@@ -163,17 +163,10 @@ export function AdminOverview({
           }
         />
 
-        <div className="card-surface flex flex-col justify-between rounded-2xl px-4 py-3.5 sm:px-5 sm:py-4">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-[var(--muted)]">
-              {t("运行集成")}
-            </span>
-            <span
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-[var(--surface-2)] text-[var(--muted)]"
-              aria-hidden="true"
-            >
-              <Radio className="h-3.5 w-3.5" />
-            </span>
+        <div className="card-surface flex flex-col justify-between rounded-xl px-4 py-3.5">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--muted)]">
+            <Radio className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" aria-hidden="true" />
+            <span className="truncate">{t("运行集成")}</span>
           </div>
           <div className="mt-2.5 flex flex-wrap gap-1.5">
             <Badge dot tone={settings.runtime?.telegram_running ? "ok" : "neutral"}>

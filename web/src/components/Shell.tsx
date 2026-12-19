@@ -372,7 +372,7 @@ export function Shell({
       <main
         id="content"
         tabIndex={-1}
-        className={`mx-auto w-full flex-1 px-3 pb-24 pt-4 sm:px-6 sm:pt-6 md:pb-12 lg:px-8 ${mainMaxWidth}`}
+        className={`mx-auto w-full flex-1 px-3 pb-24 pt-4 focus:outline-none focus-visible:outline-none sm:px-6 sm:pt-6 md:pb-12 lg:px-8 ${mainMaxWidth}`}
       >
         {children}
       </main>

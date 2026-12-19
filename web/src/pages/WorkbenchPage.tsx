@@ -1960,7 +1960,7 @@ export function WorkbenchPage({
                         className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--brand-ink)]"
                       >
                         <Radio className="h-3.5 w-3.5" />
-                        <span>{t("前往测速后端开启")}</span>
+                        <span>{t("高级网络诊断")} · {t("前往测速后端开启")}</span>
                       </a>
                     )}
                 </div>
@@ -2695,7 +2695,7 @@ export function WorkbenchPage({
             {/* Unified Composer Launch Bar (mobile sticky via .launch-actions) */}
             <div className="launch-actions border-t border-[var(--line)] bg-[var(--surface)] px-4 py-3 sm:px-5 md:flex md:items-center md:justify-between md:gap-3">
               <div className="min-w-0 flex-1 text-xs">
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <div className="flex flex-col md:flex-row md:flex-wrap md:items-center md:gap-x-2 md:gap-y-0.5">
                   <span className="truncate font-semibold text-[var(--ink)]">
                     {activeSpaceName}
                   </span>

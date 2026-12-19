@@ -95,11 +95,10 @@ export function ReportKpiStrip<
       {scopeLabel && (
         <p className="mb-1.5 text-xs text-[var(--muted)]">{scopeLabel}</p>
       )}
-      <div
-        className={`card-surface grid overflow-hidden rounded-xl divide-y divide-[var(--line)] sm:divide-x sm:divide-y-0 ${gridCols}`}
-      >
-        {/* 1. Availability Pass Rate */}
-        <div className="px-4 py-3">
+      <div className="card-surface overflow-hidden rounded-xl">
+        <div className={`grid -mb-px -mr-px ${gridCols}`}>
+          {/* 1. Availability Pass Rate */}
+          <div className="border-b border-r border-[var(--line)] px-4 py-3">
           <div className="flex items-center justify-between gap-1.5 text-xs font-medium text-[var(--muted)]">
             <span>{routeOnly ? t("观测成功率") : t("可用率")}</span>
             {isActive && (
@@ -126,7 +125,7 @@ export function ReportKpiStrip<
         </div>
 
         {/* 2. Healthy / Issue Nodes */}
-        <div className="px-4 py-3">
+        <div className="border-b border-r border-[var(--line)] px-4 py-3">
           <div className="text-xs font-medium text-[var(--muted)]">
             {routeOnly ? t("成功 / 异常观测") : t("正常 / 异常节点")}
           </div>
@@ -171,7 +170,7 @@ export function ReportKpiStrip<
         {!routeOnly && (
           <>
             {/* 3. Lowest & Average Latency */}
-            <div className="px-4 py-3">
+            <div className="border-b border-r border-[var(--line)] px-4 py-3">
               <div className="text-xs font-medium text-[var(--muted)]">
                 {t("最低延迟")}
               </div>
@@ -197,7 +196,7 @@ export function ReportKpiStrip<
             </div>
 
             {/* 4. Peak Bandwidth (or Total Nodes fallback) */}
-            <div className="px-4 py-3">
+            <div className="border-b border-r border-[var(--line)] px-4 py-3">
               <div className="text-xs font-medium text-[var(--muted)]">
                 {!download && !upload
                   ? t("节点总数")
@@ -258,7 +257,7 @@ export function ReportKpiStrip<
 
         {/* 5. Streaming / AI Unlock Overview */}
         {kpis.hasServiceItems && (
-          <div className="col-span-2 px-4 py-3 sm:col-span-1">
+          <div className="col-span-2 border-b border-r border-[var(--line)] px-4 py-3 sm:col-span-1">
             <div className="text-xs font-medium text-[var(--muted)]">
               {t("解锁命中")}
             </div>
@@ -276,6 +275,7 @@ export function ReportKpiStrip<
             )}
           </div>
         )}
+        </div>
       </div>
     </section>
   );

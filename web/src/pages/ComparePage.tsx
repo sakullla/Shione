@@ -466,170 +466,174 @@ export function ComparePage({
         <>
           {/* Unified Summary Diff Strip */}
           {isRouteOnlyCompare ? (
-            <div className="card-surface grid grid-cols-2 divide-y divide-[var(--line)] overflow-hidden rounded-2xl lg:grid-cols-4 lg:divide-x lg:divide-y-0">
-              <div className="p-3.5 sm:p-4">
-                <div className="text-[11px] font-medium text-[var(--muted)]">
-                  {t("观测成功节点")}
+            <div className="card-surface overflow-hidden rounded-2xl">
+              <div className="grid -mb-px -mr-px grid-cols-2 lg:grid-cols-4">
+                <div className="border-b border-r border-[var(--line)] p-3.5 sm:p-4">
+                  <div className="text-[11px] font-medium text-[var(--muted)]">
+                    {t("观测成功节点")}
+                  </div>
+                  <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+                    <span className="text-base font-bold text-[var(--ink)] sm:text-lg">
+                      {report.summary.healthyA} → {report.summary.healthyB}
+                    </span>
+                    <span
+                      className={`text-xs ${deltaToneClass(report.summary.healthyDelta, true)}`}
+                    >
+                      {formatSigned(report.summary.healthyDelta, "", 0)}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[var(--muted)] tabular-nums">
+                    {t("总数")} {report.summary.totalA} → {report.summary.totalB}
+                  </div>
                 </div>
-                <div className="mt-1 flex items-baseline gap-2 tabular-nums">
-                  <span className="text-base font-bold text-[var(--ink)] sm:text-lg">
-                    {report.summary.healthyA} → {report.summary.healthyB}
-                  </span>
-                  <span
-                    className={`text-xs ${deltaToneClass(report.summary.healthyDelta, true)}`}
-                  >
-                    {formatSigned(report.summary.healthyDelta, "", 0)}
-                  </span>
-                </div>
-                <div className="mt-0.5 text-[11px] text-[var(--muted)] tabular-nums">
-                  {t("总数")} {report.summary.totalA} → {report.summary.totalB}
-                </div>
-              </div>
 
-              <div className="border-l border-[var(--line)] p-3.5 sm:p-4 lg:border-l-0">
-                <div className="text-[11px] font-medium text-[var(--muted)]">
-                  {t("匹配节点")}
+                <div className="border-b border-r border-[var(--line)] p-3.5 sm:p-4">
+                  <div className="text-[11px] font-medium text-[var(--muted)]">
+                    {t("匹配节点")}
+                  </div>
+                  <div className="mt-1 text-base font-bold text-[var(--ink)] tabular-nums sm:text-lg">
+                    {report.summary.matchedCount}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[var(--muted)] tabular-nums">
+                    {t("新增")} {report.summary.addedCount} · {t("移除")}{" "}
+                    {report.summary.removedCount}
+                  </div>
                 </div>
-                <div className="mt-1 text-base font-bold text-[var(--ink)] tabular-nums sm:text-lg">
-                  {report.summary.matchedCount}
-                </div>
-                <div className="mt-0.5 text-[11px] text-[var(--muted)] tabular-nums">
-                  {t("新增")} {report.summary.addedCount} · {t("移除")}{" "}
-                  {report.summary.removedCount}
-                </div>
-              </div>
 
-              <div className="p-3.5 sm:p-4">
-                <div className="text-[11px] font-medium text-[var(--muted)]">
-                  {t("路由变化节点")}
+                <div className="border-b border-r border-[var(--line)] p-3.5 sm:p-4">
+                  <div className="text-[11px] font-medium text-[var(--muted)]">
+                    {t("路由变化节点")}
+                  </div>
+                  <div className="mt-1 text-base font-bold text-[var(--brand-ink)] tabular-nums sm:text-lg">
+                    {report.summary.changedCount}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[var(--muted)] tabular-nums">
+                    {t("无变化")} {report.summary.unchangedCount}
+                  </div>
                 </div>
-                <div className="mt-1 text-base font-bold text-[var(--brand-ink)] tabular-nums sm:text-lg">
-                  {report.summary.changedCount}
-                </div>
-                <div className="mt-0.5 text-[11px] text-[var(--muted)] tabular-nums">
-                  {t("无变化")} {report.summary.unchangedCount}
-                </div>
-              </div>
 
-              <div className="border-l border-[var(--line)] p-3.5 sm:p-4 lg:border-l-0">
-                <div className="text-[11px] font-medium text-[var(--muted)]">
-                  {t("无法比较")}
-                </div>
-                <div className="mt-1 text-base font-bold text-[var(--ink)] tabular-nums sm:text-lg">
-                  {report.summary.incomparableCount}
-                </div>
-                <div className="mt-0.5 text-[11px] text-[var(--muted)]">
-                  {report.summary.incomparableCount > 0
-                    ? t("存在条件不匹配或缺少同段观测")
-                    : t("全部匹配节点条件一致")}
+                <div className="border-b border-r border-[var(--line)] p-3.5 sm:p-4">
+                  <div className="text-[11px] font-medium text-[var(--muted)]">
+                    {t("无法比较")}
+                  </div>
+                  <div className="mt-1 text-base font-bold text-[var(--ink)] tabular-nums sm:text-lg">
+                    {report.summary.incomparableCount}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[var(--muted)]">
+                    {report.summary.incomparableCount > 0
+                      ? t("存在条件不匹配或缺少同段观测")
+                      : t("全部匹配节点条件一致")}
+                  </div>
                 </div>
               </div>
             </div>
           ) : (
-            <div className="card-surface grid grid-cols-2 divide-y divide-[var(--line)] overflow-hidden rounded-2xl sm:grid-cols-3 lg:grid-cols-5 lg:divide-x lg:divide-y-0">
-              <div className="p-3.5 sm:p-4">
-                <div className="text-[11px] font-medium text-[var(--muted)]">
-                  {hasAnyRoute ? t("观测成功节点") : t("可用节点")}
+            <div className="card-surface overflow-hidden rounded-2xl">
+              <div className="grid -mb-px -mr-px grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
+                <div className="border-b border-r border-[var(--line)] p-3.5 sm:p-4">
+                  <div className="text-[11px] font-medium text-[var(--muted)]">
+                    {hasAnyRoute ? t("观测成功节点") : t("可用节点")}
+                  </div>
+                  <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+                    <span className="text-base font-bold text-[var(--ink)] sm:text-lg">
+                      {report.summary.healthyA} → {report.summary.healthyB}
+                    </span>
+                    <span
+                      className={`text-xs ${deltaToneClass(report.summary.healthyDelta, true)}`}
+                    >
+                      {formatSigned(report.summary.healthyDelta, "", 0)}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[var(--muted)] tabular-nums">
+                    {t("总数")} {report.summary.totalA} → {report.summary.totalB}
+                  </div>
                 </div>
-                <div className="mt-1 flex items-baseline gap-2 tabular-nums">
-                  <span className="text-base font-bold text-[var(--ink)] sm:text-lg">
-                    {report.summary.healthyA} → {report.summary.healthyB}
-                  </span>
-                  <span
-                    className={`text-xs ${deltaToneClass(report.summary.healthyDelta, true)}`}
+
+                <div className="border-b border-r border-[var(--line)] p-3.5 sm:p-4">
+                  <div className="text-[11px] font-medium text-[var(--muted)]">
+                    {t("平均延迟")}
+                  </div>
+                  <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+                    <span className="text-base font-bold text-[var(--ink)] sm:text-lg">
+                      {report.summary.avgLatencyA !== null
+                        ? `${Math.round(report.summary.avgLatencyA)}`
+                        : "—"}{" "}
+                      →{" "}
+                      {report.summary.avgLatencyB !== null
+                        ? `${Math.round(report.summary.avgLatencyB)} ms`
+                        : "—"}
+                    </span>
+                  </div>
+                  <div
+                    className={`mt-0.5 text-xs tabular-nums ${deltaToneClass(report.summary.avgLatencyDelta, false)}`}
                   >
-                    {formatSigned(report.summary.healthyDelta, "", 0)}
-                  </span>
+                    {formatSigned(report.summary.avgLatencyDelta, "ms", 0)}
+                  </div>
                 </div>
-                <div className="mt-0.5 text-[11px] text-[var(--muted)] tabular-nums">
-                  {t("总数")} {report.summary.totalA} → {report.summary.totalB}
-                </div>
-              </div>
 
-              <div className="border-l border-[var(--line)] p-3.5 sm:p-4 lg:border-l-0">
-                <div className="text-[11px] font-medium text-[var(--muted)]">
-                  {t("平均延迟")}
+                <div className="border-b border-r border-[var(--line)] p-3.5 sm:p-4">
+                  <div className="text-[11px] font-medium text-[var(--muted)]">
+                    {t("平均 / 峰值下载")}
+                  </div>
+                  <div className="mt-1 flex items-baseline gap-1.5 tabular-nums">
+                    <span className="text-sm font-bold text-[var(--ink)] sm:text-base">
+                      {report.summary.avgDownA !== null
+                        ? report.summary.avgDownA.toFixed(1)
+                        : "—"}{" "}
+                      →{" "}
+                      {report.summary.avgDownB !== null
+                        ? `${report.summary.avgDownB.toFixed(1)} Mbps`
+                        : "—"}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 flex items-center justify-between text-[11px] tabular-nums">
+                    <span className={deltaToneClass(report.summary.avgDownDelta, true)}>
+                      {formatSigned(report.summary.avgDownDelta, "Mbps", 1)}
+                    </span>
+                  </div>
+                  {peakChange(report.summary.peakDownA, report.summary.peakDownB, report.summary.peakDownDelta)}
                 </div>
-                <div className="mt-1 flex items-baseline gap-2 tabular-nums">
-                  <span className="text-base font-bold text-[var(--ink)] sm:text-lg">
-                    {report.summary.avgLatencyA !== null
-                      ? `${Math.round(report.summary.avgLatencyA)}`
-                      : "—"}{" "}
-                    →{" "}
-                    {report.summary.avgLatencyB !== null
-                      ? `${Math.round(report.summary.avgLatencyB)} ms`
-                      : "—"}
-                  </span>
-                </div>
-                <div
-                  className={`mt-0.5 text-xs tabular-nums ${deltaToneClass(report.summary.avgLatencyDelta, false)}`}
-                >
-                  {formatSigned(report.summary.avgLatencyDelta, "ms", 0)}
-                </div>
-              </div>
 
-              <div className="p-3.5 sm:border-l sm:border-[var(--line)] sm:p-4 lg:border-l-0">
-                <div className="text-[11px] font-medium text-[var(--muted)]">
-                  {t("平均 / 峰值下载")}
+                <div className="border-b border-r border-[var(--line)] p-3.5 sm:p-4">
+                  <div className="text-[11px] font-medium text-[var(--muted)]">
+                    {t("平均 / 峰值上传")}
+                  </div>
+                  <div className="mt-1 flex items-baseline gap-1.5 tabular-nums">
+                    <span className="text-sm font-bold text-[var(--ink)] sm:text-base">
+                      {report.summary.avgUpA !== null
+                        ? report.summary.avgUpA.toFixed(1)
+                        : "—"}{" "}
+                      →{" "}
+                      {report.summary.avgUpB !== null
+                        ? `${report.summary.avgUpB.toFixed(1)} Mbps`
+                        : "—"}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 flex items-center justify-between text-[11px] tabular-nums">
+                    <span className={deltaToneClass(report.summary.avgUpDelta, true)}>
+                      {formatSigned(report.summary.avgUpDelta, "Mbps", 1)}
+                    </span>
+                  </div>
+                  {peakChange(report.summary.peakUpA, report.summary.peakUpB, report.summary.peakUpDelta)}
                 </div>
-                <div className="mt-1 flex items-baseline gap-1.5 tabular-nums">
-                  <span className="text-sm font-bold text-[var(--ink)] sm:text-base">
-                    {report.summary.avgDownA !== null
-                      ? report.summary.avgDownA.toFixed(1)
-                      : "—"}{" "}
-                    →{" "}
-                    {report.summary.avgDownB !== null
-                      ? `${report.summary.avgDownB.toFixed(1)} Mbps`
-                      : "—"}
-                  </span>
-                </div>
-                <div className="mt-0.5 flex items-center justify-between text-[11px] tabular-nums">
-                  <span className={deltaToneClass(report.summary.avgDownDelta, true)}>
-                    {formatSigned(report.summary.avgDownDelta, "Mbps", 1)}
-                  </span>
-                </div>
-                {peakChange(report.summary.peakDownA, report.summary.peakDownB, report.summary.peakDownDelta)}
-              </div>
 
-              <div className="border-l border-[var(--line)] p-3.5 sm:border-l-0 sm:p-4">
-                <div className="text-[11px] font-medium text-[var(--muted)]">
-                  {t("平均 / 峰值上传")}
-                </div>
-                <div className="mt-1 flex items-baseline gap-1.5 tabular-nums">
-                  <span className="text-sm font-bold text-[var(--ink)] sm:text-base">
-                    {report.summary.avgUpA !== null
-                      ? report.summary.avgUpA.toFixed(1)
-                      : "—"}{" "}
-                    →{" "}
-                    {report.summary.avgUpB !== null
-                      ? `${report.summary.avgUpB.toFixed(1)} Mbps`
-                      : "—"}
-                  </span>
-                </div>
-                <div className="mt-0.5 flex items-center justify-between text-[11px] tabular-nums">
-                  <span className={deltaToneClass(report.summary.avgUpDelta, true)}>
-                    {formatSigned(report.summary.avgUpDelta, "Mbps", 1)}
-                  </span>
-                </div>
-                {peakChange(report.summary.peakUpA, report.summary.peakUpB, report.summary.peakUpDelta)}
-              </div>
-
-              <div className="col-span-2 p-3.5 sm:col-span-1 sm:border-l sm:border-[var(--line)] sm:p-4 lg:border-l-0">
-                <div className="text-[11px] font-medium text-[var(--muted)]">
-                  {t("流媒体通过项")}
-                </div>
-                <div className="mt-1 flex items-baseline gap-2 tabular-nums">
-                  <span className="text-base font-bold text-[var(--ink)] sm:text-lg">
-                    {report.summary.unlockPassA} → {report.summary.unlockPassB}
-                  </span>
-                  <span
-                    className={`text-xs ${deltaToneClass(report.summary.unlockPassDelta, true)}`}
-                  >
-                    {formatSigned(report.summary.unlockPassDelta, "", 0)}
-                  </span>
-                </div>
-                <div className="mt-0.5 text-[11px] text-[var(--muted)] tabular-nums">
-                  {t("匹配 {0} 个节点", report.summary.matchedCount)}
+                <div className="col-span-2 border-b border-r border-[var(--line)] p-3.5 sm:col-span-1 sm:p-4">
+                  <div className="text-[11px] font-medium text-[var(--muted)]">
+                    {t("流媒体通过项")}
+                  </div>
+                  <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+                    <span className="text-base font-bold text-[var(--ink)] sm:text-lg">
+                      {report.summary.unlockPassA} → {report.summary.unlockPassB}
+                    </span>
+                    <span
+                      className={`text-xs ${deltaToneClass(report.summary.unlockPassDelta, true)}`}
+                    >
+                      {formatSigned(report.summary.unlockPassDelta, "", 0)}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[var(--muted)] tabular-nums">
+                    {t("匹配 {0} 个节点", report.summary.matchedCount)}
+                  </div>
                 </div>
               </div>
             </div>

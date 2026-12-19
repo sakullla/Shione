@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
   ChevronDown,
@@ -45,7 +45,14 @@ export function RecentTasksBar({
 }) {
   const activeCount = tasks.filter((item) => !isTerminalState(item.state)).length;
   // Collapsed by default unless tasks are actively running
+  const userToggledRef = useRef(false);
   const [expanded, setExpanded] = useState(activeCount > 0);
+
+  useEffect(() => {
+    if (!userToggledRef.current && activeCount > 0) {
+      setExpanded(true);
+    }
+  }, [activeCount]);
 
   return (
     <div className="card-surface overflow-hidden rounded-xl">
@@ -78,7 +85,10 @@ export function RecentTasksBar({
             <button
               type="button"
               aria-expanded={expanded}
-              onClick={() => setExpanded((v) => !v)}
+              onClick={() => {
+                userToggledRef.current = true;
+                setExpanded((v) => !v);
+              }}
               className="btn-ghost inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-[var(--ink-2)]"
             >
               <Clock className="h-3.5 w-3.5 text-[var(--muted)]" />
