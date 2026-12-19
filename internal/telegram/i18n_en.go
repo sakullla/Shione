@@ -3,6 +3,38 @@ package telegram
 // enDict translates the Chinese source phrases of this package to English.
 // TestEnglishCatalogCoversSources keeps it complete.
 var enDict = map[string]string{
+	"⌛ 规则已不存在，请先切换方案。": "⌛ This rule no longer exists. Choose a different preset first.",
+	"⚠️ 原图送达不确定，请先核对聊天记录再补发。": "⚠️ Delivery is uncertain. Check this chat before requesting the report again.",
+	"不带订阅发起邀请，在私聊或工作台提交。请先核对额度和发图范围。": "Omit the subscription to start an invite. Check the quota and audience, then submit in DM or the Mini App.",
+	"❌ 请检查命令参数，订阅或配置请在私聊提交。": "❌ Check the command arguments. Send subscriptions and configs privately.",
+	"完整解锁 %d/%d 项":  "Fully unlocked %d/%d checks",
+	"最低延迟 %.1f ms":  "Lowest latency %.1f ms",
+	"最高均速 %s":       "Best average %s",
+	"采样峰值 %s":       "Sample peak %s",
+	"失败或超时 %d 项":    "Failed or timed out %d checks",
+	"全报告":           "Entire report",
+	"网络拓扑":          "Network topology",
+	"服务解锁":          "Service availability",
+	"延迟测试":          "Latency test",
+	"本群额度 · 群内按需发图": "Group quota · Post here on request",
+	"本群额度 · 群内直出图":  "Group quota · Auto-post here",
+	"本群额度 · 私聊看图":   "Group quota · View in DM",
+	"发图策略待核实":       "Delivery policy unverified",
+	"请通过下方入口提交节点。仅发起人可调整或取消邀请。":                   "Send nodes privately. Only the initiator can edit or cancel this invitation.",
+	"直接发送订阅链接、分享链接或配置文件即可立即开测。":               "Send a subscription URL, node link or config file to start.",
+	"先预检 %s · 临时换方案 %s":                       "Preview %s · Use a preset once %s",
+	"/preview 订阅链接":                           "/preview URL",
+	"#方案 订阅链接":                                "#preset URL",
+	"有未提交的草稿。继续可复用输入，发送 %s 将清除草稿。":            "Resume your draft to reuse the input. Send %s to discard it.",
+	"当前后端不支持此方案，已保留原选择。":                      "This preset is unavailable on the selected backends. Your previous selection was kept.",
+	"⚠️ 后端可用性或上限已变化，请核对选择后再开始。":               "⚠️ Backend availability or limits changed. Check your selection before starting.",
+	"选择在线后端后预览，再确认开测。":                        "Select an online backend to preview before confirming.",
+	"已关闭自动发图，点「获取报告」查看原图。":                    "Auto-report disabled. Tap Get report to view the original.",
+	"📬 第 %d 页暂未送达，稍后自动重试。":                    "📬 Page %d pending. Retrying automatically.",
+	"⚠️ 自动发图失败 · 机器人缺少发图或发文件权限。恢复权限后点「获取报告」。": "⚠️ Auto-report failed. Allow the bot to send photos or files, then tap Get report.",
+	"⚠️ 第 %d 页未送达，点「获取报告」重新获取，无需复测。":          "⚠️ Page %d failed. Tap Get report without running the test again.",
+	"原图已送达 %d/%d 页":                           "Report delivered %d/%d pages",
+	"先核对聊天记录，再按需获取":                           "Check this chat before requesting the report again",
 	"自选检测项": "Choose tests",
 	"🧪 自选检测项": "🧪 Choose tests",
 	"私聊提交节点": "Submit nodes privately",
@@ -191,7 +223,7 @@ var enDict = map[string]string{
 	"🚫 群权限已变更":              "🚫 Group access changed",
 	"❌ 未能中止，请刷新查看":          "❌ Couldn't stop; refresh to check",
 	"⏹ 已请求中止":               "⏹ Stop requested",
-	"📬 已发送到你的私聊":            "📬 Sent to your DM",
+	"📬 正在发送到你的私聊":                   "📬 Sending to your DM",
 	"请在私聊操作":                "Please use this in a private chat",
 	"⌛ 选项已失效":               "⌛ Option expired",
 	"⛔ 该项当前不可用":             "⛔ This item is unavailable",
@@ -548,7 +580,7 @@ var enDict = map[string]string{
 	"📨 群组邀请":                                  "📨 Group invite",
 	"📨 邀请 · %s":                               "📨 Invite · %s",
 	"📨 邀请 · 测速":                               "📨 Invite · Speed",
-	"📬 已发送第 1/%d 页到私聊，可在私聊获取其余页":              "📬 Sent page 1/%d to DM; open DM for more pages",
+	"📬 正在发送第 1/%d 页，其他页可在私聊获取": "📬 Sending page 1/%d. Get the rest in your DM.",
 	"🔄 执行中":                                   "🔄 Running",
 	"🔒 尚未开通个人测试":                              "🔒 Personal testing not enabled",
 	"🔒 未授权 · 账号未注册\nTelegram ID：%s · 管理员可执行 %s": "🔒 Not authorized · account not registered\nTelegram ID: %s · admin can run %s",
@@ -658,6 +690,7 @@ var enDict = map[string]string{
 
 <b>📋 Tasks & reports</b>
 <code>/tasks</code>  Recent tasks, progress and reports; terminal cards support 1-tap retest, change-backend retest, and change-preset retest
+Tap Get report to retrieve missing pages without retesting. Check the chat first if delivery is uncertain.
 
 <b>⚙️ Preferences</b>
 <code>/settings</code>  Default test plan, default backends, report style, language, usage & execution params
@@ -666,7 +699,9 @@ var enDict = map[string]string{
 <b>👥 Group usage</b>
 <code>/test@bot</code> subscription  Auto-deletes source message and launches directly (also supports <code>/speed</code> <code>/uspeed</code> <code>/topo</code> <code>/re</code>)
 <code>/subinfo@bot</code> subscription  Check subscription traffic &amp; auto-delete source · <code>/checkslave@bot</code> check group backends
-<code>/invite@bot</code> [include] [exclude]  Private submission / test invite; reply to a member to target them
+<code>/invite@bot</code> [open] [include] [exclude]  Reply to invite a member or use open for a single claim.
+Omit the subscription to start an invite. Check the quota and audience, then submit in DM or the Mini App.
+Allowlists control eligibility. Private details block automatic group posts. Otherwise group settings, quota and instance defaults determine delivery.
 <code>@bot</code> subscription  Same as /test@bot; <code>@bot</code> alone starts a private submission invite
 
 Compatible commands: <code>/preview</code> <code>/preset</code> <code>/config</code> <code>/style</code> <code>/filter</code> <code>/params</code> <code>/rules</code> <code>/report</code> <code>/stop</code> <code>/cancel</code> <code>/whoami</code> <code>/link</code> <code>/invite</code>`,
@@ -754,7 +789,7 @@ Compatible commands: <code>/preview</code> <code>/preset</code> <code>/config</c
 	"✅ 已切换方案":                "✅ Preset updated",
 	"✅ 已提交":                  "✅ Submitted",
 	"✅ 此邀请已填写完成":             "✅ This invitation has already been submitted",
-	"✅ 确认开测":                 "✅ Confirm & start",
+	"✅ 开始测试":                 "✅ Start test",
 	"✍️ 开放邀请 · 填写中":          "✍️ Open invitation · Claimed",
 	"✖ 取消":                   "✖ Cancel",
 	"✖ 取消邀请":                 "✖ Cancel invite",
@@ -768,7 +803,7 @@ Compatible commands: <code>/preview</code> <code>/preset</code> <code>/config</c
 	"❓ 未找到方案：%s · 可直接发送 %s 并在卡片中点击「调整」切换": "❓ Preset not found: %s · send %s and tap Adjust on the card",
 	"个人额度 · 回群出图":            "Personal quota · Post report in group",
 	"个人额度 · 群内直出图":           "Personal quota · Direct group report",
-	"个人额度 · 私聊看图":            "Personal quota · DM report only",
+	"个人额度 · 私聊看图":        "Personal quota · View in DM",
 	"个人额度回群出图":               "Post personal-quota report in group",
 	"仅当前群成员可参与此邀请":           "Only current group members can use this invitation",
 	"仅本人提交":                  "Sponsor only",
@@ -1012,7 +1047,7 @@ Compatible commands: <code>/preview</code> <code>/preset</code> <code>/config</c
 
 	// --- T4: multi-thread speedtest, group lossless PNG & invite item picker ---
 	"🖼 群内发原图":                                            "🖼 Send PNG here",
-	"📤 发到本群":                                             "📤 Post to group",
+	"📤 公开到本群":                                             "📤 Publish to group",
 	"☑️ 自选检测项":                                           "☑️ Pick items",
 	"线程":                                                 "Threads",
 	"线程 %s":                                              "Threads %s",
@@ -1045,7 +1080,7 @@ Compatible commands: <code>/preview</code> <code>/preset</code> <code>/config</c
 	"⚠️ 自动发图失败 · 机器人缺少发图或发文件权限，授权后可点下方「群内发原图」补发":   "⚠️ Auto-report failed · Bot lacks permission to send images/files; grant permission then tap \"Send PNG here\"",
 	"机器人缺少发图或发文件权限":                                      "Bot lacks permission to send images or files",
 	"📬 自动发图受限流 · 第 %d 页稍后重试，也可点下方获取原图":                  "📬 Auto-report rate-limited · Page %d will retry, or tap below for full PNG",
-	"⚠️ 自动发图状态未确认 · 第 %d 页可点下方获取原图":                      "⚠️ Auto-report delivery unconfirmed · Tap below to get page %d",
+	"⚠️ 第 %d 页送达不确定，请先核对聊天记录再补发。":                "⚠️ Delivery of page %d is uncertain. Check this chat before requesting it again.",
 	"⚠️ 自动发图失败 · 第 %d 页未送达，可点下方获取原图":                    "⚠️ Auto-report failed · Page %d was not delivered; tap below for full PNG",
 	"⏳ 刚刚已发送过原图，请 %d 秒后再试":                              "⏳ Full PNG was just sent; please retry in %ds",
 	"⏳ 暂时无法核实群成员身份，请稍后再试":                                "⏳ Unable to verify group membership right now; please retry",

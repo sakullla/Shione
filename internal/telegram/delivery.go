@@ -153,7 +153,7 @@ func groupDeliveryFailureNote(l lang, state string, page int, err error) string 
 	case "pending":
 		return trf(l, "📬 自动发图受限流 · 第 %d 页稍后重试，也可点下方获取原图", page)
 	case "uncertain":
-		return trf(l, "⚠️ 自动发图状态未确认 · 第 %d 页可点下方获取原图", page)
+		return trf(l, "⚠️ 第 %d 页送达不确定，请先核对聊天记录再补发。", page)
 	default:
 		return trf(l, "⚠️ 自动发图失败 · 第 %d 页未送达，可点下方获取原图", page)
 	}
@@ -182,7 +182,7 @@ func (b *Bot) groupCardBody(ctx context.Context, d delivery, l lang, summary con
 			qPos, qLen = st.QueuePosition, st.QueueLength
 		}
 	}
-	body := b.withCardNotes(ctx, d, groupSummaryWithQueue(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, qPos, qLen, b.now()))
+	body := b.withCardNotes(ctx, d, d.groupProgress(l, summary, qPos, qLen, b.now()))
 	if !summary.State.Terminal() {
 		return body
 	}
@@ -199,12 +199,63 @@ func (b *Bot) groupCardBody(ctx context.Context, d delivery, l lang, summary con
 	return body
 }
 
-func (b *Bot) updateGroupCardFailure(ctx context.Context, d delivery, baseCard string, l lang, note string) {
-	if d.Chat >= 0 || d.Card <= 0 || note == "" {
-		return
+// recordPageFailure keeps the test outcome intact. A resumed upload may
+// encounter an uncertain page with no Go error. That still has to stop the
+// album, otherwise deliverOne would overwrite the receipt as sent.
+func (b *Bot) recordPageFailure(ctx context.Context, d delivery, baseCard string, l lang, page, total int, state string, delay time.Duration, cause error) error {
+	if state == "" {
+		state = "uncertain"
 	}
-	updated := baseCard + "\n" + note
-	keys, err := b.groupTaskKeys(ctx, d, true)
+	reason := fmt.Sprintf("第 %d 页待取", page)
+	if isTelegramPermissionError(cause) {
+		reason = "机器人缺少发图或发文件权限"
+	}
+	if err := b.recordDelivery(ctx, d, state, reason, b.now().Add(delay)); err != nil {
+		return errors.Join(err, cause)
+	}
+	if d.Card > 0 {
+		note := groupDeliveryFailureNote(l, state, page, cause)
+		if d.Chat > 0 {
+			switch {
+			case state == "uncertain":
+				note = trf(l, "⚠️ 第 %d 页送达不确定，请先核对聊天记录再补发。", page)
+			case state == "pending":
+				note = trf(l, "📬 第 %d 页暂未送达，稍后自动重试。", page)
+			case isTelegramPermissionError(cause):
+				note = tr(l, "⚠️ 自动发图失败 · 机器人缺少发图或发文件权限。恢复权限后点「获取报告」。")
+			default:
+				note = trf(l, "⚠️ 第 %d 页未送达，点「获取报告」重新获取，无需复测。", page)
+			}
+		}
+		if errors.Is(cause, control.ErrMembershipUnavailable) {
+			note = tr(l, "等待核实群成员身份")
+		}
+		if total > 1 {
+			var sent int
+			if b.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM tg_pages WHERE task=? AND chat=? AND state='sent' AND page<=?", d.Task, d.Chat, total).Scan(&sent) == nil {
+				note = trf(l, "原图已送达 %d/%d 页", sent, total) + "\n" + note
+			}
+		}
+		b.updateDeliveryCardFailure(ctx, d, baseCard+"\n"+note, l)
+	}
+	if cause == nil {
+		return fmt.Errorf("report page %d delivery remains %s", page, state)
+	}
+	return cause
+}
+
+func (b *Bot) updateDeliveryCardFailure(ctx context.Context, d delivery, updated string, l lang) {
+	var keys keyboard
+	var err error
+	if d.Chat < 0 {
+		keys, err = b.groupTaskKeys(ctx, d, true)
+	} else {
+		if b.checkPrivateReportAccess(ctx, d.Actor, d.Chat, d.Task) != nil {
+			return
+		}
+		sess := &session{Actor: d.Actor, TGID: d.TG, ChatID: d.Chat, Key: "personal", lang: l}
+		keys, err = b.keys(ctx, sess, b.taskChoices(ctx, d.Chat, d.Task, true, true))
+	}
 	if err != nil {
 		return
 	}
@@ -403,7 +454,7 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 					qPos, qLen = st.QueuePosition, st.QueueLength
 				}
 			}
-			body = groupSummaryWithQueue(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, qPos, qLen, b.now())
+			body = d.groupProgress(l, summary, qPos, qLen, b.now())
 			if summary.State.Terminal() && !groupImage && suppressReason != "" {
 				body += "\n" + tr(l, suppressReason)
 			}
@@ -415,6 +466,9 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 		if err == nil {
 			status = sv.TaskStatus
 			body = liveStatusView(l, sv, b.now())
+			if status.State.Terminal() && b.cfg.DisableAutoReport {
+				body += "\n" + tr(l, "已关闭自动发图，点「获取报告」查看原图。")
+			}
 		}
 	}
 	if err != nil {
@@ -514,42 +568,23 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 	if groupImage || (d.Kind == "private" || d.Kind == "monitor") && !b.cfg.DisableAutoReport {
 		res, err := b.ctrl.Result(ctx, d.Actor, d.Task)
 		if err != nil {
-			if d.Chat < 0 {
-				_ = b.recordDelivery(ctx, d, "failed", "第 1 页待取", b.now())
-				b.updateGroupCardFailure(ctx, d, card, l, groupDeliveryFailureNote(l, "failed", 1, err))
-			}
-			return err
+			return b.recordPageFailure(ctx, d, card, l, 1, 0, "failed", 0, err)
 		}
 		opts, size, total, err := b.reportOptions(ctx, d.Actor, res, l)
 		if err != nil {
-			if d.Chat < 0 {
-				_ = b.recordDelivery(ctx, d, "failed", "第 1 页待取", b.now())
-				b.updateGroupCardFailure(ctx, d, card, l, groupDeliveryFailureNote(l, "failed", 1, err))
-			}
-			return err
+			return b.recordPageFailure(ctx, d, card, l, 1, 0, "failed", 0, err)
 		}
 		if total <= 1 {
 			page, err := report.RenderPage(res.ResultSet, model.NewPage(0, size, len(res.NodeOrder)), opts)
 			if err != nil {
-				if d.Chat < 0 {
-					_ = b.recordDelivery(ctx, d, "failed", "第 1 页待取", b.now())
-					b.updateGroupCardFailure(ctx, d, card, l, groupDeliveryFailureNote(l, "failed", 1, err))
-				}
-				return err
+				return b.recordPageFailure(ctx, d, card, l, 1, total, "failed", 0, err)
 			}
-			state, delay, err := b.deliverPage(ctx, d, res, page)
+			state, delay, err := b.deliverPage(ctx, d, res, page, opts.SpeedUnit)
 			if err != nil || state != "sent" {
-				reason := fmt.Sprintf("第 %d 页待取", page.Index+1)
-				if isTelegramPermissionError(err) {
-					reason = "机器人缺少发图或发文件权限"
+				if err != nil && state == "sent" {
+					state = "uncertain"
 				}
-				if state != "" {
-					_ = b.recordDelivery(ctx, d, state, reason, b.now().Add(delay))
-				}
-				if d.Chat < 0 {
-					b.updateGroupCardFailure(ctx, d, card, l, groupDeliveryFailureNote(l, state, page.Index+1, err))
-				}
-				return err
+				return b.recordPageFailure(ctx, d, card, l, page.Index+1, total, state, delay, err)
 			}
 		} else {
 			if err := b.deliverPagesAlbum(ctx, d, res, opts, size, total, card, l); err != nil {
@@ -578,17 +613,7 @@ func (b *Bot) deliverPagesAlbum(ctx context.Context, d delivery, res control.Tas
 		item    mediaItem
 	}
 	recordPageFailure := func(pageNum int, state string, delay time.Duration, err error) error {
-		reason := fmt.Sprintf("第 %d 页待取", pageNum)
-		if isTelegramPermissionError(err) {
-			reason = "机器人缺少发图或发文件权限"
-		}
-		if state != "" {
-			_ = b.recordDelivery(ctx, d, state, reason, b.now().Add(delay))
-		}
-		if d.Chat < 0 {
-			b.updateGroupCardFailure(ctx, d, card, l, groupDeliveryFailureNote(l, state, pageNum, err))
-		}
-		return err
+		return b.recordPageFailure(ctx, d, card, l, pageNum, total, state, delay, err)
 	}
 	flush := func(batch []stagedPage, replyID int64) error {
 		if len(batch) == 0 {
@@ -618,6 +643,13 @@ func (b *Bot) deliverPagesAlbum(ctx context.Context, d delivery, res control.Tas
 				return qErr
 			}
 			if st != "sent" {
+				// This batch has not reached Telegram. Leave any earlier claims
+				// eligible for retry without touching the unconfirmed page.
+				for _, prev := range claimed {
+					if _, err := b.db.ExecContext(ctx, "UPDATE tg_pages SET state='pending' WHERE task=? AND chat=? AND page=? AND state='uncertain'", d.Task, d.Chat, prev.pageNum); err != nil {
+						return err
+					}
+				}
 				return recordPageFailure(sp.pageNum, st, time.UnixMilli(nextMs).Sub(b.now()), nil)
 			}
 		}
@@ -727,7 +759,7 @@ func (b *Bot) deliverPagesAlbum(ctx context.Context, d delivery, res control.Tas
 			item: mediaItem{
 				Filename: reportFilename(res, pageNum, page.Total),
 				Data:     page.PNG,
-				Caption:  reportCaption(l, res, page),
+				Caption:  reportCaption(l, res, page, opts.SpeedUnit),
 				AsPhoto:  asPhoto,
 			},
 		})
@@ -761,7 +793,7 @@ func (b *Bot) refreshPrivateTaskKeys(ctx context.Context, d delivery, body strin
 	_ = b.edit(ctx, d.Chat, d.Card, body, keys)
 }
 
-func (b *Bot) deliverPage(ctx context.Context, d delivery, res control.TaskResult, p report.PNGPage) (string, time.Duration, error) {
+func (b *Bot) deliverPage(ctx context.Context, d delivery, res control.TaskResult, p report.PNGPage, unit string) (string, time.Duration, error) {
 	page := p.Index + 1
 	// An uncertain page is never sent again by the background loop, even
 	// after a restart. A definite 429 response explicitly permits a retry.
@@ -792,7 +824,7 @@ func (b *Bot) deliverPage(ctx context.Context, d delivery, res control.TaskResul
 			state, delay = "pending", 10*time.Second
 		}
 	} else {
-		id, err = b.client.sendPageTo(ctx, d.Chat, reportFilename(res, page, p.Total), p.PNG, reportCaption(b.langOf(ctx, d.TG), res, p), d.Thread, d.Card)
+		id, err = b.client.sendPageTo(ctx, d.Chat, reportFilename(res, page, p.Total), p.PNG, reportCaption(b.langOf(ctx, d.TG), res, p, unit), d.Thread, d.Card)
 		if err != nil {
 			state, delay = deliveryFault(err)
 		}
@@ -834,19 +866,32 @@ func (b *Bot) checkDeliveryAccess(ctx context.Context, d delivery) error {
 	return nil
 }
 
+// Keep the funding source visible as the picker becomes a progress card.
+// Delivery policy is evaluated separately, including after policy changes.
+func (d delivery) groupProgress(l lang, summary control.TaskSummary, pos, length int, now time.Time) string {
+	quota := tr(l, "本群额度")
+	if d.Kind == "group_personal" {
+		quota = tr(l, "个人额度")
+	}
+	return groupSummaryWithQueue(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, pos, length, now, quota)
+}
+
 // groupSummary is the topic card body: counts only, never node names, inputs
 // or task IDs.
 func groupSummary(l lang, state model.TaskState, nodes, ok, failed int, p model.Progress, now time.Time) string {
 	return groupSummaryWithQueue(l, state, nodes, ok, failed, p, 0, 0, now)
 }
 
-func groupSummaryWithQueue(l lang, state model.TaskState, nodes, ok, failed int, p model.Progress, queuePos, queueLen int, now time.Time) string {
+func groupSummaryWithQueue(l lang, state model.TaskState, nodes, ok, failed int, p model.Progress, queuePos, queueLen int, now time.Time, quota ...string) string {
 	terminal := state.Terminal()
 	head := stateBadge(l, state)
 	var block []string
 	if !terminal && p.Total > 0 {
 		head = fmt.Sprintf("%s · %.0f%%", head, p.Percent())
 		block = append(block, progressBar(p.Percent()))
+	}
+	if len(quota) > 0 {
+		head += " · " + quota[0]
 	}
 	if qLine := queuePositionFact(l, state, queuePos, queueLen); qLine != "" {
 		block = append(block, qLine)
@@ -889,6 +934,9 @@ func (b *Bot) deliveryNote(ctx context.Context, l lang, actor, task string) stri
 		if reason != "" {
 			note += " · " + tr(l, reason)
 		}
+		if state == "uncertain" {
+			note += " · " + tr(l, "先核对聊天记录，再按需获取")
+		}
 		notes = append(notes, note)
 	}
 	if len(notes) == 0 {
@@ -917,7 +965,7 @@ func (b *Bot) sendSinglePage(ctx context.Context, s *session, task string, page 
 	if err := b.checkPrivateReportAccess(ctx, s.Actor, s.ChatID, task); err != nil {
 		return b.sessionErrorCard(ctx, s, err)
 	}
-	_, err = b.client.sendPage(ctx, s.ChatID, reportFilename(res, page, p.Total), p.PNG, reportCaption(l, res, p), s.replyTo)
+	_, err = b.client.sendPage(ctx, s.ChatID, reportFilename(res, page, p.Total), p.PNG, reportCaption(l, res, p, opts.SpeedUnit), s.replyTo)
 	if err != nil {
 		return b.reply(ctx, s.ChatID, "❌ 报告未送达，可再点「获取报告」")
 	}
@@ -977,7 +1025,7 @@ func (b *Bot) deliverReportPages(ctx context.Context, actor string, chatID, repl
 		batch = append(batch, mediaItem{
 			Filename: reportFilename(result, page.Index+1, page.Total),
 			Data:     page.PNG,
-			Caption:  reportCaption(l, result, page),
+			Caption:  reportCaption(l, result, page, opts.SpeedUnit),
 			AsPhoto:  asPhoto,
 		})
 		if len(batch) == maxMediaGroup || i+1 == total {
@@ -1054,12 +1102,23 @@ func reportFilename(r control.TaskResult, page, total int) string {
 	}
 	return fmt.Sprintf("Shione-Report-%s-%d.png", stamp, page)
 }
-func reportCaption(l lang, r control.TaskResult, p report.PNGPage) string {
+func reportCaption(l lang, r control.TaskResult, p report.PNGPage, units ...string) string {
 	summary := trf(l, "%d 个节点", len(r.NodeOrder))
 	if p.Total > 1 {
 		summary = trf(l, "%d 个节点 · 第 %d/%d 页", len(r.NodeOrder), p.Index+1, p.Total)
 	}
-	text := hb(stateBadge(l, r.State)) + " · " + summary
+	unit := model.SpeedUnitMBs
+	if len(units) != 0 {
+		unit = model.NormalizeSpeedUnit(units[0])
+	}
+	title, highlights := reportOverview(l, r.ResultSet, unit)
+	text := hb(stateBadge(l, r.State)+" · "+title) + " · " + summary
+	if highlights != "" {
+		if p.Total > 1 {
+			highlights = fact(l, "全报告", highlights)
+		}
+		text += "\n" + highlights
+	}
 	if r.State.Terminal() {
 		var facts []string
 		if r.StartedAt != nil && !r.GeneratedAt.Before(*r.StartedAt) {

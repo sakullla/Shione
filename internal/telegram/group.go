@@ -96,6 +96,7 @@ func mentionRoute(m *Message, rest string) string {
 // groupHelpLines lists the group commands; /help and usage notices share them.
 func groupHelpLines(l lang, name string) []string {
 	return []string{
+		tr(l, "不带订阅发起邀请，在私聊或工作台提交。请先核对额度和发图范围。"),
 		trf(l, "%s [#方案] [订阅]　发起测试（同样支持 /speed /uspeed /topo /re）", hcode("/test@"+name)),
 		trf(l, "%s 订阅链接　查询订阅流量并自动清理原消息", hcode("/subinfo@"+name)),
 		trf(l, "%s [关键词]　查看本群可见执行后端健康与延迟", hcode("/checkslave@"+name)),
@@ -398,9 +399,12 @@ func (b *Bot) launchDraftCard(ctx context.Context, s *session, ln launch) error 
 	}
 	where := tr(l, "确认后在原话题显示进度与摘要。")
 	if s.GroupID == "" {
-		where = tr(l, "确认后进度与报告在私聊查看。")
+		_, auto, _ := b.groupImagePolicy(ctx, delivery{Chat: ln.Chat, Kind: "group_personal"})
+		if !auto {
+			where = tr(l, "确认后进度与报告在私聊查看。")
+		}
 	}
-	text := hb(trf(l, "📝 群测试草稿 · %s", esc(name))) + "\n<blockquote>" + fact(l, "额度", esc(quotaLabel(l, s.GroupID))) + "</blockquote>\n" +
+	text := hb(trf(l, "📝 群测试草稿 · %s", esc(name))) + "\n<blockquote>" + fact(l, "额度", esc(b.inviteQuotaDisplay(ctx, l, ln.Chat, s.GroupID))) + "</blockquote>\n" +
 		tr(l, "发送订阅链接、节点或配置文件，确认后开测。") + "\n" + where
 	keys, err := b.keys(ctx, s, [][]choice{{{lblDiscardDraft, "launch-discard", ""}}})
 	if err != nil {

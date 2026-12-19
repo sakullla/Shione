@@ -453,16 +453,19 @@ func (b *Bot) startGroupInvite(ctx context.Context, m *Message, actor string, g 
 }
 
 func (b *Bot) startGroupInviteWithSeed(ctx context.Context, m *Message, actor string, g control.Group, l lang, inviteReply bool, rawArgs string, seed groupInviteSeed) error {
+	if looksImportable(rawArgs) {
+		if err := b.queueSensitiveDelete(ctx, m.Chat.ID, m.MessageID, m.From.ID); err != nil {
+			return err
+		}
+		_, err := b.client.sendCard(ctx, m.Chat.ID, m.ThreadID, tr(l, "❌ 请检查命令参数，订阅或配置请在私聊提交。"), nil)
+		return err
+	}
 	groupID := strconv.FormatInt(m.Chat.ID, 10)
 	quotaGroupID := groupID
 	var fallbackNotes []string
 	cat, err := b.ctrl.LightCatalog(ctx, actor, groupID, nil)
 	if err != nil {
-		var reqErr *control.RequestError
-		msg := esc(err.Error())
-		if errors.As(err, &reqErr) {
-			msg = localizeControlError(l, reqErr)
-		}
+		msg := groupLaunchError(l, err)
 		_, e := b.client.replyCard(ctx, m.Chat.ID, m.ThreadID, msg, nil, m.MessageID)
 		return e
 	}
@@ -635,11 +638,7 @@ func (b *Bot) startGroupInviteFromCallback(ctx context.Context, q *CallbackQuery
 	var fallbackNotes []string
 	cat, err := b.ctrl.LightCatalog(ctx, actor, groupID, nil)
 	if err != nil {
-		var reqErr *control.RequestError
-		msg := esc(err.Error())
-		if errors.As(err, &reqErr) {
-			msg = localizeControlError(l, reqErr)
-		}
+		msg := groupLaunchError(l, err)
 		_, e := b.client.sendCard(ctx, a.Chat, a.Thread, msg, nil)
 		return e
 	}
@@ -765,15 +764,31 @@ func (b *Bot) inviteCard(ctx context.Context, l launch, lg lang, recipient int64
 }
 
 func (b *Bot) inviteQuotaDisplay(ctx context.Context, l lang, chatID int64, groupID string) string {
-	if groupID != "" {
-		return tr(l, "本群额度")
+	if chatID >= 0 {
+		return quotaLabel(l, groupID)
 	}
-	if chatID < 0 {
-		if g, err := b.ctrl.Group(ctx, strconv.FormatInt(chatID, 10)); err == nil && g.Policy.DirectImageEnabled() {
+	kind := "group"
+	if groupID == "" {
+		kind = "group_personal"
+	}
+	public, auto, reason := b.groupImagePolicy(ctx, delivery{Chat: chatID, Kind: kind})
+	if !auto && reason == "" {
+		return quotaLabel(l, groupID) + " · " + tr(l, "发图策略待核实")
+	}
+	if groupID == "" {
+		if auto {
 			return tr(l, "个人额度 · 群内直出图")
 		}
+		return tr(l, "个人额度 · 私聊看图")
 	}
-	return tr(l, "个人额度 · 私聊看图")
+	switch {
+	case auto:
+		return tr(l, "本群额度 · 群内直出图")
+	case public:
+		return tr(l, "本群额度 · 群内按需发图")
+	default:
+		return tr(l, "本群额度 · 私聊看图")
+	}
 }
 
 func (b *Bot) invitePresetDisplay(l lang, inv inviteRecord) string {
@@ -953,7 +968,8 @@ func (b *Bot) renderGroupInviteCardWithPage(ctx context.Context, ln launch, inv 
 		if filterLine != "" {
 			lines = append(lines, filterLine)
 		}
-		text := hb(title) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>"
+		text := hb(title) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>\n" +
+			tr(lg, "请通过下方入口提交节点。仅发起人可调整或取消邀请。")
 
 		var keys keyboard
 		dmURL := "https://t.me/" + name + "?start=invite_" + inv.ID
@@ -2177,11 +2193,11 @@ func (b *Bot) previewClaimedInviteInput(ctx context.Context, inv inviteRecord, l
 		}
 	}
 	var (
-		cat                 control.CatalogView
-		items, backends     []string
-		params              *control.Params
+		cat                     control.CatalogView
+		items, backends         []string
+		params                  *control.Params
 		effKind, effID, effName string
-		err                 error
+		err                     error
 	)
 	if len(overrideBackends) > 0 {
 		cat, items, backends, params, effKind, effID, effName, err = b.resolveInviteExecution(ctx, ln, inv, opts.PresetKind, opts.PresetID, overrideBackends)
@@ -2381,7 +2397,7 @@ func (b *Bot) commitInviteDraft(ctx context.Context, id string, tg int64, name s
 		d := delivery{Task: status.TaskID, Actor: ln.Actor, TG: ln.TGID, Chat: ln.Chat, Thread: ln.Thread, Card: ln.Card, Kind: kind}
 		if summary, sumErr := b.ctrl.Summary(ctx, ln.Actor, status.TaskID); sumErr == nil {
 			sl := b.langOf(ctx, ln.TGID)
-			body := groupSummaryWithQueue(sl, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, status.QueuePosition, status.QueueLength, b.now())
+			body := d.groupProgress(sl, summary, status.QueuePosition, status.QueueLength, b.now())
 			if keys, kErr := b.groupTaskKeys(ctx, d, summary.State.Terminal()); kErr == nil && ln.Card > 0 {
 				unlockMsg := b.lockInviteCard(ln.Chat, ln.Card, inv.ID)
 				unlockCard := b.lockCard(d)
@@ -2567,6 +2583,7 @@ func (b *Bot) inviteGuidanceCard(ctx context.Context, actor string, tg int64, ln
 	lines := []string{
 		fact(lg, "来源群", esc(groupTitle)),
 		fact(lg, "发起人", esc(inv.SponsorName)),
+		fact(lg, "额度", esc(b.inviteQuotaDisplay(ctx, lg, ln.Chat, ln.GroupID))),
 		fact(lg, "方案", esc(b.invitePresetDisplay(lg, inv))),
 		fact(lg, "后端", esc(backendNamesSummary(cat, inv.Backends))),
 		fact(lg, "模式", esc(b.inviteModeDisplay(lg, inv))),
@@ -2610,6 +2627,7 @@ func (b *Bot) invitePreviewConfirmCard(ctx context.Context, actor string, tg int
 	}
 	lines := []string{
 		fact(lg, "节点", esc(nodeText)),
+		fact(lg, "额度", esc(b.inviteQuotaDisplay(ctx, lg, ln.Chat, ln.GroupID))),
 		fact(lg, "方案", esc(b.invitePresetDisplay(lg, inv))),
 		fact(lg, "后端", esc(backendNamesSummary(cat, inv.Backends))),
 		fact(lg, "模式", esc(b.inviteModeDisplay(lg, inv))),
@@ -3348,7 +3366,7 @@ func (b *Bot) sendInviteeSinglePage(ctx context.Context, sponsorActor string, in
 	if err != nil {
 		return err
 	}
-	_, err = b.client.sendPage(ctx, inviteeChat, reportFilename(res, page, p.Total), p.PNG, reportCaption(lg, res, p), replyTo)
+	_, err = b.client.sendPage(ctx, inviteeChat, reportFilename(res, page, p.Total), p.PNG, reportCaption(lg, res, p, opts.SpeedUnit), replyTo)
 	if err != nil {
 		return b.reply(ctx, inviteeChat, tr(lg, "❌ 报告未送达，可稍后再试"))
 	}
@@ -3407,7 +3425,7 @@ func (b *Bot) sendInviteeAllPages(ctx context.Context, sponsorActor string, invi
 		batch = append(batch, mediaItem{
 			Filename: reportFilename(res, p.Index+1, p.Total),
 			Data:     p.PNG,
-			Caption:  reportCaption(lg, res, p),
+			Caption:  reportCaption(lg, res, p, opts.SpeedUnit),
 			AsPhoto:  asPhoto,
 		})
 		if len(batch) == maxMediaGroup || i+1 == total {

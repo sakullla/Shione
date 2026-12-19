@@ -370,7 +370,7 @@ func (b *Bot) buildDirectRequest(ctx context.Context, actor, groupID string, inp
 	}
 	notes, err := applyTestOverrides(l, cat, &req, launch.Overrides)
 	if err != nil {
-		return req, cat, nil, err
+		return req, cat, nil, &testArgsError{msg: err.Error()}
 	}
 	if launch.Preset != "" {
 		resolved := resolvePresetToken(cat, launch.Preset)
@@ -413,7 +413,7 @@ func (b *Bot) baseDirectRequest(ctx context.Context, actor, groupID string, inpu
 	if presetToken != "" {
 		resolved := resolvePresetToken(cat, presetToken)
 		if !resolved.Found {
-			return control.SubmitRequest{}, cat, errors.New(trf(l, "❓ 未找到方案：%s · 发送 /preset 查看可用方案", presetToken))
+			return control.SubmitRequest{}, cat, &testArgsError{msg: trf(l, "❓ 未找到方案：%s · 发送 /preset 查看可用方案", presetToken)}
 		}
 		if resolved.Kind == "quick" {
 			req.Items = append([]string(nil), resolved.Quick.Items...)
@@ -763,7 +763,15 @@ func (b *Bot) directLaunch(ctx context.Context, sess *session, input control.Inp
 	}
 	sess.PerNodeLimit = req.PerNodeLimit
 	populateSessionPickPreset(sess, cat, launch.Preset, req.RuleID)
-	if len(sess.Backends) == 0 && (req.RuleID == "" || !ruleHasBackends(cat, req.RuleID)) && needsManualBackendPick(cat) {
+	// The controller can auto-select the sole online backend even when
+	// a different default was pinned. Ask before changing that choice.
+	usesDefault := len(launch.Overrides.Backends) == 0 && !ruleHasBackends(cat, req.RuleID)
+	pinnedOffline := usesDefault && len(selectedBackendsOfflineNames(cat.Backends, cat.DefaultBackendsPinned)) > 0
+	if pinnedOffline || (len(sess.Backends) == 0 && usesDefault && needsManualBackendPick(cat)) {
+		if pinnedOffline {
+			sess.Backends = filterOnlineBackends(cat.DefaultBackendsPinned, cat.Backends)
+			sess.PickMulti = len(cat.DefaultBackendsPinned) > 1
+		}
 		if launch.Overrides.Thread > 0 {
 			sess.PendingThread = launch.Overrides.Thread
 		}
@@ -892,19 +900,26 @@ func backendPagerRow(page, totalPages int, cmd, valuePrefix string) []choice {
 // in-place quick preset switching; tapping an online backend starts the test
 // immediately in single mode, or toggles multi-backend comparison when
 // max_backends > 1.
-func (b *Bot) directBackendPickCard(ctx context.Context, sess *session, cat control.CatalogView, directRun bool) error {
+func (b *Bot) directBackendPickCard(ctx context.Context, sess *session, cat control.CatalogView, directRun bool, notices ...string) error {
 	l := sess.lang
 	limit := maxBackendsOf(cat)
-	if limit <= 1 {
+	var lines []string
+	for _, note := range notices {
+		if note != "" {
+			lines = append(lines, note)
+		}
+	}
+	if sess.PickMulti {
+		selected := filterOnlineBackends(sess.Backends, cat.Backends)
+		if len(selected) != len(sess.Backends) || len(selected) > limit {
+			lines = append(lines, tr(l, "⚠️ 后端可用性或上限已变化，请核对选择后再开始。"))
+		}
+		sess.Backends = selected[:min(limit, len(selected))]
+	}
+	if !directRun || limit <= 1 {
 		sess.PickMulti = false
 	}
 	online := onlineBackends(cat)
-	if sess.PickMulti {
-		sess.Backends = filterOnlineBackends(sess.Backends, cat.Backends)
-		if len(sess.Backends) > limit {
-			sess.Backends = sess.Backends[:limit]
-		}
-	}
 	if scoped := filterOnlineBackends(sess.Backends, cat.Backends); len(scoped) > 0 {
 		if scopedCat, cErr := b.ctrl.LightCatalog(ctx, sess.Actor, sess.GroupID, scoped); cErr == nil {
 			cat = scopedCat
@@ -928,13 +943,16 @@ func (b *Bot) directBackendPickCard(ctx context.Context, sess *session, cat cont
 		facts = append(facts, fact(l, "已选后端", esc(selText)))
 	}
 
-	var lines []string
-	if len(cat.DefaultBackendsPinned) > 0 {
+	if len(selectedBackendsOfflineNames(cat.Backends, cat.DefaultBackendsPinned)) > 0 {
 		lines = append(lines, tr(l, "⚠️ 默认测速后端当前离线，请手动选择在线后端。"))
 	}
 	switch {
+	case len(online) == 0:
+		lines = append(lines, tr(l, "🔴 当前没有可用的在线后端"))
 	case sess.PickMulti:
 		lines = append(lines, trf(l, "勾选 1–%d 个在线后端对比测速，选好后点击下方开始测试：", limit))
+	case !directRun:
+		lines = append(lines, tr(l, "选择在线后端后预览，再确认开测。"))
 	case limit > 1:
 		lines = append(lines, tr(l, "点选在线后端立即单测，或切换多选对比："))
 	default:
@@ -942,7 +960,11 @@ func (b *Bot) directBackendPickCard(ctx context.Context, sess *session, cat cont
 	}
 
 	var rows [][]choice
-	rows = append(rows, quickPresetSwitchRows(l, cat, sess.PickPresetKind, sess.PickPresetID, "pick-direct-preset", "")...)
+	if len(online) == 0 {
+		rows = append(rows, []choice{{lblRefresh, "pick-backend-page", map[bool]string{true: "1|0", false: "0|0"}[directRun]}})
+	} else if directRun {
+		rows = append(rows, quickPresetSwitchRows(l, cat, sess.PickPresetKind, sess.PickPresetID, "pick-direct-preset", "")...)
+	}
 
 	var row []choice
 	for _, bk := range pageSlice {
@@ -974,7 +996,7 @@ func (b *Bot) directBackendPickCard(ctx context.Context, sess *session, cat cont
 	if nav := backendPagerRow(curPage, totalPages, "pick-backend-page", map[bool]string{true: "1", false: "0"}[directRun]); len(nav) > 0 {
 		rows = append(rows, nav)
 	}
-	if limit > 1 {
+	if directRun && len(online) > 0 && limit > 1 {
 		if sess.PickMulti {
 			if len(sess.Backends) > 0 {
 				rows = append(rows, []choice{{trf(l, "🚀 开始测试（%d）", len(sess.Backends)), "pick-direct-start", ""}})
@@ -1040,8 +1062,24 @@ func (b *Bot) directLaunchWithSession(ctx context.Context, sess *session) error 
 		return b.noInputCard(ctx, sess)
 	}
 	if len(sess.Backends) > 0 {
-		// Keep a stale selection within the visible backends and the limit.
-		_, _ = b.selectBackends(ctx, sess, true)
+		// A stale explicit choice cannot authorize a different backend or a
+		// smaller comparison. Keep the input and ask the user to choose again.
+		cat, err := b.ctrl.LightCatalog(ctx, sess.Actor, sess.GroupID, nil)
+		if err != nil {
+			return b.sessionErrorCard(ctx, sess, err)
+		}
+		if sess.PickPresetKind == "rule" && !slices.ContainsFunc(cat.Rules, func(r control.Rule) bool { return r.ID == sess.PickPresetID }) {
+			return b.directBackendPickCard(ctx, sess, cat, true, tr(sess.lang, "⌛ 规则已不存在，请先切换方案。"))
+		}
+		online := filterOnlineBackends(sess.Backends, cat.Backends)
+		if len(online) != len(sess.Backends) || len(online) > maxBackendsOf(cat) {
+			sess.PickMulti = len(sess.Backends) > 1
+			if !sess.PickMulti {
+				sess.Backends = nil
+				return b.directBackendPickCard(ctx, sess, cat, true, tr(sess.lang, "🔴 该测速后端当前离线或不可用，请重新选择。"))
+			}
+			return b.directBackendPickCard(ctx, sess, cat, true)
+		}
 	}
 	params := sess.Params
 	if sess.PendingThread > 0 && len(sess.Backends) > 0 {

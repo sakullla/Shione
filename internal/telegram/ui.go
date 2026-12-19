@@ -1744,7 +1744,8 @@ func formatHomeDashboard(l lang, info accessInfo, cat control.CatalogView, hasCa
 		}
 		lines = append(lines, "<blockquote>"+strings.Join(summary, "\n")+"</blockquote>")
 	}
-	lines = append(lines, trf(l, "直接发送订阅链接、分享链接或配置文件即可立即开测；前导 %s 可临时切换方案，%s 可先预检节点。", hcode(tr(l, "#方案")), hcode("/preview")))
+	lines = append(lines, tr(l, "直接发送订阅链接、分享链接或配置文件即可立即开测。"),
+		trf(l, "先预检 %s · 临时换方案 %s", hcode(tr(l, "/preview 订阅链接")), hcode(tr(l, "#方案 订阅链接"))))
 	return strings.Join(lines, "\n")
 }
 
@@ -1942,6 +1943,7 @@ const helpZH = `<b>❓ 汐音 · 使用帮助</b>
 
 <b>📋 任务与报告</b>
 <code>/tasks</code>　最近任务、进度与报告；终态卡支持一键复测、换后端重测与换方案重测
+原图未送达时点「获取报告」，无需复测。送达不确定时先核对聊天记录。
 
 <b>⚙️ 偏好与设置</b>
 <code>/settings</code>　默认测试方案、默认后端、报告样式、语言、用量与执行参数
@@ -1950,7 +1952,9 @@ const helpZH = `<b>❓ 汐音 · 使用帮助</b>
 <b>👥 群组用法</b>
 <code>/test@机器人</code> 订阅　自动清理源消息并直接开测（同样支持 <code>/speed</code> <code>/uspeed</code> <code>/topo</code> <code>/re</code>）
 <code>/subinfo@机器人</code> 订阅　查询订阅流量并自动清理原消息 · <code>/checkslave@机器人</code> 体检群内后端
-<code>/invite@机器人</code> [包含] [排除]　隐私提交 / 邀请测试；回复成员可定向邀请
+<code>/invite@机器人</code> [open] [包含] [排除]　回复成员可定向邀请，open 供一人领取
+不带订阅发起邀请，在私聊或工作台提交。请先核对额度和发图范围。
+白名单控制使用资格。私密详情禁止自动群发，其他情况按群直出、额度和实例设置发图。
 <code>@机器人</code> 订阅　同 /test@机器人；只发 <code>@机器人</code> 即发起隐私提交邀请
 
 兼容命令：<code>/preview</code> <code>/preset</code> <code>/config</code> <code>/style</code> <code>/filter</code> <code>/params</code> <code>/rules</code> <code>/report</code> <code>/stop</code> <code>/cancel</code> <code>/whoami</code> <code>/link</code> <code>/invite</code>`

@@ -359,7 +359,7 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 		}
 		var argErr *testArgsError
 		if errors.As(e, &argErr) {
-			return say(esc(argErr.Error()))
+			return say(groupLaunchError(l, argErr))
 		}
 		return say(tr(l, "❌ 无法读取配置文件，请重试或私聊发送"))
 	}
@@ -766,11 +766,12 @@ func (b *Bot) home(ctx context.Context, s *session) error {
 		{{lblTasks, "history", ""}, {lblSettings, "settings", ""}},
 		{{lblAccount, "usage", ""}, {lblHelp, "help", ""}},
 	}
-	if (s.Input != nil || s.DraftID != "") && s.TaskID == "" {
-		rows = append(rows, []choice{{lblDraft, "preview", ""}})
-	}
 	cat, catErr := b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, nil)
 	text := formatHomeDashboard(l, info, cat, catErr == nil)
+	if (s.Input != nil || s.DraftID != "") && s.TaskID == "" {
+		rows = append([][]choice{{{lblDraft, "preview", ""}}}, rows...)
+		text += "\n" + trf(l, "有未提交的草稿。继续可复用输入，发送 %s 将清除草稿。", hcode("/cancel"))
+	}
 	keys, err := b.keys(ctx, s, rows)
 	if err != nil {
 		return err

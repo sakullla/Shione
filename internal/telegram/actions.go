@@ -751,11 +751,11 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		if s.Input == nil && s.DraftID == "" {
 			err = b.noInputCard(ctx, s)
 		} else {
-			list, lErr := b.ctrl.ScopedBackends(ctx, s.Actor, s.GroupID)
-			if lErr != nil {
-				err = lErr
-			} else if !slices.ContainsFunc(list, func(v control.BackendView) bool { return v.ID == a.Value && v.State != model.BackendOffline }) {
-				err = b.card(ctx, s, tr(l, "🔴 该测速后端当前离线或不可用，请重新选择。"), navRow(homeChoice()))
+			cat, cErr := b.ctrl.LightCatalog(ctx, s.Actor, s.GroupID, nil)
+			if cErr != nil {
+				err = cErr
+			} else if !slices.ContainsFunc(cat.Backends, func(v control.BackendView) bool { return v.ID == a.Value && v.State != model.BackendOffline }) {
+				err = b.directBackendPickCard(ctx, s, cat, true, tr(l, "🔴 该测速后端当前离线或不可用，请重新选择。"))
 			} else {
 				s.Backends = []string{a.Value}
 				s.PickMulti = false
@@ -770,8 +770,10 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 			if cErr != nil {
 				err = cErr
 			} else {
+				notice := tr(l, "当前后端不支持此方案，已保留原选择。")
 				for _, qp := range cat.QuickPresets {
 					if qp.ID == a.Value && len(qp.Items) > 0 {
+						notice = ""
 						s.Items = slices.Clone(qp.Items)
 						s.ItemsKnown = true
 						if qp.SortBy != "" {
@@ -781,7 +783,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 						break
 					}
 				}
-				err = b.directBackendPickCard(ctx, s, cat, true)
+				err = b.directBackendPickCard(ctx, s, cat, true, notice)
 			}
 		}
 	case "pick-backend-multi":
@@ -860,6 +862,11 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 				err = cErr
 			} else {
 				online := filterOnlineBackends(s.Backends, cat.Backends)
+				if len(online) != len(s.Backends) || len(online) > maxBackendsOf(cat) {
+					b.answerAsync(ctx, q.ID)
+					err = b.directBackendPickCard(ctx, s, cat, true)
+					break
+				}
 				if len(online) == 0 {
 					return toast("🖥 请至少选择 1 个在线后端")
 				}
@@ -1223,9 +1230,9 @@ func (b *Bot) inviteeGroupTaskAction(ctx context.Context, q *CallbackQuery, a ac
 	if optErr != nil {
 		total = 1
 	}
-	toastText := tr(l, "📬 已发送到你的私聊")
+	toastText := tr(l, "📬 正在发送到你的私聊")
 	if total > 1 {
-		toastText = trf(l, "📬 已发送第 1/%d 页到私聊，可在私聊获取其余页", total)
+		toastText = trf(l, "📬 正在发送第 1/%d 页，其他页可在私聊获取", total)
 	}
 	if err := b.answer(ctx, q.ID, toastText); err != nil {
 		return err
@@ -1355,7 +1362,7 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 				}
 				d := delivery{Task: st.TaskID, Actor: actor, TG: a.TGID, Chat: a.Chat, Thread: a.Thread, Kind: retestKind}
 				if summary, sumErr := b.ctrl.Summary(ctx, actor, st.TaskID); sumErr == nil {
-					body := groupSummaryWithQueue(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, st.QueuePosition, st.QueueLength, b.now())
+					body := d.groupProgress(l, summary, st.QueuePosition, st.QueueLength, b.now())
 					keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
 					if keyErr == nil {
 						unlock := b.lockCard(d)
@@ -1392,9 +1399,9 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 		if optErr != nil {
 			total = 1
 		}
-		toastText := tr(l, "📬 已发送到你的私聊")
+		toastText := tr(l, "📬 正在发送到你的私聊")
 		if total > 1 {
-			toastText = trf(l, "📬 已发送第 1/%d 页到私聊，可在私聊获取其余页", total)
+			toastText = trf(l, "📬 正在发送第 1/%d 页，其他页可在私聊获取", total)
 		}
 		if err := b.answer(ctx, q.ID, toastText); err != nil {
 			return err
@@ -1517,6 +1524,34 @@ func (b *Bot) handleGroupReportDoc(ctx context.Context, q *CallbackQuery, a acti
 		clearCooldown()
 		return toast("❌ 暂时无法获取报告")
 	}
+	// The upload can wait for a delivery slot, rendering or an earlier
+	// batch. Recheck the current audience before every network request.
+	clickerTG := strconv.FormatInt(q.From.ID, 10)
+	accessChanged := errors.New("group report access changed")
+	checkUpload := func(sendCtx context.Context) error {
+		sponsorTG := strconv.FormatInt(a.TGID, 10)
+		current, err := b.ctrl.ResolveTelegram(sendCtx, sponsorTG)
+		if err != nil || current != a.Actor {
+			return accessChanged
+		}
+		sendCtx = b.withMembershipLookup(sendCtx, groupID, sponsorTG)
+		group, err := b.ctrl.RequireGroup(sendCtx, a.Actor, groupID, false)
+		if err != nil {
+			return accessChanged
+		}
+		if !publish && (group.Policy.PrivateDetails || isPersonalGroupTask && !group.Policy.DirectImageEnabled()) {
+			return accessChanged
+		}
+		member, err := b.membership(sendCtx, groupID, clickerTG)
+		if err != nil || !member.Member {
+			return accessChanged
+		}
+		scope, err := b.ctrl.ResultGroupID(sendCtx, a.Actor, a.Value)
+		if err != nil || scope != status.GroupID {
+			return accessChanged
+		}
+		return nil
+	}
 	sendGroupDocs := func(sendCtx context.Context, replyID int64) error {
 		const maxMediaGroup = 10
 		if total <= 1 {
@@ -1524,7 +1559,10 @@ func (b *Bot) handleGroupReportDoc(ctx context.Context, q *CallbackQuery, a acti
 			if renderErr != nil {
 				return renderErr
 			}
-			_, sendErr := b.client.sendDocumentTo(sendCtx, a.Chat, reportFilename(res, 1, firstPage.Total), firstPage.PNG, reportCaption(l, res, firstPage), a.Thread, replyID)
+			if err := checkUpload(sendCtx); err != nil {
+				return err
+			}
+			_, sendErr := b.client.sendDocumentTo(sendCtx, a.Chat, reportFilename(res, 1, firstPage.Total), firstPage.PNG, reportCaption(l, res, firstPage, opts.SpeedUnit), a.Thread, replyID)
 			return sendErr
 		}
 		batch := make([]mediaItem, 0, min(total, maxMediaGroup))
@@ -1533,6 +1571,9 @@ func (b *Bot) handleGroupReportDoc(ctx context.Context, q *CallbackQuery, a acti
 				return nil
 			}
 			if len(batch) >= 2 {
+				if err := checkUpload(sendCtx); err != nil {
+					return err
+				}
 				if _, err := b.client.sendMediaGroup(sendCtx, a.Chat, batch, a.Thread, replyID); err == nil {
 					clear(batch)
 					batch = batch[:0]
@@ -1546,6 +1587,9 @@ func (b *Bot) handleGroupReportDoc(ctx context.Context, q *CallbackQuery, a acti
 				}
 			}
 			for _, item := range batch {
+				if err := checkUpload(sendCtx); err != nil {
+					return err
+				}
 				if _, sErr := b.client.sendDocumentTo(sendCtx, a.Chat, item.Filename, item.Data, item.Caption, a.Thread, replyID); sErr != nil {
 					return sErr
 				}
@@ -1563,7 +1607,7 @@ func (b *Bot) handleGroupReportDoc(ctx context.Context, q *CallbackQuery, a acti
 			batch = append(batch, mediaItem{
 				Filename: reportFilename(res, page.Index+1, page.Total),
 				Data:     page.PNG,
-				Caption:  reportCaption(l, res, page),
+				Caption:  reportCaption(l, res, page, opts.SpeedUnit),
 				AsPhoto:  false,
 			})
 			if len(batch) == maxMediaGroup || i+1 == total {
@@ -1573,6 +1617,19 @@ func (b *Bot) handleGroupReportDoc(ctx context.Context, q *CallbackQuery, a acti
 			}
 		}
 		return nil
+	}
+	sendFailure := func(err error) string {
+		switch {
+		case errors.Is(err, accessChanged):
+			return toastGroupChanged
+		case isTelegramPermissionError(err):
+			return "🚫 机器人缺少在本群发送文件的权限，请授权后重试，或点击「私聊看原图」/ 工作台查看"
+		}
+		state, _ := deliveryFault(err)
+		if state == "uncertain" {
+			return "⚠️ 原图送达不确定，请先核对聊天记录再补发。"
+		}
+		return "❌ 群内发送原图失败，请稍后重试或点击「私聊看原图」查看"
 	}
 	if isAsyncDelivery(ctx) {
 		var ack string
@@ -1593,9 +1650,7 @@ func (b *Bot) handleGroupReportDoc(ctx context.Context, q *CallbackQuery, a acti
 		return b.offloadDelivery(ctx, func(bgCtx context.Context) error {
 			if sendErr := sendGroupDocs(bgCtx, replyMsgID); sendErr != nil {
 				clearCooldown()
-				if isTelegramPermissionError(sendErr) {
-					_, _ = b.client.replyCard(bgCtx, a.Chat, a.Thread, tr(l, "🚫 机器人缺少在本群发送文件的权限，请授权后重试，或点击「私聊看原图」/ 工作台查看"), nil, replyMsgID)
-				}
+				_, _ = b.client.replyCard(bgCtx, a.Chat, a.Thread, tr(l, sendFailure(sendErr)), nil, replyMsgID)
 				return sendErr
 			}
 			return nil
@@ -1603,10 +1658,7 @@ func (b *Bot) handleGroupReportDoc(ctx context.Context, q *CallbackQuery, a acti
 	}
 	if sendErr := sendGroupDocs(ctx, q.Message.MessageID); sendErr != nil {
 		clearCooldown()
-		if isTelegramPermissionError(sendErr) {
-			return toast("🚫 机器人缺少在本群发送文件的权限，请授权后重试，或点击「私聊看原图」/ 工作台查看")
-		}
-		return toast("❌ 群内发送原图失败，请稍后重试或点击「私聊看原图」查看")
+		return toast(sendFailure(sendErr))
 	}
 	if total > 1 {
 		return b.answer(ctx, q.ID, trf(l, "🖼 正在发送 %d 页无损原图到本群", total))

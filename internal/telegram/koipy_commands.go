@@ -740,7 +740,7 @@ func (b *Bot) handleGroupQuickRetest(ctx context.Context, m *Message, actor, gro
 		d := delivery{Task: st.TaskID, Actor: actor, TG: m.From.ID, Chat: m.Chat.ID, Thread: m.ThreadID, Kind: retestKind}
 		_ = b.setCardNotes(ctx, d, notes)
 		if summary, sumErr := b.ctrl.Summary(ctx, actor, st.TaskID); sumErr == nil {
-			body := withNotes(groupSummaryWithQueue(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, st.QueuePosition, st.QueueLength, b.now()), notes)
+			body := withNotes(d.groupProgress(l, summary, st.QueuePosition, st.QueueLength, b.now()), notes)
 			keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
 			if keyErr == nil {
 				unlock := b.lockCard(d)

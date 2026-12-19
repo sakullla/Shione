@@ -77,6 +77,24 @@ type testArgsError struct{ msg string }
 
 func (e *testArgsError) Error() string { return e.msg }
 
+// Group cards may show localized argument errors and known control failures,
+// never raw file, transport, database or subscription errors.
+func groupLaunchError(l lang, err error) string {
+	var argErr *testArgsError
+	var reqErr *control.RequestError
+	text := tr(l, toastRetryLater)
+	switch {
+	case errors.As(err, &argErr):
+		text = esc(argErr.Error())
+	case errors.As(err, &reqErr):
+		text = localizeControlError(l, reqErr)
+	}
+	if looksImportable(text) {
+		return tr(l, "❌ 请检查命令参数，订阅或配置请在私聊提交。")
+	}
+	return text
+}
+
 func decodeStagedGroupInput(raw string) (stagedGroupInput, error) {
 	var staged stagedGroupInput
 	if err := json.Unmarshal([]byte(raw), &staged); err == nil && (staged.Input.Value != "" || staged.Input.Kind != "" || staged.Preset != "") {
@@ -224,11 +242,7 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 	req, cat, notes, err := b.buildDirectRequest(ctx, l.Actor, l.GroupID, staged.Input, staged.launch(), lg)
 	if err != nil {
 		cleanErr := cleanupSource(staged.DeletedQueued)
-		var reqErr *control.RequestError
-		msgText := esc(err.Error())
-		if errors.As(err, &reqErr) {
-			msgText = localizeControlError(lg, reqErr)
-		}
+		msgText := groupLaunchError(lg, err)
 		return errors.Join(cleanErr, b.edit(ctx, l.Chat, l.Card, msgText, nil))
 	}
 	req.ContinuationID = l.ID
@@ -244,7 +258,7 @@ func (b *Bot) acceptGroupSource(ctx context.Context, l launch, id string, lg lan
 			d := delivery{Task: status.TaskID, Actor: l.Actor, TG: l.TGID, Chat: l.Chat, Thread: l.Thread, Card: l.Card, Kind: kind}
 			_ = b.setCardNotes(ctx, d, notes)
 			if summary, sumErr := b.ctrl.Summary(ctx, l.Actor, status.TaskID); sumErr == nil {
-				body := withNotes(groupSummaryWithQueue(lg, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, status.QueuePosition, status.QueueLength, b.now()), notes)
+				body := withNotes(d.groupProgress(lg, summary, status.QueuePosition, status.QueueLength, b.now()), notes)
 				keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
 				if keyErr == nil {
 					unlock := b.lockCard(d)
@@ -377,10 +391,7 @@ func (b *Bot) editGroupConfirmLink(ctx context.Context, l launch, lg lang, nodes
 	if b.cfg.MiniAppName != "" {
 		key = append(key, []button{{Text: tr(lg, lblAppContinue), URL: miniAppURL(name, b.cfg.MiniAppName, "launch_"+l.ID)}})
 	}
-	scope := tr(lg, "进度与报告在私聊查看")
-	if l.GroupID != "" {
-		scope = tr(lg, "进度与摘要显示在本话题")
-	}
+	scope := b.inviteQuotaDisplay(ctx, lg, l.Chat, l.GroupID)
 	lines := []string{hb(trf(lg, "✅ 已接收 %d 个节点，请在私聊确认", nodes))}
 	if hint != "" {
 		lines = append(lines, hint)
@@ -638,10 +649,7 @@ func (b *Bot) launchDirectGroupInput(ctx context.Context, m *Message, actor, quo
 			}
 			return b.stageAndSendGroupSourceCard(ctx, m, actor, source, staged, l)
 		}
-		msgText := esc(err.Error())
-		if errors.As(err, &reqErr) {
-			msgText = localizeControlError(l, reqErr)
-		}
+		msgText := groupLaunchError(l, err)
 		_, e := b.client.sendCard(ctx, m.Chat.ID, m.ThreadID, msgText, nil)
 		return e
 	}
@@ -680,7 +688,7 @@ func (b *Bot) launchDirectGroupInput(ctx context.Context, m *Message, actor, quo
 			d := delivery{Task: status.TaskID, Actor: actor, TG: m.From.ID, Chat: m.Chat.ID, Thread: m.ThreadID, Kind: kind}
 			_ = b.setCardNotes(ctx, d, allNotes)
 			if summary, sumErr := b.ctrl.Summary(ctx, actor, status.TaskID); sumErr == nil {
-				body := withNotes(groupSummaryWithQueue(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, status.QueuePosition, status.QueueLength, b.now()), allNotes)
+				body := withNotes(d.groupProgress(l, summary, status.QueuePosition, status.QueueLength, b.now()), allNotes)
 				keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
 				if keyErr == nil {
 					unlock := b.lockCard(d)
@@ -737,11 +745,7 @@ func (b *Bot) launchDirectGroupInput(ctx context.Context, m *Message, actor, quo
 	staged.StoredNotes = allNotes
 	hint := b.directBlockHint(l, submitErr)
 	if hint == "" {
-		if errors.As(submitErr, &reqErr) {
-			hint = localizeControlError(l, reqErr)
-		} else {
-			hint = esc(submitErr.Error())
-		}
+		hint = groupLaunchError(l, submitErr)
 	}
 	staged.BlockHint = hint
 	if staged.ValidCount == 0 {
@@ -1284,10 +1288,7 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 					}
 					return b.edit(ctx, a.Chat, q.Message.MessageID, text, keys)
 				}
-				msgText := esc(err.Error())
-				if errors.As(err, &reqErr) {
-					msgText = localizeControlError(l, reqErr)
-				}
+				msgText := groupLaunchError(l, err)
 				b.answerAsync(ctx, q.ID)
 				return errors.Join(cleanupSource(), b.edit(ctx, a.Chat, q.Message.MessageID, msgText, nil))
 			}
@@ -1306,7 +1307,7 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 				d := delivery{Task: status.TaskID, Actor: actor, TG: a.TGID, Chat: a.Chat, Thread: a.Thread, Card: q.Message.MessageID, Kind: kind}
 				_ = b.setCardNotes(ctx, d, allNotes)
 				if summary, sumErr := b.ctrl.Summary(ctx, actor, status.TaskID); sumErr == nil {
-					body := withNotes(groupSummaryWithQueue(l, summary.State, summary.Nodes, summary.Successful, summary.Failed, summary.Progress, status.QueuePosition, status.QueueLength, b.now()), allNotes)
+					body := withNotes(d.groupProgress(l, summary, status.QueuePosition, status.QueueLength, b.now()), allNotes)
 					keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
 					if keyErr == nil {
 						unlock := b.lockCard(d)
@@ -1364,11 +1365,7 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 		populateStagedFromRequest(&staged, req, cat)
 		hint := b.directBlockHint(l, submitErr)
 		if hint == "" {
-			if errors.As(submitErr, &reqErr) {
-				hint = localizeControlError(l, reqErr)
-			} else {
-				hint = esc(submitErr.Error())
-			}
+			hint = groupLaunchError(l, submitErr)
 		}
 		staged.BlockHint = hint
 		if err := b.saveGroupSource(ctx, a.Chat, sourceID, staged); err != nil {
@@ -1413,6 +1410,11 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 			return err
 		}
 		if raw == "" {
+			// The original card may now carry a submitted task. An old
+			// backend button must never turn it back into an expiry notice.
+			if b.isDeliveryCard(ctx, a.Chat, q.Message.MessageID) {
+				return toast("✅ 任务已受理，进度见当前卡片")
+			}
 			b.answerAsync(ctx, q.ID)
 			return b.closeGroupCard(ctx, a.Chat, q.Message.MessageID, b.expiredSourceText(ctx, l))
 		}

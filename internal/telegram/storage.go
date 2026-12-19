@@ -419,11 +419,9 @@ func (b *Bot) chooseGroup(ctx context.Context, l launch, kind, recipient string,
 	if _, err := b.ctrl.RequireGroup(ctx, l.Actor, group, false); err != nil {
 		return b.edit(ctx, l.Chat, l.Card, tr(lg, "🚫 群入口不可用，请重新发起"), nil)
 	}
-	label := tr(lg, "本群额度")
 	l.GroupID = group
 	if kind == "personal" {
 		l.GroupID = ""
-		label = tr(lg, "个人额度")
 		if _, err := b.ctrl.Backends(ctx, l.Actor); err != nil {
 			s := &session{Actor: l.Actor, TGID: l.TGID, ChatID: l.Chat, ThreadID: l.Thread, lang: lg}
 			keys, kErr := b.keys(ctx, s, [][]choice{
@@ -463,5 +461,5 @@ func (b *Bot) chooseGroup(ctx context.Context, l launch, kind, recipient string,
 	if b.cfg.MiniAppName != "" {
 		key = append(key, []button{{Text: tr(lg, lblAppContinue), URL: miniAppURL(name, b.cfg.MiniAppName, "launch_"+l.ID)}})
 	}
-	return b.edit(ctx, l.Chat, l.Card, hb(label)+"\n"+tr(lg, "请发起人在私聊发送订阅。"), key)
+	return b.edit(ctx, l.Chat, l.Card, hb(b.inviteQuotaDisplay(ctx, lg, l.Chat, l.GroupID))+"\n"+tr(lg, "请发起人在私聊发送订阅。"), key)
 }

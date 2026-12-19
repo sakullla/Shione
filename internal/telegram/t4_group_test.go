@@ -677,6 +677,9 @@ func TestUnifiedGroupFlowConfirmCardAdjustLaunchAndTerminalNewTest(t *testing.T)
 	}
 	// Replay of stale backend pick is idempotent.
 	e.click(t, 200, updated, "🟢 二号")
+	if after := e.api.cardAt(t, -10001, 41); after.ID != live.ID || after.Text != live.Text || !strings.Contains(after.Text, "本群额度") {
+		t.Fatalf("replayed picker overwrote progress or lost its quota: %q -> %q", live.Text, after.Text)
+	}
 	jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
 	if err != nil || len(jobs) != 1 {
 		t.Fatalf("double-click created %d tasks (err=%v)", len(jobs), err)
