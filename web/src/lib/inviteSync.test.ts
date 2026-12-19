@@ -7,8 +7,10 @@ import {
   buildInvitePreviewBody,
   buildInviteSubmitBody,
   canSelectInviteBackends,
+  describeDiagnosticOfferDiff,
   extractPreviewFromSubmitError,
   reconcileInviteSelection,
+  reconcileSelectedNodeIds,
   restoredInviteDraft, restoredDraftBody, restoredDraftBlock, canRetryRestoredDraft, restoredDraftKey,
   shouldResyncInviteOnError,
   type InviteSyncContextLike,
@@ -514,4 +516,99 @@ it("localizes both invitation quota scopes with the active language", () => {
   } finally {
     setLang(previous);
   }
+});
+
+describe("describeDiagnosticOfferDiff", () => {
+  const baseHost = {
+    id: "hk",
+    name: "HK-Edge",
+    state: "online",
+    diagnostics: {
+      version: "v1",
+      entry: true,
+      exit: true,
+      target: "cf-dns",
+      family: 4,
+      protocol: "icmp",
+      rounds: 10,
+      hops: 20,
+      timeout_seconds: 30,
+      max_nodes: 5,
+    },
+  };
+
+  it("returns empty string when only opaque version changed with identical visible fields", () => {
+    const refreshed = {
+      ...baseHost,
+      diagnostics: { ...baseHost.diagnostics, version: "v2" },
+    };
+    assert.equal(describeDiagnosticOfferDiff([baseHost], [refreshed]), "");
+  });
+
+  it("summarizes protocol, budget, max_nodes, target, and probe availability changes", () => {
+    const previous = getLang();
+    try {
+      setLang("zh");
+      const refreshed = {
+        ...baseHost,
+        diagnostics: {
+          ...baseHost.diagnostics,
+          version: "v2",
+          protocol: "tcp",
+          port: 443,
+          rounds: 5,
+          hops: 16,
+          timeout_seconds: 20,
+          max_nodes: 3,
+          target: "ali-dns",
+          exit: false,
+        },
+      };
+      const diff = describeDiagnosticOfferDiff([baseHost], [refreshed]);
+      assert.match(diff, /HK-Edge/);
+      assert.match(diff, /IPv4 ICMP → IPv4 TCP\/443/);
+      assert.match(diff, /10 轮 × 20 跳（30 秒）→ 5 轮 × 16 跳（20 秒）/);
+      assert.match(diff, /5 → 3/);
+      assert.match(diff, /cf-dns → ali-dns/);
+      assert.match(diff, /出口段已不可用/);
+    } finally {
+      setLang(previous);
+    }
+  });
+
+  it("reports offline or disabled diagnostic backends clearly", () => {
+    const previous = getLang();
+    try {
+      setLang("zh");
+      const offlineDiff = describeDiagnosticOfferDiff(
+        [baseHost],
+        [{ ...baseHost, state: "offline" }]
+      );
+      assert.match(offlineDiff, /后端已离线或不可用/);
+
+      const disabledDiff = describeDiagnosticOfferDiff(
+        [baseHost],
+        [{ id: "hk", name: "HK-Edge", state: "online", diagnostics: undefined }]
+      );
+      assert.match(disabledDiff, /高级诊断已停用或不可用/);
+    } finally {
+      setLang(previous);
+    }
+  });
+});
+
+describe("reconcileSelectedNodeIds", () => {
+  it("preserves candidate order, deduplicates, and drops stale IDs", () => {
+    const candidates = [
+      { instance_id: "n-1" },
+      { instance_id: "n-2" },
+      { instance_id: "n-3" },
+    ];
+    assert.deepEqual(
+      reconcileSelectedNodeIds(candidates, ["n-3", "missing", "n-1", "n-3"]),
+      ["n-1", "n-3"]
+    );
+    assert.deepEqual(reconcileSelectedNodeIds([], ["n-1"]), []);
+    assert.deepEqual(reconcileSelectedNodeIds(candidates, []), []);
+  });
 });

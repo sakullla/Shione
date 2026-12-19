@@ -18,6 +18,7 @@ import {
   Loader2,
   Lock,
   Play,
+  Radio,
   RefreshCw,
   Send,
   Server,
@@ -42,6 +43,7 @@ import {
   buildInvitePreviewBody,
   buildInviteSubmitBody,
   canSelectInviteBackends,
+  describeDiagnosticOfferDiff,
   extractPreviewFromSubmitError,
   reconcileInviteSelection,
   canRetryRestoredDraft,
@@ -208,6 +210,9 @@ function InviteSession({
 
   // Preview & submit state
   const [diagnostic, setDiagnostic] = useState<DiagnosticMode>("");
+  const [diagnosticOpen, setDiagnosticOpen] = useState(false);
+  const [diagnosticConflictNotice, setDiagnosticConflictNotice] = useState("");
+  const [restoredNodesOpen, setRestoredNodesOpen] = useState(false);
   const [preview, setPreview] = useState<InvitePreviewResponse | null>(null);
   const [previewConfigKey, setPreviewConfigKey] = useState("");
   const [previewing, setPreviewing] = useState(false);
@@ -373,6 +378,9 @@ function InviteSession({
     setPreviewing(false);
     taskReqSeqRef.current += 1;
     setDiagnostic("");
+    setDiagnosticOpen(false);
+    setDiagnosticConflictNotice("");
+    setRestoredNodesOpen(false);
     setInvite(null);
     setLoadError(null);
     setReleased(false);
@@ -992,6 +1000,8 @@ function InviteSession({
       previewLock.current = null;
       setPreviewing(false);
       setDiagnostic("");
+      setDiagnosticOpen(false);
+      setDiagnosticConflictNotice("");
       setPreview(null);
       setPreviewConfigKey("");
       setPreviewError(t("邀请不允许更改测试项目"));
@@ -1050,6 +1060,7 @@ function InviteSession({
       const seq = ++previewSeqRef.current;
       setPreviewing(true);
       setPreviewError("");
+      setDiagnosticConflictNotice("");
 
       const summary = detectInputSummary(raw);
       const kind = summary.isHTTPURL
@@ -1146,8 +1157,33 @@ function InviteSession({
           err instanceof ApiError &&
           shouldResyncInviteOnError(err.status, err.code)
         ) {
+          const prevHosts = diagnostic
+            ? diagnosticHosts.map((b) => ({
+                ...b,
+                diagnostics: b.diagnostics ? { ...b.diagnostics } : undefined,
+              }))
+            : [];
           setPreview(null);
           setPreviewConfigKey("");
+          if (diagnostic && err.status === 409) {
+            const fresh = await loadInvite({ silent: true });
+            if (!unmountedRef.current) {
+              const freshHosts = fresh
+                ? diagnosticBackends(
+                    selectedBackends,
+                    [...(fresh.available_backends ?? []), ...(fresh.backends ?? [])],
+                    fresh.offered_items
+                  )
+                : [];
+              const diff = describeDiagnosticOfferDiff(prevHosts, freshHosts);
+              setDiagnosticConflictNotice(
+                diff || t("后端诊断策略或探针绑定已变更，请核对最新链路与预算后再确认。")
+              );
+              setDiagnosticOpen(true);
+              setPreviewError(t("诊断配置已变化，请核对最新设置后重新预览。"));
+            }
+            return null;
+          }
           void loadInvite({ silent: true });
         }
         setPreviewError(
@@ -1404,10 +1440,35 @@ function InviteSession({
           setPreviewConfigKey(reqConfigKey);
           setPreviewError(err.message);
         } else if (shouldResyncInviteOnError(err.status, err.code)) {
-          setPreviewError(err.message);
+          const prevHosts = diagnostic
+            ? diagnosticHosts.map((b) => ({
+                ...b,
+                diagnostics: b.diagnostics ? { ...b.diagnostics } : undefined,
+              }))
+            : [];
           setPreview(null);
           setPreviewConfigKey("");
-          void loadInvite({ silent: true });
+          if (diagnostic && err.status === 409) {
+            const fresh = await loadInvite({ silent: true });
+            if (!unmountedRef.current) {
+              const freshHosts = fresh
+                ? diagnosticBackends(
+                    selectedBackends,
+                    [...(fresh.available_backends ?? []), ...(fresh.backends ?? [])],
+                    fresh.offered_items
+                  )
+                : [];
+              const diff = describeDiagnosticOfferDiff(prevHosts, freshHosts);
+              setDiagnosticConflictNotice(
+                diff || t("后端诊断策略或探针绑定已变更，请核对最新链路与预算后再确认。")
+              );
+              setDiagnosticOpen(true);
+              setPreviewError(t("诊断配置已变化，请核对最新设置后重新预览。"));
+            }
+          } else {
+            setPreviewError(err.message);
+            void loadInvite({ silent: true });
+          }
         } else {
           setPreviewError(err.message);
         }
@@ -1611,6 +1672,9 @@ function InviteSession({
 
   // State 9: Active Guest Submission Form — Mobile First-Screen Direct Input
   const matchedPreview = restored ?? (preview && !previewStale ? preview : null);
+  const inviteDiagnosticBlocked = !restored && diagnostic
+    ? diagnosticBlock(diagnostic, diagnosticHosts, selectedItems, matchedPreview?.filtered)
+    : "";
   const primaryDisabled =
     submitting ||
     releasing ||
@@ -1619,6 +1683,7 @@ function InviteSession({
     !invite.can_submit ||
     (restored ? Boolean(restoredError) :
       !inputText.trim() || inputTooLarge || needsBackendSelection || customSelectionEmpty ||
+      Boolean(inviteDiagnosticBlocked) ||
       (Boolean(matchedPreview) && matchedPreview!.filtered <= 0));
 
   const primaryLabel = submitting
@@ -1717,18 +1782,49 @@ function InviteSession({
                 </>}
               </dl>
               {restored.nodes?.length > 0 && (
-                <details>
-                  <summary className="cursor-pointer font-semibold text-[var(--brand-ink)]">{t("查看已选节点")}</summary>
-                  <ol className="mt-1 max-h-40 list-inside list-decimal overflow-auto break-all">
-                    {restored.nodes.map((node, i) => <li key={i}>{node.name}</li>)}
-                  </ol>
-                </details>
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    aria-expanded={restoredNodesOpen}
+                    onClick={() => setRestoredNodesOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 font-semibold text-[var(--brand-ink)] hover:underline"
+                  >
+                    <span>{t("查看已选节点")}</span>
+                    <span className="tabular-nums text-[var(--muted)]">
+                      ({restored.nodes.length})
+                    </span>
+                    {restoredNodesOpen ? (
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                  {restoredNodesOpen && (
+                    <ol className="max-h-40 list-inside list-decimal space-y-0.5 overflow-auto rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/45 p-2.5 break-all tabular-nums">
+                      {restored.nodes.map((node, i) => (
+                        <li key={node.instance_id || i}>{node.name}</li>
+                      ))}
+                    </ol>
+                  )}
+                </div>
               )}
             </div>
             {effectiveMode && (
-              <DiagnosticPicker readOnly mode={effectiveMode} onChange={() => {}} params={restored.params}
-                items={restored.selection.selected} count={restored.filtered}
-                backends={diagnosticBackends(restored.selected_backends, restored.backends)} />
+              <div className="border-t border-[var(--line)] p-3.5">
+                <DiagnosticPicker
+                  readOnly
+                  compact
+                  mode={effectiveMode}
+                  onChange={() => {}}
+                  params={restored.params}
+                  items={restored.selection.selected}
+                  count={restored.filtered}
+                  backends={diagnosticBackends(
+                    restored.selected_backends,
+                    restored.backends
+                  )}
+                />
+              </div>
             )}
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] px-4 py-3">
               <span className="text-[var(--muted)]">{t("重新预览新输入后，原草稿将被替换。")}</span>
@@ -1737,6 +1833,8 @@ function InviteSession({
                   setReplaceDraft(true);
                   clearInput();
                   setDiagnostic("");
+                  setDiagnosticOpen(false);
+                  setDiagnosticConflictNotice("");
                 }}>{t("更换输入")}</button>
             </div>
           </section>
@@ -1978,35 +2076,72 @@ function InviteSession({
                     </Badge>
                   </div>
 
-                  {(offeredItems.length > 0 || diagnosticHosts.some(b => b.diagnostics)) && (
-                    <button
-                      type="button"
-                      aria-expanded={customItemsOpen}
-                      onClick={() => setCustomItemsOpen((v) => !v)}
-                      className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
-                    >
-                      <span>{t("自选检测项")}</span>
-                      {customItemsOpen ? (
-                        <ChevronUp className="h-3.5 w-3.5" />
-                      ) : (
-                        <ChevronDown className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(diagnostic || diagnosticHosts.some((b) => b.diagnostics)) && (
+                      <button
+                        type="button"
+                        aria-expanded={diagnosticOpen}
+                        onClick={() => setDiagnosticOpen((v) => !v)}
+                        className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold transition-colors ${
+                          diagnosticOpen || diagnostic
+                            ? "border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                            : "btn-ghost text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
+                        }`}
+                      >
+                        <Radio className="h-3.5 w-3.5" />
+                        <span>
+                          {diagnostic
+                            ? t(diagnosticLabels[diagnostic])
+                            : t("高级诊断")}
+                        </span>
+                        {diagnosticOpen ? (
+                          <ChevronUp className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    )}
+
+                    {offeredItems.length > 0 && (
+                      <button
+                        type="button"
+                        aria-expanded={customItemsOpen}
+                        onClick={() => setCustomItemsOpen((v) => !v)}
+                        className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
+                      >
+                        <span>{t("自选检测项")}</span>
+                        {customItemsOpen ? (
+                          <ChevronUp className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                {(diagnostic || (customItemsOpen && diagnosticHosts.some(b => b.diagnostics))) && (
-                  <DiagnosticPicker backends={diagnosticHosts} items={selectedItems} mode={diagnostic}
-                    params={matchedPreview?.params} count={matchedPreview?.filtered} disabled={submitting || releasing}
-                    onChange={next => {
+                {diagnosticOpen && (diagnostic || diagnosticHosts.some((b) => b.diagnostics)) && (
+                  <DiagnosticPicker
+                    compact
+                    backends={diagnosticHosts}
+                    items={selectedItems}
+                    mode={diagnostic}
+                    params={matchedPreview?.params}
+                    count={matchedPreview?.filtered}
+                    disabled={submitting || releasing}
+                    configChangedNotice={diagnosticConflictNotice}
+                    onChange={(next) => {
                       previewSeqRef.current++;
                       previewLock.current = null;
                       setPreviewing(false);
                       setDiagnostic(next);
+                      setDiagnosticConflictNotice("");
+                      if (next) setDiagnosticOpen(true);
                       setPreview(null);
                       setPreviewConfigKey("");
                       setPreviewError("");
-                    }} />
+                    }}
+                  />
                 )}
 
                 {invite.available_presets &&

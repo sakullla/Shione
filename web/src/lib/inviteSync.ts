@@ -1,5 +1,11 @@
 import type { InviteContext, PreviewResponse } from "../types/api.ts";
-import { diagnosticBlock, diagnosticLabels, diagnosticBackends } from "./diagnostics.ts";
+import {
+  diagnosticBlock,
+  diagnosticLabels,
+  diagnosticBackends,
+  type DiagnosticBackend,
+  type Offer,
+} from "./diagnostics.ts";
 import { t } from "../i18n/index.ts";
 
 // Pure helpers for reconciling InvitePage selection/thread state against fresh
@@ -421,4 +427,114 @@ export function restoredDraftKey(draft: PreviewResponse) {
 export function canRetryRestoredDraft(fresh: InviteContext | null, id: string, key: string, now: number) {
   const draft = restoredInviteDraft(fresh, id);
   return Boolean(fresh && draft && restoredDraftKey(draft) === key && !restoredDraftBlock(fresh, draft, now));
+}
+
+function formatOfferProto(o: Offer): string {
+  const proto = o.protocol ? o.protocol.toUpperCase() : "—";
+  return `IPv${o.family} ${proto}${o.port ? "/" + o.port : ""}`;
+}
+
+/**
+ * describeDiagnosticOfferDiff summarizes concrete diagnostic policy/probe changes
+ * detected after an HTTP 409 version conflict refresh so the user can review
+ * what changed before explicitly re-confirming.
+ */
+export function describeDiagnosticOfferDiff(
+  prev: readonly DiagnosticBackend[],
+  next: readonly DiagnosticBackend[]
+): string {
+  const nextById = new Map(next.map((b) => [b.id, b]));
+  const lines: string[] = [];
+
+  for (const oldHost of prev) {
+    const freshHost = nextById.get(oldHost.id);
+    const label = freshHost?.name || oldHost.name || oldHost.id;
+    const oldOffer = oldHost.diagnostics;
+    const freshOffer = freshHost?.diagnostics;
+    const changes: string[] = [];
+
+    if (!freshHost || freshHost.state === "offline") {
+      if (oldHost.state !== "offline") {
+        changes.push(t("后端已离线或不可用"));
+      }
+    } else if (oldOffer && (!freshOffer || freshOffer.unavailable)) {
+      changes.push(t("高级诊断已停用或不可用"));
+    } else if (!oldOffer && freshOffer && !freshOffer.unavailable) {
+      changes.push(t("高级诊断已启用"));
+    } else if (oldOffer && freshOffer) {
+      if (
+        oldOffer.family !== freshOffer.family ||
+        oldOffer.protocol !== freshOffer.protocol ||
+        (oldOffer.port || 0) !== (freshOffer.port || 0)
+      ) {
+        changes.push(
+          t("探测协议：{0} → {1}", formatOfferProto(oldOffer), formatOfferProto(freshOffer))
+        );
+      }
+      if (
+        oldOffer.rounds !== freshOffer.rounds ||
+        oldOffer.hops !== freshOffer.hops ||
+        oldOffer.timeout_seconds !== freshOffer.timeout_seconds
+      ) {
+        changes.push(
+          t(
+            "探测规格：{0} 轮 × {1} 跳（{2} 秒）→ {3} 轮 × {4} 跳（{5} 秒）",
+            oldOffer.rounds,
+            oldOffer.hops,
+            oldOffer.timeout_seconds,
+            freshOffer.rounds,
+            freshOffer.hops,
+            freshOffer.timeout_seconds
+          )
+        );
+      }
+      if (oldOffer.max_nodes !== freshOffer.max_nodes) {
+        changes.push(
+          t("节点上限：{0} → {1}", oldOffer.max_nodes, freshOffer.max_nodes)
+        );
+      }
+      if ((oldOffer.target || "") !== (freshOffer.target || "")) {
+        changes.push(
+          t(
+            "出口目标：{0} → {1}",
+            oldOffer.target || t("未设置"),
+            freshOffer.target || t("未设置")
+          )
+        );
+      }
+      if (oldOffer.entry !== freshOffer.entry) {
+        changes.push(freshOffer.entry ? t("入口段已恢复可用") : t("入口段已不可用"));
+      }
+      if (oldOffer.exit !== freshOffer.exit) {
+        changes.push(freshOffer.exit ? t("出口段已恢复可用") : t("出口段已不可用"));
+      }
+    }
+
+    if (changes.length > 0) {
+      lines.push(`${label}：${changes.join("；")}`);
+    }
+  }
+
+  return lines.join(" | ");
+}
+
+/**
+ * reconcileSelectedNodeIds filters and deduplicates previously checked node IDs
+ * against the latest candidate list while preserving candidate order.
+ */
+export function reconcileSelectedNodeIds(
+  candidates: readonly { instance_id: string }[],
+  prevSelected: readonly string[]
+): string[] {
+  if (!candidates.length || !prevSelected.length) return [];
+  const wanted = new Set(prevSelected);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const node of candidates) {
+    if (wanted.has(node.instance_id) && !seen.has(node.instance_id)) {
+      seen.add(node.instance_id);
+      out.push(node.instance_id);
+    }
+  }
+  return out;
 }

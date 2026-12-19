@@ -5,8 +5,10 @@ import {
   ChevronRight,
   ChevronUp,
   Clock,
+  Gauge,
   Loader2,
   RotateCcw,
+  Route,
   Shield,
 } from "lucide-react";
 import { t } from "@/i18n";
@@ -17,7 +19,12 @@ import {
   statusLabel,
   statusTone,
 } from "@/lib/format";
-import { diagnosticReviewLink } from "@/lib/diagnostics";
+import {
+  diagnosticLabels,
+  diagnosticReviewLink,
+  isDiagnosticMode,
+  routeSides,
+} from "@/lib/diagnostics";
 import type { TaskStatus } from "@/types/api";
 
 export function RecentTasksBar({
@@ -100,6 +107,10 @@ export function RecentTasksBar({
             const reviewLink = diagnosticReviewLink(task, actorId);
             const terminal = isTerminalState(task.state);
             const isRetesting = retestingTaskId === task.task_id;
+            const diagMode = isDiagnosticMode(task.diagnostic_mode)
+              ? task.diagnostic_mode
+              : "";
+            const isRouteDiag = diagMode ? routeSides(diagMode).length > 0 : false;
             return (
               <div
                 key={task.task_id}
@@ -132,6 +143,18 @@ export function RecentTasksBar({
                       <Badge tone={statusTone(task.state)}>
                         {statusLabel(task.state)}
                       </Badge>
+                      {diagMode && (
+                        <Badge tone="brand">
+                          {isRouteDiag ? (
+                            <Route className="h-2.5 w-2.5 shrink-0" />
+                          ) : (
+                            <Gauge className="h-2.5 w-2.5 shrink-0" />
+                          )}
+                          <span className="truncate">
+                            {t(diagnosticLabels[diagMode])}
+                          </span>
+                        </Badge>
+                      )}
                       {task.ephemeral && (
                         <Badge tone="warn">
                           <Shield className="h-2.5 w-2.5" />
@@ -165,11 +188,16 @@ export function RecentTasksBar({
                   </div>
                 </a>
 
-                <div className="flex shrink-0 items-center gap-0.5">
+                <div className="flex shrink-0 items-center gap-1">
                   {terminal && reviewLink && (
-                    <a href={reviewLink} aria-label={t("重新诊断")}
-                      className="btn-ghost rounded-lg px-1.5 py-2 text-xs font-semibold text-[var(--brand-ink)]">
-                      {t("重新诊断")}
+                    <a
+                      href={reviewLink}
+                      aria-label={t("重新诊断")}
+                      title={t("重新诊断")}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--diag-border-strong)] bg-[var(--brand-soft)]/70 px-2 py-1 text-[11px] font-semibold text-[var(--brand-ink)] transition-colors hover:bg-[var(--brand-soft)]"
+                    >
+                      <RotateCcw className="h-3 w-3 shrink-0" />
+                      <span>{t("重新诊断")}</span>
                     </a>
                   )}
                   {terminal && !task.diagnostic_mode && !task.ephemeral && onRetest && (

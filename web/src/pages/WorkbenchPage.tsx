@@ -1,8 +1,20 @@
 import { DiagnosticPicker } from "@/components/DiagnosticPicker";
-import { diagnosticVersions, diagnosticBackends, diagnosticBlock, diagnosticItems, diagnosticLabels, type DiagnosticMode } from "@/lib/diagnostics";
+import {
+  diagnosticVersions,
+  diagnosticBackends,
+  diagnosticBlock,
+  diagnosticItems,
+  diagnosticLabels,
+  type DiagnosticMode,
+} from "@/lib/diagnostics";
+import {
+  describeDiagnosticOfferDiff,
+  reconcileSelectedNodeIds,
+} from "@/lib/inviteSync";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -10,6 +22,7 @@ import {
   Loader2,
   Pin,
   Play,
+  Radio,
   Save,
   Server,
   Shield,
@@ -60,6 +73,7 @@ import type {
   GroupManageView,
   GroupPolicy,
   NodeFilter,
+  NodeInfo,
   PreviewResponse,
   Rule,
   SubInfoResponse,
@@ -166,13 +180,19 @@ export function WorkbenchPage({
   const [subInfoSource, setSubInfoSource] = useState("");
   const [subInfoLoading, setSubInfoLoading] = useState(false);
 
-  // Optional non-blocking preview state
+  // Optional non-blocking preview & advanced diagnostic state
   const [diagnostic, setDiagnostic] = useState<DiagnosticMode>("");
+  const [diagnosticOpen, setDiagnosticOpen] = useState(false);
+  const [diagnosticConflictNotice, setDiagnosticConflictNotice] = useState("");
   const diagnosticHosts = diagnosticBackends(selectedBackends, catalog?.backends, catalog?.items, catalog?.backend_items);
   const diagnosticKey = diagnostic ? JSON.stringify(diagnosticVersions(diagnosticHosts)) : "";
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
   const [previewConfigKey, setPreviewConfigKey] = useState<string>("");
   const [previewing, setPreviewing] = useState(false);
+  const [candidateNodes, setCandidateNodes] = useState<NodeInfo[]>([]);
+  const [candidateSourceKey, setCandidateSourceKey] = useState<string>("");
+  const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
+  const [candidateNotice, setCandidateNotice] = useState<string>("");
   const [previewSearch, setPreviewSearch] = useState("");
   const [previewProtoFilter, setPreviewProtoFilter] = useState<string>("");
   const [previewExpanded, setPreviewExpanded] = useState(false);
@@ -300,8 +320,14 @@ export function WorkbenchPage({
     // Clear previous space's preview, errors, and diagnostics so switching
     // activeGroup can never reuse another space's draft_id or stale state.
     setDiagnostic("");
+    setDiagnosticOpen(false);
+    setDiagnosticConflictNotice("");
     setPreview(null);
     setPreviewConfigKey("");
+    setCandidateNodes([]);
+    setCandidateSourceKey("");
+    setSelectedNodeIds([]);
+    setCandidateNotice("");
     setPreviewSearch("");
     setPreviewProtoFilter("");
     setPreviewExpanded(false);
@@ -551,26 +577,84 @@ export function WorkbenchPage({
     document.getElementById("workbench-feedback")?.scrollIntoView({ block: "nearest" });
   }, [launchError]);
 
+  const candidatePoolKey = useMemo(
+    () =>
+      JSON.stringify({
+        activeGroup: activeGroup || "",
+        inputText,
+        fileName,
+        httpKind,
+        currentFilter,
+      }),
+    [activeGroup, inputText, fileName, httpKind, currentFilter]
+  );
+
+  useEffect(() => {
+    if (candidateSourceKey && candidateSourceKey !== candidatePoolKey) {
+      setCandidateNodes([]);
+      setCandidateSourceKey("");
+      setSelectedNodeIds([]);
+      setCandidateNotice("");
+    }
+  }, [candidatePoolKey, candidateSourceKey]);
+
+  const activeCandidateNodes = useMemo(
+    () => (candidateSourceKey === candidatePoolKey ? candidateNodes : []),
+    [candidateNodes, candidateSourceKey, candidatePoolKey]
+  );
+
+  const effectiveSelectedIds = useMemo(
+    () => reconcileSelectedNodeIds(activeCandidateNodes, selectedNodeIds),
+    [activeCandidateNodes, selectedNodeIds]
+  );
+
+  const isSubsetSelected =
+    activeCandidateNodes.length > 0 &&
+    effectiveSelectedIds.length > 0 &&
+    effectiveSelectedIds.length < activeCandidateNodes.length;
+
+  const diagnosticMaxNodes = useMemo(() => {
+    const limits = diagnosticHosts
+      .filter((b) => b.diagnostics && !b.diagnostics.unavailable && b.state !== "offline")
+      .map((b) => b.diagnostics!.max_nodes)
+      .filter((n) => typeof n === "number" && n > 0);
+    return limits.length > 0 ? Math.min(...limits) : undefined;
+  }, [diagnosticHosts]);
+
   const latestConfigKey = useRef(currentConfigKey);
   latestConfigKey.current = currentConfigKey;
   const previewStale = Boolean(preview && previewConfigKey !== currentConfigKey);
 
-  useEffect(() => {
-    if (diagnostic && previewStale) {
-      setPreview(null);
-      setPreviewConfigKey("");
+  const previewMatchesSelectedNodes = useMemo(() => {
+    if (!preview || previewStale || (preview.group_id || "") !== (activeGroup || "")) {
+      return false;
     }
-  }, [diagnostic, previewStale]);
+    if (activeCandidateNodes.length === 0) return true;
+    const previewNodes = preview.nodes || [];
+    if (previewNodes.length !== effectiveSelectedIds.length) return false;
+    return previewNodes.every((n, i) => n.instance_id === effectiveSelectedIds[i]);
+  }, [preview, previewStale, activeGroup, activeCandidateNodes.length, effectiveSelectedIds]);
+
+  const effectiveNodeCount = useMemo(() => {
+    if (activeCandidateNodes.length > 0) return effectiveSelectedIds.length;
+    if (!previewStale && preview) return preview.filtered;
+    return undefined;
+  }, [activeCandidateNodes.length, effectiveSelectedIds.length, previewStale, preview]);
+
+  const previewNodesSource = useMemo(
+    () => (activeCandidateNodes.length > 0 ? activeCandidateNodes : preview?.nodes || []),
+    [activeCandidateNodes, preview]
+  );
 
   const previewProtocols = useMemo(() => {
-    if (!preview?.nodes?.length) return [];
+    if (!previewNodesSource.length) return [];
     const counts = new Map<string, number>();
-    for (const n of preview.nodes) {
+    for (const n of previewNodesSource) {
       const proto = (n.protocol || "unknown").toLowerCase();
       counts.set(proto, (counts.get(proto) || 0) + 1);
     }
     return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
-  }, [preview]);
+  }, [previewNodesSource]);
 
   const advancedOverrideCount = useMemo(() => {
     let count = 0;
@@ -814,6 +898,10 @@ export function WorkbenchPage({
     setPreviewing(false);
     setPreview(null);
     setPreviewConfigKey("");
+    setCandidateNodes([]);
+    setCandidateSourceKey("");
+    setSelectedNodeIds([]);
+    setCandidateNotice("");
     setPreviewSearch("");
     setPreviewProtoFilter("");
     setPreviewExpanded(false);
@@ -824,11 +912,32 @@ export function WorkbenchPage({
 
   async function refreshDiagnosticCatalog() {
     const request = workspaceRequest.current;
-    clearPreview();
-    setLaunchError(t("诊断配置已变化，请重新预览。"));
+    const prevHosts = diagnosticHosts.map((b) => ({
+      ...b,
+      diagnostics: b.diagnostics ? { ...b.diagnostics } : undefined,
+    }));
+    previewRequest.current++;
+    previewLock.current = false;
+    setPreviewing(false);
+    setPreview(null);
+    setPreviewConfigKey("");
+    setLaunchError(t("诊断配置已变化，请核对最新设置后重新确认。"));
     const query = activeGroup ? "?group_id=" + encodeURIComponent(activeGroup) : "";
     const fresh = await api<CatalogView>("/v1/catalog" + query).catch(() => null);
-    if (fresh && request === workspaceRequest.current) setCatalog(fresh);
+    if (fresh && request === workspaceRequest.current) {
+      setCatalog(fresh);
+      const nextHosts = diagnosticBackends(
+        selectedBackends,
+        fresh.backends,
+        fresh.items,
+        fresh.backend_items
+      );
+      const diff = describeDiagnosticOfferDiff(prevHosts, nextHosts);
+      setDiagnosticConflictNotice(
+        diff || t("后端诊断策略或探针绑定已变更，请核对最新链路与预算后再确认。")
+      );
+      setDiagnosticOpen(true);
+    }
   }
 
   function validateBeforeRequest(): string {
@@ -897,16 +1006,39 @@ export function WorkbenchPage({
       setLaunchError(err);
       return;
     }
+    const useCandidateSubset = Boolean(
+      diagnostic && activeCandidateNodes.length > 0
+    );
+    if (useCandidateSubset) {
+      if (effectiveSelectedIds.length === 0) {
+        setLaunchError(t("请至少勾选 1 个节点后再预览诊断。"));
+        return;
+      }
+      const countErr = diagnosticBlock(
+        diagnostic,
+        diagnosticHosts,
+        selectedItems,
+        effectiveSelectedIds.length
+      );
+      if (countErr) {
+        setLaunchError(countErr);
+        return;
+      }
+    }
     setLaunchError("");
+    setDiagnosticConflictNotice("");
     setDiagnostics(null);
     previewLock.current = true;
     setPreviewing(true);
+    const poolKeyAtStart = candidatePoolKey;
     try {
       const res = await apiPost<PreviewResponse>("/v1/preview", {
         group_id: activeGroup || undefined,
         continuation_id: continuationId || undefined,
         input: buildInputPayload(),
         filter: currentFilter,
+        selected_node_ids:
+          useCandidateSubset && isSubsetSelected ? effectiveSelectedIds : undefined,
         diagnostic_versions: diagnostic ? diagnosticVersions(diagnosticHosts) : undefined,
         items: diagnosticItems(diagnostic, selectedItems),
         backends: selectedBackends,
@@ -916,13 +1048,22 @@ export function WorkbenchPage({
       if (request !== previewRequest.current || latestConfigKey.current !== currentConfigKey) return;
       setPreview(res);
       setPreviewConfigKey(currentConfigKey);
+      setCandidateNotice("");
+      if (!useCandidateSubset || !isSubsetSelected) {
+        const nextNodes = res.nodes || [];
+        setCandidateNodes(nextNodes);
+        setCandidateSourceKey(poolKeyAtStart);
+        setSelectedNodeIds(nextNodes.map((n) => n.instance_id));
+      }
       if (res.subscription_info) {
         setSubInfo(res.subscription_info);
         setSubInfoSource("");
       }
-      setPreviewSearch("");
-      setPreviewProtoFilter("");
-      setPreviewExpanded(false);
+      if (!useCandidateSubset) {
+        setPreviewSearch("");
+        setPreviewProtoFilter("");
+        setPreviewExpanded(false);
+      }
       if ((res.restrictions || []).length > 0) {
         toast(t("预览受限：{0}", res.restrictions![0]), "warn");
       } else if (res.filtered <= 0) {
@@ -946,6 +1087,62 @@ export function WorkbenchPage({
         await refreshDiagnosticCatalog();
         return;
       }
+      // If initial diagnostic preview failed due to node limit or unauthorized entry
+      // (400 / 403), automatically load the candidate node list so the user can
+      // filter and check specific nodes without hitting a dead end.
+      if (
+        diagnostic &&
+        !useCandidateSubset &&
+        e instanceof ApiError &&
+        (e.status === 400 || e.status === 403)
+      ) {
+        try {
+          const fallbackItems =
+            selectedItems.length > 0 ? selectedItems : ["latency.tcp"];
+          const fallback = await apiPost<PreviewResponse>("/v1/preview", {
+            group_id: activeGroup || undefined,
+            continuation_id: continuationId || undefined,
+            input: buildInputPayload(),
+            filter: currentFilter,
+            items: fallbackItems,
+            backends: selectedBackends,
+            params: currentParams,
+          });
+          if (
+            request === previewRequest.current &&
+            latestConfigKey.current === currentConfigKey &&
+            (fallback.nodes || []).length > 0
+          ) {
+            const parsedNodes = fallback.nodes || [];
+            setCandidateNodes(parsedNodes);
+            setCandidateSourceKey(poolKeyAtStart);
+            setSelectedNodeIds([]);
+            setPreview(null);
+            setPreviewConfigKey("");
+            if (fallback.subscription_info) {
+              setSubInfo(fallback.subscription_info);
+              setSubInfoSource("");
+            }
+            const notice =
+              diagnosticMaxNodes && parsedNodes.length > diagnosticMaxNodes
+                ? t(
+                    "共解析 {0} 个节点，超出当前诊断 {1} 个节点上限。请在下方筛选并勾选不超过 {1} 个节点后开始诊断。",
+                    parsedNodes.length,
+                    diagnosticMaxNodes
+                  )
+                : t(
+                    "共解析 {0} 个节点，部分节点暂不满足当前诊断授权条件。请在下方勾选目标节点后再开始诊断。",
+                    parsedNodes.length
+                  );
+            setCandidateNotice(notice);
+            setPreviewExpanded(parsedNodes.length <= 24);
+            toast(t("已加载 {0} 个候选节点，请勾选要诊断的节点。", parsedNodes.length), "info");
+            return;
+          }
+        } catch {
+          // Fall through to display the original error message.
+        }
+      }
       if (e instanceof ApiError && e.code === "item_not_available") {
         const unavailIds = extractUnavailableItems(e.data);
         setLaunchError(formatUnavailableItemsMessage(unavailIds, itemLabelsById));
@@ -967,7 +1164,11 @@ export function WorkbenchPage({
 
   async function startTest() {
     if (launchLock.current) return;
-    if (diagnostic && (!preview || previewStale)) {
+    if (
+      diagnostic &&
+      activeCandidateNodes.length === 0 &&
+      (!preview || previewStale || preview.params?.diagnostic !== diagnostic)
+    ) {
       await runPreview();
       return;
     }
@@ -992,17 +1193,49 @@ export function WorkbenchPage({
       return;
     }
 
-    // Only reuse an active, matching preview draft from the SAME space;
-    // stale or cross-space previews never block submission or leak draft_id!
-    const useMatchingPreview = Boolean(
-      preview &&
-        !previewStale &&
-        (preview.group_id || "") === (activeGroup || "")
+    if (activeCandidateNodes.length > 0 && effectiveSelectedIds.length === 0) {
+      setLaunchError(
+        diagnostic
+          ? t("请至少勾选 1 个节点后再开始诊断。")
+          : t("请至少勾选 1 个节点后再开始测试。")
+      );
+      return;
+    }
+
+    // Only reuse an active, matching preview draft from the SAME space whose
+    // node list matches the user's exact selection; otherwise submit direct
+    // with selected_node_ids so the backend filters to the exact checked subset.
+    const canReuseDiagnosticDraft = Boolean(
+      diagnostic &&
+        previewMatchesSelectedNodes &&
+        preview?.draft_id &&
+        preview.params?.diagnostic === diagnostic
     );
+    const canReuseOrdinaryDraft = Boolean(
+      !diagnostic &&
+        previewMatchesSelectedNodes &&
+        preview?.draft_id &&
+        !preview.params?.diagnostic
+    );
+    const useMatchingPreview = canReuseDiagnosticDraft || canReuseOrdinaryDraft;
+
     if (diagnostic) {
-      const blocked = diagnosticBlock(diagnostic, diagnosticHosts, selectedItems, preview?.filtered);
-      if (blocked || !useMatchingPreview || !preview?.draft_id || preview.params?.diagnostic !== diagnostic) {
-        setLaunchError(blocked || t("诊断配置已变化，请重新预览。"));
+      const countToCheck =
+        activeCandidateNodes.length > 0
+          ? effectiveSelectedIds.length
+          : preview?.filtered;
+      const blocked = diagnosticBlock(
+        diagnostic,
+        diagnosticHosts,
+        selectedItems,
+        countToCheck
+      );
+      if (blocked) {
+        setLaunchError(blocked);
+        return;
+      }
+      if (!useMatchingPreview && activeCandidateNodes.length === 0) {
+        setLaunchError(t("诊断配置已变化，请重新预览。"));
         return;
       }
     }
@@ -1045,6 +1278,7 @@ export function WorkbenchPage({
     }
 
     setLaunchError("");
+    setDiagnosticConflictNotice("");
     setDiagnostics(null);
     if (latestConfigKey.current !== currentConfigKey) return;
     previewRequest.current++;
@@ -1068,8 +1302,10 @@ export function WorkbenchPage({
       if (useMatchingPreview && preview) {
         payload.draft_id = preview.draft_id;
         payload.revision = preview.revision;
+      } else if (activeCandidateNodes.length > 0 && effectiveSelectedIds.length > 0) {
+        payload.selected_node_ids = effectiveSelectedIds;
       }
-      if (!diagnostic && editingRuleId && !ruleModified) {
+      if (!diagnostic && editingRuleId && !ruleModified && !isSubsetSelected) {
         payload.rule_id = editingRuleId;
       }
       const created = await apiPost<{ task_id: string; report_number?: number }>(
@@ -1409,9 +1645,21 @@ export function WorkbenchPage({
           </div>
 
           {loadedDraft.params?.diagnostic && (
-            <DiagnosticPicker mode={loadedDraft.params.diagnostic} onChange={() => {}} disabled
-              items={loadedDraft.selection.selected} params={loadedDraft.params} count={loadedDraft.filtered}
-              backends={diagnosticBackends(loadedDraft.selected_backends, loadedDraft.backends)} />
+            <div className="mt-4">
+              <DiagnosticPicker
+                readOnly
+                mode={loadedDraft.params.diagnostic}
+                onChange={() => {}}
+                disabled
+                items={loadedDraft.selection.selected}
+                params={loadedDraft.params}
+                count={loadedDraft.filtered}
+                backends={diagnosticBackends(
+                  loadedDraft.selected_backends,
+                  loadedDraft.backends
+                )}
+              />
+            </div>
           )}
           {(loadedDraft.warnings || []).length > 0 && (
             <AlertBanner tone="warn" className="mt-4">
@@ -1458,12 +1706,40 @@ export function WorkbenchPage({
     .map((id) => (catalog?.backends || []).find((b) => b.id === id)?.name || id)
     .filter(Boolean);
   const hasInputSource = Boolean(inputText.trim() && !inputTooLarge);
+  const hasDiagnosticCapability = Boolean(
+    diagnostic ||
+      diagnosticHosts.some((b) => b.diagnostics) ||
+      (catalog?.backends || []).some((b) => b.diagnostics)
+  );
+  const diagnosticBlocked = diagnostic
+    ? diagnosticBlock(
+        diagnostic,
+        diagnosticHosts,
+        selectedItems,
+        activeCandidateNodes.length > 0 ? effectiveSelectedIds.length : undefined
+      )
+    : "";
   const missionReady =
     hasInputSource &&
     selectedBackends.length > 0 &&
-    (diagnostic ? !diagnosticBlock(diagnostic, diagnosticHosts, selectedItems) : selectedItems.length > 0) &&
+    (diagnostic
+      ? !diagnosticBlocked &&
+        (activeCandidateNodes.length === 0 || effectiveSelectedIds.length > 0)
+      : selectedItems.length > 0 &&
+        (activeCandidateNodes.length === 0 || effectiveSelectedIds.length > 0)) &&
     !includeRegexErr &&
     !excludeRegexErr;
+
+  function togglePreviewNode(id: string) {
+    setLaunchError("");
+    setSelectedNodeIds((prev) => {
+      const normalized = reconcileSelectedNodeIds(activeCandidateNodes, prev);
+      if (normalized.includes(id)) {
+        return normalized.filter((x) => x !== id);
+      }
+      return reconcileSelectedNodeIds(activeCandidateNodes, [...normalized, id]);
+    });
+  }
 
   return (
     <div className="space-y-4 sm:space-y-5">
@@ -1613,22 +1889,106 @@ export function WorkbenchPage({
           />
           </div>
 
-          <div id="workbench-advanced" className="scroll-mt-20">
-            {(diagnostic || (advancedOpen && diagnosticHosts.some(b => b.diagnostics))) && (
-              <DiagnosticPicker backends={diagnosticHosts} items={selectedItems}
-                mode={diagnostic} disabled={submitting}
-                params={(!previewStale && preview?.params) || currentParams}
-                count={previewStale ? undefined : preview?.filtered}
-                onChange={mode => {
-                  setDiagnostic(mode);
-                  clearPreview();
-                }}
-              />
-            )}
-          </div>
+          {hasDiagnosticCapability && (
+            <div
+              id="workbench-advanced"
+              className="scroll-mt-20 border-t border-[var(--line)] bg-[var(--surface-2)]/18 px-5 py-3.5 sm:px-6"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-[var(--diag-border-strong)] bg-[var(--brand-soft)] text-[var(--brand-ink)]">
+                    <Radio className="h-3.5 w-3.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-semibold text-[var(--ink)]">
+                        {t("高级网络诊断")}
+                      </span>
+                      {diagnostic ? (
+                        <Badge tone="brand">
+                          {t(diagnosticLabels[diagnostic])}
+                        </Badge>
+                      ) : (
+                        <span className="text-[11px] text-[var(--muted)]">
+                          {t("MTR / 快速跟踪 / 延迟稳定性 / 负载延迟 / HTTP 分段")}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {diagnostic && (
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => {
+                        setDiagnostic("");
+                        setDiagnosticConflictNotice("");
+                        setCandidateNotice("");
+                        setLaunchError("");
+                      }}
+                      className="btn-ghost rounded-lg px-2 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                    >
+                      {t("切回普通测试")}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-expanded={diagnosticOpen}
+                    onClick={() => setDiagnosticOpen((v) => !v)}
+                    className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      diagnosticOpen || diagnostic
+                        ? "border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                        : "btn-secondary"
+                    }`}
+                  >
+                    <span>
+                      {diagnosticOpen
+                        ? t("收起诊断面板")
+                        : diagnostic
+                          ? t("更改诊断模式")
+                          : t("展开高级诊断")}
+                    </span>
+                    {diagnosticOpen ? (
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {diagnosticOpen && (
+                <div className="mt-3">
+                  <DiagnosticPicker
+                    backends={diagnosticHosts}
+                    items={selectedItems}
+                    mode={diagnostic}
+                    disabled={submitting}
+                    configChangedNotice={diagnosticConflictNotice}
+                    params={(!previewStale && preview?.params) || currentParams}
+                    count={effectiveNodeCount}
+                    onChange={(nextMode) => {
+                      setDiagnostic(nextMode);
+                      setDiagnosticConflictNotice("");
+                      setCandidateNotice("");
+                      setLaunchError("");
+                      if (nextMode) {
+                        setDiagnosticOpen(true);
+                      }
+                      if (preview && preview.params?.diagnostic !== nextMode) {
+                        setPreview(null);
+                        setPreviewConfigKey("");
+                      }
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Optional Diagnostics / Non-Blocking Preview / Advanced Drawer */}
-          {(launchError || preview || advancedOpen) && (
+          {(launchError || preview || activeCandidateNodes.length > 0 || advancedOpen) && (
             <div id="workbench-feedback" className="scroll-mt-24 space-y-4 border-t border-[var(--line)] bg-[var(--surface-2)]/28 p-5 sm:p-6">
               {/* Inline Launch Error & Structured Diagnostics */}
               {launchError && (() => {
@@ -1726,27 +2086,47 @@ export function WorkbenchPage({
                 );
               })()}
 
-              {/* Non-Blocking Interactive Preview Result Panel */}
-              {preview &&
+              {/* Non-Blocking Interactive Preview & Node Subset Selector Panel */}
+              {(preview || activeCandidateNodes.length > 0) &&
                 (() => {
-                  const previewRestrictions = preview.restrictions || [];
-                  const previewFailures = preview.failures || [];
-                  const previewZeroNodes = preview.filtered <= 0;
+                  const previewRestrictions = preview?.restrictions || [];
+                  const previewFailures = preview?.failures || [];
+                  const totalParsedValid = preview?.valid ?? activeCandidateNodes.length;
+                  const totalFiltered =
+                    activeCandidateNodes.length > 0
+                      ? activeCandidateNodes.length
+                      : preview?.filtered ?? 0;
+                  const previewZeroNodes = totalFiltered <= 0;
+                  const overDiagLimit = Boolean(
+                    diagnostic &&
+                      diagnosticMaxNodes &&
+                      effectiveSelectedIds.length > diagnosticMaxNodes
+                  );
                   const previewIsError =
-                    !previewStale &&
-                    (previewRestrictions.length > 0 ||
-                      (previewZeroNodes && preview.valid <= 0) ||
-                      (previewFailures.length > 0 && previewZeroNodes));
+                    Boolean(
+                      !previewStale &&
+                        preview &&
+                        (previewRestrictions.length > 0 ||
+                          (previewZeroNodes && totalParsedValid <= 0) ||
+                          (previewFailures.length > 0 && previewZeroNodes))
+                    ) || overDiagLimit;
                   const previewIsWarn =
-                    !previewStale &&
                     !previewIsError &&
-                    (previewZeroNodes ||
-                      previewFailures.length > 0 ||
-                      (preview.warnings || []).length > 0);
+                    (Boolean(candidateNotice) ||
+                      (activeCandidateNodes.length > 0 &&
+                        effectiveSelectedIds.length === 0) ||
+                      Boolean(
+                        !previewStale &&
+                          preview &&
+                          (previewZeroNodes ||
+                            previewFailures.length > 0 ||
+                            (preview.warnings || []).length > 0)
+                      ));
+                  const selectedSet = new Set(effectiveSelectedIds);
                   return (
                     <div
                       className={`rounded-2xl border p-4 transition-opacity ${
-                        previewStale
+                        previewStale && !activeCandidateNodes.length
                           ? "border-[var(--line-strong)] bg-[var(--surface)]/85"
                           : previewIsError
                             ? "border-[var(--bad-line)] bg-[var(--bad-soft)]/25"
@@ -1765,18 +2145,44 @@ export function WorkbenchPage({
                             <CheckCircle2 className="h-4 w-4 text-[var(--ok)]" />
                           )}
                           <span className="tabular-nums">
-                            {t("节点与额度预览")}：{preview.filtered} /{" "}
-                            {preview.valid} {t("个代理节点")}
+                            {t("节点与额度预览")}：{totalFiltered} /{" "}
+                            {totalParsedValid} {t("个代理节点")}
                           </span>
-                          {previewStale && (
-                            <Badge tone="info">{t("配置已变更 · 开测将按最新配置执行")}</Badge>
+                          {activeCandidateNodes.length > 0 && (
+                            <Badge
+                              tone={
+                                overDiagLimit || effectiveSelectedIds.length === 0
+                                  ? "bad"
+                                  : isSubsetSelected
+                                    ? "brand"
+                                    : "ok"
+                              }
+                              className="tabular-nums"
+                            >
+                              {diagnostic && diagnosticMaxNodes
+                                ? t(
+                                    "已勾选 {0} / 上限 {1}",
+                                    effectiveSelectedIds.length,
+                                    diagnosticMaxNodes
+                                  )
+                                : t(
+                                    "已勾选 {0} / {1}",
+                                    effectiveSelectedIds.length,
+                                    activeCandidateNodes.length
+                                  )}
+                            </Badge>
                           )}
-                          {preview.valid > preview.filtered && (
+                          {previewStale && preview && (
+                            <Badge tone="info">
+                              {t("配置已变更 · 开测将按最新配置执行")}
+                            </Badge>
+                          )}
+                          {preview && preview.valid > preview.filtered && (
                             <Badge tone="neutral" className="tabular-nums">
                               {t("已排除 {0}", preview.valid - preview.filtered)}
                             </Badge>
                           )}
-                          {preview.estimate?.download_bytes > 0 && (
+                          {preview && preview.estimate?.download_bytes > 0 && (
                             <Badge tone="info" className="tabular-nums">
                               {t("预估下载")}{" "}
                               {formatBytes(preview.estimate.download_bytes)}
@@ -1794,7 +2200,7 @@ export function WorkbenchPage({
                             </button>
                           )}
                           {previewZeroNodes &&
-                            preview.valid > 0 &&
+                            totalParsedValid > 0 &&
                             hasActiveFilters && (
                               <button
                                 type="button"
@@ -1817,7 +2223,26 @@ export function WorkbenchPage({
                         </div>
                       </div>
 
-                      {previewRestrictions.length > 0 && !previewStale && (
+                      {candidateNotice && (
+                        <div className="mt-2 rounded-xl border border-[var(--warn-line)] bg-[var(--warn-soft)]/55 px-3 py-2 text-xs text-[var(--ink)]">
+                          {candidateNotice}
+                        </div>
+                      )}
+
+                      {overDiagLimit && diagnosticMaxNodes && (
+                        <div
+                          role="alert"
+                          className="mt-2 text-xs font-medium text-[var(--bad)]"
+                        >
+                          {t(
+                            "当前勾选了 {0} 个节点，超出该诊断模式 {1} 个节点上限，请取消部分节点后再启动。",
+                            effectiveSelectedIds.length,
+                            diagnosticMaxNodes
+                          )}
+                        </div>
+                      )}
+
+                      {preview && previewRestrictions.length > 0 && !previewStale && (
                         <div className="mt-2 space-y-1 text-xs font-medium text-[var(--bad)]">
                           {previewRestrictions.map((r, i) => (
                             <div key={i}>• {r}</div>
@@ -1825,7 +2250,7 @@ export function WorkbenchPage({
                         </div>
                       )}
 
-                      {previewFailures.length > 0 && !previewStale && (
+                      {preview && previewFailures.length > 0 && !previewStale && (
                         <div className="mt-2 space-y-1 text-xs text-[var(--bad)]">
                           {previewFailures.map((f, i) => (
                             <div key={i}>
@@ -1836,7 +2261,8 @@ export function WorkbenchPage({
                         </div>
                       )}
 
-                      {previewZeroNodes &&
+                      {preview &&
+                        previewZeroNodes &&
                         previewRestrictions.length === 0 &&
                         !previewStale && (
                           <div className="mt-2 text-xs text-[var(--ink-2)]">
@@ -1851,16 +2277,16 @@ export function WorkbenchPage({
                           </div>
                         )}
 
-                      {(preview.warnings || []).length > 0 && (
+                      {preview && (preview.warnings || []).length > 0 && (
                         <div className="mt-2 text-xs text-[var(--warn)]">
                           {preview.warnings!.join(" · ")}
                         </div>
                       )}
 
-                      {(preview.nodes || []).length > 0 &&
+                      {previewNodesSource.length > 0 &&
                         (() => {
                           const q = previewSearch.trim().toLowerCase();
-                          const matchedNodes = preview.nodes.filter((n) => {
+                          const matchedNodes = previewNodesSource.filter((n) => {
                             if (
                               previewProtoFilter &&
                               (n.protocol || "unknown").toLowerCase() !==
@@ -1874,11 +2300,19 @@ export function WorkbenchPage({
                               n.protocol.toLowerCase().includes(q)
                             );
                           });
+                          const collapsedLimit = diagnostic ? 24 : 12;
                           const visibleNodes = previewExpanded
                             ? matchedNodes
-                            : matchedNodes.slice(0, 12);
+                            : matchedNodes.slice(0, collapsedLimit);
                           const hiddenCount =
                             matchedNodes.length - visibleNodes.length;
+                          const matchedIds = matchedNodes.map((n) => n.instance_id);
+                          const canSelectAllMatched =
+                            matchedNodes.length > 0 &&
+                            (!diagnostic ||
+                              !diagnosticMaxNodes ||
+                              matchedNodes.length <= diagnosticMaxNodes);
+
                           return (
                             <div className="mt-3 space-y-2.5">
                               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1893,7 +2327,7 @@ export function WorkbenchPage({
                                           : "border-[var(--line)] bg-[var(--surface-2)]/60 text-[var(--muted)] hover:text-[var(--ink)]"
                                       }`}
                                     >
-                                      {t("全部")} ({preview.nodes.length})
+                                      {t("全部")} ({previewNodesSource.length})
                                     </button>
                                     {previewProtocols.map(([proto, count]) => (
                                       <button
@@ -1916,17 +2350,74 @@ export function WorkbenchPage({
                                   </div>
                                 )}
 
-                                {preview.nodes.length > 6 && (
+                                {previewNodesSource.length > 4 && (
                                   <SearchInput
                                     size="sm"
                                     value={previewSearch}
                                     onChange={setPreviewSearch}
-                                    placeholder={t("搜索预览节点或协议…")}
+                                    placeholder={t("搜索预览节点、地区或协议…")}
                                     aria-label={t("搜索预览节点或协议…")}
                                     containerClassName="w-full sm:w-56"
                                   />
                                 )}
                               </div>
+
+                              {/* Interactive Node Subset Selection Toolbar */}
+                              {activeCandidateNodes.length > 0 && (
+                                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-2.5 py-1.5 text-[11px]">
+                                  <span className="text-[var(--muted)]">
+                                    {t("点击节点勾选或取消，仅对已勾选节点提交")}
+                                  </span>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    {canSelectAllMatched ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setLaunchError("");
+                                          setSelectedNodeIds(
+                                            reconcileSelectedNodeIds(
+                                              activeCandidateNodes,
+                                              [...effectiveSelectedIds, ...matchedIds]
+                                            )
+                                          );
+                                        }}
+                                        className="font-semibold text-[var(--brand-ink)] hover:underline"
+                                      >
+                                        {t("全选当前")}
+                                      </button>
+                                    ) : (
+                                      diagnostic &&
+                                      diagnosticMaxNodes &&
+                                      matchedNodes.length > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setLaunchError("");
+                                            setSelectedNodeIds(
+                                              matchedIds.slice(0, diagnosticMaxNodes)
+                                            );
+                                          }}
+                                          className="font-semibold text-[var(--brand-ink)] hover:underline"
+                                        >
+                                          {t("选前 {0} 个", diagnosticMaxNodes)}
+                                        </button>
+                                      )
+                                    )}
+                                    {effectiveSelectedIds.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setLaunchError("");
+                                          setSelectedNodeIds([]);
+                                        }}
+                                        className="font-medium text-[var(--muted)] hover:text-[var(--bad)]"
+                                      >
+                                        {t("清空勾选")}
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
 
                               {matchedNodes.length === 0 ? (
                                 <div className="py-2 text-xs text-[var(--muted)]">
@@ -1934,42 +2425,66 @@ export function WorkbenchPage({
                                 </div>
                               ) : (
                                 <div
+                                  role="group"
+                                  aria-label={t("勾选要测试的节点")}
                                   className={`flex flex-wrap gap-1.5 ${
                                     previewExpanded
-                                      ? "max-h-60 overflow-y-auto pr-1"
+                                      ? "max-h-64 overflow-y-auto pr-1"
                                       : ""
                                   }`}
                                 >
-                                  {visibleNodes.map((n) => (
-                                    <span
-                                      key={n.instance_id}
-                                      className="inline-flex items-center gap-1 rounded-md border border-[var(--line)] bg-[var(--surface-2)]/70 px-2 py-0.5 text-xs"
-                                    >
-                                      <span className="max-w-[180px] truncate text-[var(--ink)]">
-                                        <FlagText text={n.name} size="xs" />
-                                      </span>
-                                      <span className="font-mono text-[10px] uppercase text-[var(--muted)]">
-                                        {n.protocol}
-                                      </span>
-                                    </span>
-                                  ))}
+                                  {visibleNodes.map((n) => {
+                                    const checked = selectedSet.has(n.instance_id);
+                                    return (
+                                      <button
+                                        key={n.instance_id}
+                                        type="button"
+                                        role="checkbox"
+                                        aria-checked={checked}
+                                        data-preview-node-id={n.instance_id}
+                                        onClick={() => togglePreviewNode(n.instance_id)}
+                                        className={`inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2 py-1 text-xs transition-colors ${
+                                          checked
+                                            ? "border-[var(--brand)] bg-[var(--brand-soft)]/75 text-[var(--ink)]"
+                                            : "border-[var(--line)] bg-[var(--surface-2)]/50 text-[var(--muted)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
+                                        }`}
+                                      >
+                                        <span
+                                          aria-hidden="true"
+                                          className={`inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
+                                            checked
+                                              ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
+                                              : "border-[var(--line-strong)] bg-[var(--surface)]"
+                                          }`}
+                                        >
+                                          {checked && <Check className="h-2.5 w-2.5" />}
+                                        </span>
+                                        <span className="max-w-[180px] truncate">
+                                          <FlagText text={n.name} size="xs" />
+                                        </span>
+                                        <span className="shrink-0 font-mono text-[10px] uppercase opacity-75">
+                                          {n.protocol}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
                                   {hiddenCount > 0 && (
                                     <button
                                       type="button"
                                       onClick={() => setPreviewExpanded(true)}
-                                      className="rounded-md border border-dashed border-[var(--line-strong)] px-2 py-0.5 text-xs font-medium text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
+                                      className="rounded-lg border border-dashed border-[var(--line-strong)] px-2.5 py-1 text-xs font-medium text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
                                     >
                                       +{hiddenCount} {t("展开全部")}
                                     </button>
                                   )}
                                   {previewExpanded &&
-                                    matchedNodes.length > 12 && (
+                                    matchedNodes.length > collapsedLimit && (
                                       <button
                                         type="button"
                                         onClick={() =>
                                           setPreviewExpanded(false)
                                         }
-                                        className="rounded-md border border-[var(--line)] px-2 py-0.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                                        className="rounded-lg border border-[var(--line)] px-2.5 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
                                       >
                                         {t("收起节点列表")}
                                       </button>
@@ -2214,8 +2729,13 @@ export function WorkbenchPage({
                     </span>
                   </button>
 
-                  {(advancedOverrideCount > 0 || ephemeral) && (
+                  {(advancedOverrideCount > 0 || ephemeral || isSubsetSelected) && (
                     <div className="flex flex-wrap items-center gap-1.5 px-2 pb-1.5 pt-2">
+                      {isSubsetSelected && (
+                        <Badge tone="info" className="tabular-nums">
+                          {t("已选 {0} / {1} 节点", effectiveSelectedIds.length, activeCandidateNodes.length)}
+                        </Badge>
+                      )}
                       {advancedOverrideCount > 0 && (
                         <Badge tone="brand" className="tabular-nums">
                           {t("高级参数")} +{advancedOverrideCount}
@@ -2251,7 +2771,12 @@ export function WorkbenchPage({
                   <button
                     type="button"
                     data-main="true"
-                    disabled={submitting || inputTooLarge || needsBackendPick || Boolean(diagnostic && previewing)}
+                    disabled={
+                      submitting ||
+                      inputTooLarge ||
+                      needsBackendPick ||
+                      Boolean(diagnostic && previewing)
+                    }
                     onClick={startTest}
                     className="btn-primary flex w-full items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-bold"
                   >
@@ -2261,7 +2786,21 @@ export function WorkbenchPage({
                       <Play className="h-4 w-4 fill-current" />
                     )}
                     <span>
-                      {submitting ? t("正在提交…") : needsBackendPick ? t("请先选择测速后端") : diagnostic ? preview && !previewStale ? t("开始诊断") : t("预览诊断") : unconfirmed ? t("重新提交") : t("开始测试")}
+                      {submitting
+                        ? t("正在提交…")
+                        : needsBackendPick
+                          ? t("请先选择测速后端")
+                          : diagnostic
+                            ? activeCandidateNodes.length > 0
+                              ? effectiveSelectedIds.length > 0
+                                ? t("开始诊断（{0}）", effectiveSelectedIds.length)
+                                : t("请勾选诊断节点")
+                              : preview && !previewStale
+                                ? t("开始诊断")
+                                : t("预览诊断")
+                            : unconfirmed
+                              ? t("重新提交")
+                              : t("开始测试")}
                     </span>
                     {!needsBackendPick && !submitting && (
                       <kbd
