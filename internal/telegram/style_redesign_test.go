@@ -3,6 +3,7 @@ package telegram
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
@@ -67,10 +68,14 @@ func TestStyleCardNewCallbacksAndBidirectionalWebSync(t *testing.T) {
 		t.Fatalf("persisted ReportPrefs = %+v, want minimal/Mbps/table", prefs.ReportPrefs)
 	}
 
-	// 3. Web updates user preferences -> Telegram /style reflects them immediately.
+	// 3. Web updates user preferences (including new color/tier/threshold fields) -> Telegram /style reflects & preserves them.
 	prefs.ReportPrefs.Style = model.ReportStyleClassic
 	prefs.ReportPrefs.SpeedUnit = model.SpeedUnitMBs
 	prefs.ReportPrefs.SingleNodeView = model.SingleNodeViewCard
+	prefs.ReportPrefs.LatencyColor = model.MonoColorEmerald
+	prefs.ReportPrefs.SpeedColor = model.MonoColorRose
+	prefs.ReportPrefs.ScaleTiers = model.ScaleTiersFine
+	prefs.ReportPrefs.LatencyThresholds = []int{25, 60, 120, 240}
 	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", prefs); err != nil {
 		t.Fatal(err)
 	}
@@ -84,6 +89,21 @@ func TestStyleCardNewCallbacksAndBidirectionalWebSync(t *testing.T) {
 	findButton(t, synced, "✓ 经典饱满")
 	findButton(t, synced, "⚡ 单位：MB/s")
 	findButton(t, synced, "📋 单节点：详单卡片")
+
+	// Tapping a /style toggle must preserve LatencyColor, SpeedColor, ScaleTiers, and custom thresholds.
+	e.click(t, 200, synced, "⚡ 单位：MB/s")
+	preserved, err := e.ctrl.GetUserPreferences(ctx, "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preserved.ReportPrefs.LatencyColor != model.MonoColorEmerald ||
+		preserved.ReportPrefs.SpeedColor != model.MonoColorRose ||
+		preserved.ReportPrefs.ScaleTiers != model.ScaleTiersFine ||
+		!slices.Equal(preserved.ReportPrefs.LatencyThresholds, []int{25, 60, 120, 240}) {
+		t.Fatalf("/style edit clobbered color system fields: %+v", preserved.ReportPrefs)
+	}
+	// Restore MB/s before EN card assertions below.
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚡ 单位：Mbps")
 
 	// 4. English user sees fully translated styleCard & styleHideCard with zero Chinese leakage.
 	enUser := &User{ID: 200, LanguageCode: "en-US"}
@@ -230,7 +250,7 @@ func TestInviteReportPNGUsesSharedQueryParserForNewOptions(t *testing.T) {
 	}
 	handler := e.bot.InviteHandler(e.ctrl.HTTPAuthenticator(nil))
 
-	validURL := "http://localhost/v1/telegram/invites/" + invID + "/report.png?style=classic&speed_unit=Mbps&single_node_view=table&color_preset=vivid&watermark_enabled=true&watermark_text=TG&watermark_opacity=12&hide_columns=speed_max,speed_series"
+	validURL := "http://localhost/v1/telegram/invites/" + invID + "/report.png?style=classic&speed_unit=Mbps&single_node_view=table&color_preset=vivid&latency_color=emerald&speed_color=rose&scale_tiers=9&watermark_enabled=true&watermark_text=TG&watermark_opacity=12&hide_columns=speed_max,speed_series"
 	req := httptest.NewRequest(http.MethodGet, validURL, nil)
 	req.AddCookie(&http.Cookie{Name: control.SessionCookie, Value: sess200.Token})
 	rec := httptest.NewRecorder()
@@ -242,7 +262,7 @@ func TestInviteReportPNGUsesSharedQueryParserForNewOptions(t *testing.T) {
 		t.Fatalf("invalid PNG response: %v", err)
 	}
 
-	for _, badQuery := range []string{"speed_unit=KB/s", "style=retro", "single_node_view=grid", "watermark_opacity=99"} {
+	for _, badQuery := range []string{"speed_unit=KB/s", "style=retro", "single_node_view=grid", "watermark_opacity=99", "latency_color=neon", "speed_color=amber", "scale_tiers=5"} {
 		badReq := httptest.NewRequest(http.MethodGet, "http://localhost/v1/telegram/invites/"+invID+"/report.png?"+badQuery, nil)
 		badReq.AddCookie(&http.Cookie{Name: control.SessionCookie, Value: sess200.Token})
 		badRec := httptest.NewRecorder()
@@ -250,5 +270,112 @@ func TestInviteReportPNGUsesSharedQueryParserForNewOptions(t *testing.T) {
 		if badRec.Code != http.StatusBadRequest {
 			t.Fatalf("invite report.png?%s status=%d, want 400", badQuery, badRec.Code)
 		}
+	}
+}
+
+func TestInviteContextAndReportPNGUseScopedGroupReportPrefs(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	setupGroup(t, e)
+
+	// Configure distinct instance, group, and sponsor personal report_prefs.
+	if _, err := e.ctrl.SaveReportDefaults(ctx, "100", control.UserPreferences{}.ReportPrefs.Merge(model.ReportPreferences{
+		Theme:        model.ReportThemePaper,
+		ColorPreset:  model.ColorPresetOceanGrad,
+		LatencyColor: model.MonoColorAmber,
+		ScaleTiers:   model.ScaleTiersStandard,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	g, err := e.ctrl.Group(ctx, "-10001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol := g.Policy
+	pol.ReportPrefs = &model.ReportPreferences{
+		Theme:        model.ReportThemeDark,
+		LatencyColor: model.MonoColorEmerald,
+		SpeedColor:   model.MonoColorRose,
+		ScaleTiers:   model.ScaleTiersFine,
+	}
+	if _, err := e.ctrl.ConfigureGroup(ctx, "100", "-10001", pol); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
+		ReportPrefs: model.ReportPreferences{
+			Theme:        model.ReportThemeOcean,
+			LatencyColor: model.MonoColorSky,
+			SpeedColor:   model.MonoColorViolet,
+			ScaleTiers:   model.ScaleTiersStandard,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	msg := &Message{
+		MessageID: 96, ThreadID: 49,
+		From: &User{ID: 200, FirstName: "Sponsor"},
+		Chat: Chat{ID: -10001, Type: "supergroup"},
+		Text: "/invite #fast",
+	}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
+		t.Fatal(err)
+	}
+	_, invID, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 49), "💬 私聊提交").URL, "?start=invite_")
+	e.send(200, "/start invite_"+invID)
+	e.send(200, nativeYAML)
+	jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("invite tasks = %v err=%v", jobs, err)
+	}
+	e.dispatch(jobs[0].TaskID)
+
+	sess200, err := e.ctrl.TelegramSession(ctx, "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := e.bot.InviteHandler(e.ctrl.HTTPAuthenticator(nil))
+
+	// GET /v1/telegram/invites/{id} returns effective group report_prefs (NOT sponsor's personal prefs).
+	ctxReq := httptest.NewRequest(http.MethodGet, "http://localhost/v1/telegram/invites/"+invID, nil)
+	ctxReq.AddCookie(&http.Cookie{Name: control.SessionCookie, Value: sess200.Token})
+	ctxRec := httptest.NewRecorder()
+	handler.ServeHTTP(ctxRec, ctxReq)
+	if ctxRec.Code != http.StatusOK {
+		t.Fatalf("GET invite context status=%d body=%s", ctxRec.Code, ctxRec.Body.String())
+	}
+	var ic inviteContextResponse
+	if err := json.Unmarshal(ctxRec.Body.Bytes(), &ic); err != nil {
+		t.Fatal(err)
+	}
+	if ic.ReportPrefs.Theme != model.ReportThemeDark ||
+		ic.ReportPrefs.LatencyColor != model.MonoColorEmerald ||
+		ic.ReportPrefs.SpeedColor != model.MonoColorRose ||
+		ic.ReportPrefs.ScaleTiers != model.ScaleTiersFine ||
+		ic.ReportPrefs.ColorPreset != model.ColorPresetOceanGrad {
+		t.Fatalf("InviteContext.ReportPrefs = %+v, want group dark/emerald/rose/9 + instance ocean_grad", ic.ReportPrefs)
+	}
+
+	// Invite report.png reflects group report_prefs and changes when group report_prefs is cleared.
+	fetchInvitePNG := func() []byte {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "http://localhost/v1/telegram/invites/"+invID+"/report.png?scale=1", nil)
+		r.AddCookie(&http.Cookie{Name: control.SessionCookie, Value: sess200.Token})
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("invite report.png status=%d body=%s", w.Code, w.Body.String())
+		}
+		return w.Body.Bytes()
+	}
+	groupPNG := fetchInvitePNG()
+
+	pol.ReportPrefs = nil
+	if _, err := e.ctrl.ConfigureGroup(ctx, "100", "-10001", pol); err != nil {
+		t.Fatal(err)
+	}
+	inheritedPNG := fetchInvitePNG()
+	if bytes.Equal(groupPNG, inheritedPNG) {
+		t.Fatal("invite report.png did not change when group report_prefs was disabled")
 	}
 }

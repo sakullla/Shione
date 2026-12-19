@@ -3,6 +3,7 @@ package control
 import (
 	"database/sql"
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -51,7 +52,7 @@ func (s *Server) reportPNG(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	opts, err := s.ctrl.ResolveTaskReportOptions(r.Context(), actor, result.SortBy, queryPrefs)
+	opts, err := s.ctrl.ResolveScopedReportOptions(r.Context(), actor, result.GroupID, result.SortBy, queryPrefs)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -165,6 +166,51 @@ func ParseReportQueryPrefs(r *http.Request) (model.ReportPreferences, error) {
 			return model.ReportPreferences{}, requestError(CodeInvalid, "color_preset: must be default, vivid, high_contrast, or ocean_grad")
 		}
 		prefs.ColorPreset = raw
+	}
+	if raw := strings.TrimSpace(q.Get("latency_color")); raw != "" {
+		if !model.ValidReportLatencyColor(raw) {
+			return model.ReportPreferences{}, requestError(CodeInvalid, "latency_color: must be follow, emerald, teal, sky, amber, orange, or rose")
+		}
+		prefs.LatencyColor = raw
+	}
+	if raw := strings.TrimSpace(q.Get("speed_color")); raw != "" {
+		if !model.ValidReportSpeedColor(raw) {
+			return model.ReportPreferences{}, requestError(CodeInvalid, "speed_color: must be follow, emerald, teal, sky, violet, orange, or rose")
+		}
+		prefs.SpeedColor = raw
+	}
+	if raw := strings.TrimSpace(q.Get("scale_tiers")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || (v != model.ScaleTiersStandard && v != model.ScaleTiersFine) {
+			return model.ReportPreferences{}, requestError(CodeInvalid, "scale_tiers: must be 7 or 9")
+		}
+		prefs.ScaleTiers = v
+	}
+	if raw := strings.TrimSpace(q.Get("latency_thresholds")); raw != "" {
+		parts := strings.Split(raw, ",")
+		vals := make([]int, 0, len(parts))
+		for _, part := range parts {
+			p := strings.TrimSpace(part)
+			v, err := strconv.Atoi(p)
+			if err != nil {
+				return model.ReportPreferences{}, requestError(CodeInvalid, "latency_thresholds: invalid integer %q", p)
+			}
+			vals = append(vals, v)
+		}
+		prefs.LatencyThresholds = vals
+	}
+	if raw := strings.TrimSpace(q.Get("speed_thresholds")); raw != "" {
+		parts := strings.Split(raw, ",")
+		vals := make([]float64, 0, len(parts))
+		for _, part := range parts {
+			p := strings.TrimSpace(part)
+			v, err := strconv.ParseFloat(p, 64)
+			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+				return model.ReportPreferences{}, requestError(CodeInvalid, "speed_thresholds: invalid number %q", p)
+			}
+			vals = append(vals, v)
+		}
+		prefs.SpeedThresholds = vals
 	}
 	if raw := strings.TrimSpace(q.Get("title")); raw != "" {
 		prefs.Title = raw

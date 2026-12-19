@@ -55,6 +55,10 @@ type GroupPolicy struct {
 	// AllowPublicShare controls whether task initiators and instance admins may
 	// create anonymous read-only masked share links for tasks in this group.
 	AllowPublicShare bool `json:"allow_public_share"`
+	// ReportPrefs optionally overrides instance-level report appearance defaults
+	// for tasks, PNG exports, shares and Telegram images belonging to this group.
+	// Nil inherits instance defaults without change.
+	ReportPrefs *model.ReportPreferences `json:"report_prefs,omitempty"`
 }
 
 // DirectImageEnabled reports whether the policy explicitly enables direct
@@ -177,6 +181,14 @@ func readGroup(row *sql.Row) (Group, error) {
 	}
 	if err = json.Unmarshal([]byte(policy), &g.Policy); err != nil {
 		return g, err
+	}
+	if g.Policy.ReportPrefs != nil {
+		clean := sanitizeStoredReportPrefs(*g.Policy.ReportPrefs)
+		if clean.IsEmpty() {
+			g.Policy.ReportPrefs = nil
+		} else {
+			g.Policy.ReportPrefs = &clean
+		}
 	}
 	return g, nil
 }
@@ -381,6 +393,17 @@ func (c *Controller) ConfigureGroup(ctx context.Context, actor, id string, in Gr
 	}
 	if !validLimits(in.Limits) || in.MaxConcurrency < 0 {
 		return Group{}, requestError(CodeInvalid, "invalid group limits")
+	}
+	if in.ReportPrefs != nil {
+		if err := in.ReportPrefs.Validate(); err != nil {
+			return Group{}, requestError(CodeInvalid, "invalid group report preferences: %s", err.Error())
+		}
+		norm := in.ReportPrefs.Normalized()
+		if norm.IsEmpty() {
+			in.ReportPrefs = nil
+		} else {
+			in.ReportPrefs = &norm
+		}
 	}
 	in.TelegramUsers = canonicalIDs(in.TelegramUsers)
 	for _, user := range in.TelegramUsers {

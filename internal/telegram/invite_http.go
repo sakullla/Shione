@@ -62,8 +62,9 @@ type inviteContextResponse struct {
 	ServerNow           time.Time              `json:"server_now"`
 	DraftID             string                 `json:"draft_id,omitempty"`
 	DraftRevision       int                    `json:"draft_revision,omitempty"`
-	DraftNodes          int                    `json:"draft_nodes,omitempty"`
-	TaskID              string                 `json:"task_id,omitempty"`
+	DraftNodes          int                     `json:"draft_nodes,omitempty"`
+	TaskID              string                  `json:"task_id,omitempty"`
+	ReportPrefs         model.ReportPreferences `json:"report_prefs,omitempty"`
 }
 
 type invitePreviewRequest struct {
@@ -316,6 +317,11 @@ func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord
 		}
 	}
 
+	reportPrefs, rpErr := b.ctrl.ResolveScopedReportPreferences(ctx, ln.Actor, ln.GroupID, presetOpt.SortBy, model.ReportPreferences{})
+	if rpErr != nil {
+		reportPrefs = cat.ReportDefaults
+	}
+
 	speedEff := cat.Speed.Combined
 	resp := inviteContextResponse{
 		ID:                  inv.ID,
@@ -349,6 +355,7 @@ func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord
 		DraftRevision:       inv.DraftRev,
 		DraftNodes:          inv.DraftNodes,
 		TaskID:              inv.TaskID,
+		ReportPrefs:         reportPrefs,
 	}
 	if inv.ClaimExpires > 0 && inv.State == inviteStateClaimed {
 		t := time.Unix(inv.ClaimExpires, 0)
@@ -725,7 +732,7 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 			writeInviteError(w, http.StatusBadRequest, "invalid_request", err.Error())
 			return
 		}
-		opts, err := b.ctrl.ResolveTaskReportOptions(ctx, ln.Actor, res.SortBy, queryPrefs)
+		opts, err := b.ctrl.ResolveScopedReportOptions(ctx, ln.Actor, res.GroupID, res.SortBy, queryPrefs)
 		if err != nil {
 			writeInviteAccessErr(w, err)
 			return

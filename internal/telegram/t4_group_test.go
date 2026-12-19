@@ -1038,3 +1038,105 @@ func TestGroupRuleFallbackClearFilterAndResetParamsBypassRuleReinjection(t *test
 		}
 	})
 }
+
+func TestBotReportOptionsScopedGroupAndPersonalPrecedence(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	setupGroup(t, e)
+
+	// Allocate a second group B (-10002) that keeps ReportPrefs nil (inherits instance defaults).
+	if _, err := e.ctrl.AllocateGroup(ctx, "100", control.GroupAllocation{
+		ID: "-10002", Name: "群 B", Enabled: true, Backends: []string{"b1"},
+		Limits: control.GroupLimits{Tasks: 20, UploadBytes: -1, DownloadBytes: -1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Instance defaults: paper + ocean_grad + amber/sky + 7 tiers.
+	if _, err := e.ctrl.SaveReportDefaults(ctx, "100", model.ReportPreferences{
+		Theme:        model.ReportThemePaper,
+		Style:        model.ReportStyleModern,
+		ColorPreset:  model.ColorPresetOceanGrad,
+		LatencyColor: model.MonoColorAmber,
+		SpeedColor:   model.MonoColorSky,
+		ScaleTiers:   model.ScaleTiersStandard,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Group A (-10001): dark + emerald/rose + 9 tiers.
+	gA, err := e.ctrl.Group(ctx, "-10001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	polA := gA.Policy
+	polA.ReportPrefs = &model.ReportPreferences{
+		Theme:        model.ReportThemeDark,
+		LatencyColor: model.MonoColorEmerald,
+		SpeedColor:   model.MonoColorRose,
+		ScaleTiers:   model.ScaleTiersFine,
+	}
+	if _, err := e.ctrl.ConfigureGroup(ctx, "100", "-10001", polA); err != nil {
+		t.Fatal(err)
+	}
+
+	// User 200 personal prefs: ocean + minimal + sky/violet + 9 tiers.
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
+		ReportPrefs: model.ReportPreferences{
+			Theme:        model.ReportThemeOcean,
+			Style:        model.ReportStyleMinimal,
+			LatencyColor: model.MonoColorSky,
+			SpeedColor:   model.MonoColorViolet,
+			ScaleTiers:   model.ScaleTiersFine,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Group A task uses Group A report_prefs > Instance defaults (NOT user 200 personal prefs).
+	optsA, _, _, err := e.bot.reportOptions(ctx, "200", control.TaskResult{GroupID: "-10001"}, langZH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if optsA.Theme != model.ReportThemeDark || optsA.Style != model.ReportStyleModern ||
+		optsA.ColorPreset != model.ColorPresetOceanGrad || optsA.LatencyColor != model.MonoColorEmerald ||
+		optsA.SpeedColor != model.MonoColorRose || optsA.ScaleTiers != model.ScaleTiersFine {
+		t.Fatalf("Group A reportOptions = %+v", optsA)
+	}
+
+	// 2. Group B task (no group report_prefs) inherits Instance defaults (NOT user 200 personal prefs).
+	optsB, _, _, err := e.bot.reportOptions(ctx, "200", control.TaskResult{GroupID: "-10002"}, langZH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if optsB.Theme != model.ReportThemePaper || optsB.Style != model.ReportStyleModern ||
+		optsB.ColorPreset != model.ColorPresetOceanGrad || optsB.LatencyColor != model.MonoColorAmber ||
+		optsB.SpeedColor != model.MonoColorSky || optsB.ScaleTiers != model.ScaleTiersStandard {
+		t.Fatalf("Group B reportOptions = %+v", optsB)
+	}
+
+	// 3. Personal / DM task (GroupID == "") uses user 200 personal prefs > Instance defaults.
+	optsDM, _, _, err := e.bot.reportOptions(ctx, "200", control.TaskResult{GroupID: ""}, langZH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if optsDM.Theme != model.ReportThemeOcean || optsDM.Style != model.ReportStyleMinimal ||
+		optsDM.ColorPreset != model.ColorPresetOceanGrad || optsDM.LatencyColor != model.MonoColorSky ||
+		optsDM.SpeedColor != model.MonoColorViolet || optsDM.ScaleTiers != model.ScaleTiersFine {
+		t.Fatalf("DM reportOptions = %+v", optsDM)
+	}
+
+	// 4. Disabling Group A independent appearance immediately falls back to Instance defaults.
+	polA.ReportPrefs = nil
+	if _, err := e.ctrl.ConfigureGroup(ctx, "100", "-10001", polA); err != nil {
+		t.Fatal(err)
+	}
+	optsAFallback, _, _, err := e.bot.reportOptions(ctx, "200", control.TaskResult{GroupID: "-10001"}, langZH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if optsAFallback.Theme != model.ReportThemePaper || optsAFallback.LatencyColor != model.MonoColorAmber ||
+		optsAFallback.SpeedColor != model.MonoColorSky || optsAFallback.ScaleTiers != model.ScaleTiersStandard {
+		t.Fatalf("Group A after clearing report_prefs = %+v, want instance defaults", optsAFallback)
+	}
+}

@@ -489,7 +489,7 @@ func TestShareRedactionAndWatermarkProtection(t *testing.T) {
 
 func TestParseReportQueryPrefsNewOptionsAndValidation(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet,
-		"/v1/tasks/t1/report.png?speed_unit=mbps&style=CLASSIC&single_node_view=TABLE&color_preset=OCEAN_GRAD&watermark_enabled=true&watermark_text=Shione&watermark_opacity=18&hide_columns=speed_max,speed_series",
+		"/v1/tasks/t1/report.png?speed_unit=mbps&style=CLASSIC&single_node_view=TABLE&color_preset=OCEAN_GRAD&latency_color=EMERALD&speed_color=ROSE&scale_tiers=9&latency_thresholds=20,40,70,110,160,240,350,500&speed_thresholds=8,16,40,80,200,400,800,1600&watermark_enabled=true&watermark_text=Shione&watermark_opacity=18&hide_columns=speed_max,speed_series",
 		nil)
 	got, err := ParseReportQueryPrefs(req)
 	if err != nil {
@@ -506,6 +506,15 @@ func TestParseReportQueryPrefsNewOptionsAndValidation(t *testing.T) {
 	}
 	if got.ColorPreset != model.ColorPresetOceanGrad {
 		t.Fatalf("ColorPreset = %q, want %q", got.ColorPreset, model.ColorPresetOceanGrad)
+	}
+	if got.LatencyColor != model.MonoColorEmerald || got.SpeedColor != model.MonoColorRose || got.ScaleTiers != model.ScaleTiersFine {
+		t.Fatalf("Color/ScaleTiers = (%q, %q, %d), want (emerald, rose, 9)", got.LatencyColor, got.SpeedColor, got.ScaleTiers)
+	}
+	if len(got.LatencyThresholds) != 8 || got.LatencyThresholds[0] != 20 || got.LatencyThresholds[7] != 500 {
+		t.Fatalf("LatencyThresholds = %#v", got.LatencyThresholds)
+	}
+	if len(got.SpeedThresholds) != 8 || got.SpeedThresholds[0] != 8 || got.SpeedThresholds[7] != 1600 {
+		t.Fatalf("SpeedThresholds = %#v", got.SpeedThresholds)
 	}
 	if got.WatermarkEnabled == nil || !*got.WatermarkEnabled {
 		t.Fatalf("WatermarkEnabled = %v, want true", got.WatermarkEnabled)
@@ -530,6 +539,20 @@ func TestParseReportQueryPrefsNewOptionsAndValidation(t *testing.T) {
 		"?style=retro",
 		"?single_node_view=grid",
 		"?color_preset=rainbow",
+		"?latency_color=neon",
+		"?latency_color=violet",
+		"?speed_color=amber",
+		"?scale_tiers=0",
+		"?scale_tiers=5",
+		"?scale_tiers=abc",
+		"?latency_thresholds=100",
+		"?latency_thresholds=300,100",
+		"?latency_thresholds=10,20,30,40,50,60,70,80,90",
+		"?latency_thresholds=abc,200",
+		"?speed_thresholds=10",
+		"?speed_thresholds=100,50",
+		"?speed_thresholds=0,50",
+		"?speed_thresholds=NaN,50",
 		"?watermark_enabled=maybe",
 		"?watermark_opacity=99",
 		"?watermark_opacity=-1",
@@ -548,19 +571,24 @@ func TestStoredReportPrefsSanitizeInvalidLegacyEnums(t *testing.T) {
 	env := newTestEnv(t, false)
 	env.setupUsers("alice")
 
-	// Inject invalid legacy enum values directly into report_defaults and user_preferences.
+	// Inject invalid legacy enum values and malformed thresholds directly into report_defaults and user_preferences.
 	corruptPrefs := map[string]any{
-		"scale":             9,
-		"theme":             "neon",
-		"style":             "retro",
-		"speed_unit":        "KB/s",
-		"single_node_view":  "grid",
-		"view_mode":         "3d",
-		"sort_by":           "random",
-		"color_preset":      "rainbow",
-		"page_size":         999,
-		"watermark_opacity": 99,
-		"brand":             "LegacyBrand",
+		"scale":              9,
+		"theme":              "neon",
+		"style":              "retro",
+		"speed_unit":         "KB/s",
+		"single_node_view":   "grid",
+		"view_mode":          "3d",
+		"sort_by":            "random",
+		"color_preset":       "rainbow",
+		"latency_color":      "neon",
+		"speed_color":        "amber",
+		"scale_tiers":        5,
+		"latency_thresholds": []int{300, 100},
+		"speed_thresholds":   []float64{10},
+		"page_size":          999,
+		"watermark_opacity":  99,
+		"brand":              "LegacyBrand",
 	}
 	rawDefaults, err := json.Marshal(corruptPrefs)
 	if err != nil {
@@ -590,6 +618,8 @@ func TestStoredReportPrefsSanitizeInvalidLegacyEnums(t *testing.T) {
 	}
 	if inst.Theme != "" || inst.Style != "" || inst.SpeedUnit != "" || inst.SingleNodeView != "" ||
 		inst.ViewMode != "" || inst.SortBy != "" || inst.ColorPreset != "" ||
+		inst.LatencyColor != "" || inst.SpeedColor != "" || inst.ScaleTiers != 0 ||
+		inst.LatencyThresholds != nil || inst.SpeedThresholds != nil ||
 		inst.Scale != 0 || inst.PageSize != 0 || inst.WatermarkOpacity != 0 || inst.Brand != "LegacyBrand" {
 		t.Fatalf("unsanitized LoadStoredReportDefaults = %+v", inst)
 	}
@@ -599,8 +629,20 @@ func TestStoredReportPrefsSanitizeInvalidLegacyEnums(t *testing.T) {
 		t.Fatalf("GetUserPreferences err=%v", err)
 	}
 	if up.ReportPrefs.Theme != "" || up.ReportPrefs.Style != "" || up.ReportPrefs.SpeedUnit != "" ||
-		up.ReportPrefs.SingleNodeView != "" || up.ReportPrefs.ColorPreset != "" || up.ReportPrefs.Brand != "LegacyBrand" {
+		up.ReportPrefs.SingleNodeView != "" || up.ReportPrefs.ColorPreset != "" ||
+		up.ReportPrefs.LatencyColor != "" || up.ReportPrefs.SpeedColor != "" || up.ReportPrefs.ScaleTiers != 0 ||
+		up.ReportPrefs.LatencyThresholds != nil || up.ReportPrefs.SpeedThresholds != nil ||
+		up.ReportPrefs.Brand != "LegacyBrand" {
 		t.Fatalf("unsanitized user ReportPrefs = %+v", up.ReportPrefs)
+	}
+
+	// Valid legacy 4-threshold latency & 5-threshold speed survive sanitization intact.
+	legacyValid := sanitizeStoredReportPrefs(model.ReportPreferences{
+		LatencyThresholds: []int{100, 200, 350, 600},
+		SpeedThresholds:   []float64{10, 50, 150, 300, 600},
+	})
+	if len(legacyValid.LatencyThresholds) != 4 || len(legacyValid.SpeedThresholds) != 5 {
+		t.Fatalf("valid legacy thresholds were unexpectedly dropped: %+v", legacyValid)
 	}
 
 	opts, err := env.ctrl.ResolveTaskReportOptions(ctx, "alice", "", model.ReportPreferences{})

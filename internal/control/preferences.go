@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -71,6 +72,7 @@ type CatalogView struct {
 	Rules                 []Rule                       `json:"rules"`
 	Preferences           UserPreferences              `json:"preferences"`
 	ReportDefaults        model.ReportPreferences      `json:"report_defaults"`
+	GroupReportPrefs      *model.ReportPreferences     `json:"group_report_prefs,omitempty"`
 	Usage                 UsageView                    `json:"usage"`
 	RetentionDays         int                          `json:"retention_days"`
 	// MaxBackends is the instance limit of backends one test may select.
@@ -146,6 +148,36 @@ func (c *Controller) resolvePreferenceActor(ctx context.Context, actor string) (
 	return "", false, &RequestError{Code: CodeUnauthorized, Message: "unknown user"}
 }
 
+func validLatencyThresholds(vals []int) bool {
+	if len(vals) < model.MinCustomThresholds || len(vals) > model.MaxCustomThresholds {
+		return false
+	}
+	for i, v := range vals {
+		if v <= 0 || v > 60000 {
+			return false
+		}
+		if i > 0 && v <= vals[i-1] {
+			return false
+		}
+	}
+	return true
+}
+
+func validSpeedThresholds(vals []float64) bool {
+	if len(vals) < model.MinCustomThresholds || len(vals) > model.MaxCustomThresholds {
+		return false
+	}
+	for i, v := range vals {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v > 100000 {
+			return false
+		}
+		if i > 0 && v <= vals[i-1] {
+			return false
+		}
+	}
+	return true
+}
+
 func sanitizeStoredReportPrefs(p model.ReportPreferences) model.ReportPreferences {
 	p = p.Normalized()
 	if !model.ValidReportTheme(p.Theme) {
@@ -168,6 +200,21 @@ func sanitizeStoredReportPrefs(p model.ReportPreferences) model.ReportPreference
 	}
 	if !model.ValidReportColorPreset(p.ColorPreset) {
 		p.ColorPreset = ""
+	}
+	if !model.ValidReportLatencyColor(p.LatencyColor) {
+		p.LatencyColor = ""
+	}
+	if !model.ValidReportSpeedColor(p.SpeedColor) {
+		p.SpeedColor = ""
+	}
+	if !model.ValidScaleTiers(p.ScaleTiers) {
+		p.ScaleTiers = 0
+	}
+	if len(p.LatencyThresholds) > 0 && !validLatencyThresholds(p.LatencyThresholds) {
+		p.LatencyThresholds = nil
+	}
+	if len(p.SpeedThresholds) > 0 && !validSpeedThresholds(p.SpeedThresholds) {
+		p.SpeedThresholds = nil
 	}
 	if p.Scale != 0 && p.Scale != 1 && p.Scale != 2 {
 		p.Scale = 0
@@ -376,13 +423,14 @@ func (c *Controller) SaveUserPreferences(ctx context.Context, actor string, in U
 // ResolveReportOptions merges report rendering options in strict precedence:
 // Query override > User report_prefs > Instance report_defaults > Built-in defaults (2x light).
 func (c *Controller) ResolveReportOptions(ctx context.Context, actor string, query model.ReportPreferences) (report.Options, error) {
-	return c.ResolveTaskReportOptions(ctx, actor, "", query)
+	return c.ResolveScopedReportOptions(ctx, actor, "", "", query)
 }
 
-// ResolveTaskReportPreferences merges report preferences for a specific task in
-// strict precedence:
-// Query override > Task explicit SortBy > User report_prefs > Instance report_defaults > Built-in defaults (2x light).
-func (c *Controller) ResolveTaskReportPreferences(ctx context.Context, actor, taskSortBy string, query model.ReportPreferences) (model.ReportPreferences, error) {
+// ResolveScopedReportPreferences merges report preferences for a personal or
+// group-scoped task in strict precedence:
+//   - Group task (groupID != ""): Query override > Task explicit SortBy > Group policy.report_prefs > Instance report_defaults > Built-in defaults.
+//   - Personal / DM task (groupID == ""): Query override > Task explicit SortBy > User report_prefs > Instance report_defaults > Built-in defaults.
+func (c *Controller) ResolveScopedReportPreferences(ctx context.Context, actor, groupID, taskSortBy string, query model.ReportPreferences) (model.ReportPreferences, error) {
 	if err := query.Validate(); err != nil {
 		return model.ReportPreferences{}, requestError(CodeInvalid, "invalid report query: %s", err.Error())
 	}
@@ -392,7 +440,16 @@ func (c *Controller) ResolveTaskReportPreferences(ctx context.Context, actor, ta
 	} else {
 		return model.ReportPreferences{}, err
 	}
-	if strings.TrimSpace(actor) != "" {
+	groupID = strings.TrimSpace(groupID)
+	if groupID != "" {
+		g, err := c.Group(ctx, groupID)
+		if err != nil && !IsCode(err, CodeNotFound) {
+			return model.ReportPreferences{}, err
+		}
+		if err == nil && g.Policy.ReportPrefs != nil {
+			merged = merged.Merge(sanitizeStoredReportPrefs(*g.Policy.ReportPrefs))
+		}
+	} else if strings.TrimSpace(actor) != "" {
 		userID, _, err := c.resolvePreferenceActor(ctx, actor)
 		if err != nil {
 			return model.ReportPreferences{}, err
@@ -410,15 +467,28 @@ func (c *Controller) ResolveTaskReportPreferences(ctx context.Context, actor, ta
 	return merged, nil
 }
 
-// ResolveTaskReportOptions merges report rendering options for a specific task
-// in strict precedence:
-// Query override > Task explicit SortBy > User report_prefs > Instance report_defaults > Built-in defaults (2x light).
-func (c *Controller) ResolveTaskReportOptions(ctx context.Context, actor, taskSortBy string, query model.ReportPreferences) (report.Options, error) {
-	merged, err := c.ResolveTaskReportPreferences(ctx, actor, taskSortBy, query)
+// ResolveScopedReportOptions converts ResolveScopedReportPreferences into
+// renderer Options.
+func (c *Controller) ResolveScopedReportOptions(ctx context.Context, actor, groupID, taskSortBy string, query model.ReportPreferences) (report.Options, error) {
+	merged, err := c.ResolveScopedReportPreferences(ctx, actor, groupID, taskSortBy, query)
 	if err != nil {
 		return report.Options{}, err
 	}
 	return report.OptionsFromPreferences(merged), nil
+}
+
+// ResolveTaskReportPreferences merges report preferences for a personal task in
+// strict precedence:
+// Query override > Task explicit SortBy > User report_prefs > Instance report_defaults > Built-in defaults (2x light).
+func (c *Controller) ResolveTaskReportPreferences(ctx context.Context, actor, taskSortBy string, query model.ReportPreferences) (model.ReportPreferences, error) {
+	return c.ResolveScopedReportPreferences(ctx, actor, "", taskSortBy, query)
+}
+
+// ResolveTaskReportOptions merges report rendering options for a personal task
+// in strict precedence:
+// Query override > Task explicit SortBy > User report_prefs > Instance report_defaults > Built-in defaults (2x light).
+func (c *Controller) ResolveTaskReportOptions(ctx context.Context, actor, taskSortBy string, query model.ReportPreferences) (report.Options, error) {
+	return c.ResolveScopedReportOptions(ctx, actor, "", taskSortBy, query)
 }
 
 // usableLastBackends keeps the remembered backends the user may still select:
@@ -812,6 +882,13 @@ func (c *Controller) buildCatalog(ctx context.Context, actor, groupID string, ba
 		return CatalogView{}, err
 	}
 	effectiveReportDefaults := model.DefaultReportPreferences().Merge(reportDefaults)
+	var groupReportPrefs *model.ReportPreferences
+	if groupID != "" && g.Policy.ReportPrefs != nil {
+		clean := sanitizeStoredReportPrefs(*g.Policy.ReportPrefs)
+		if !clean.IsEmpty() {
+			groupReportPrefs = &clean
+		}
+	}
 
 	defaultParams := Params{
 		DownloadSeconds: speedSummary.Combined.DefaultDownloadSeconds,
@@ -857,6 +934,7 @@ func (c *Controller) buildCatalog(ctx context.Context, actor, groupID string, ba
 		Rules:                 rules,
 		Preferences:           prefs,
 		ReportDefaults:        effectiveReportDefaults,
+		GroupReportPrefs:      groupReportPrefs,
 		Usage:                 usage,
 		RetentionDays:         c.RetentionDays(ctx),
 		MaxBackends:           taskSettings.MaxBackends,

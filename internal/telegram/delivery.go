@@ -20,11 +20,12 @@ type delivery struct {
 }
 
 // reportOptions resolves effective HiDPI scale, theme, language, sort order,
-// branding, IP masking and pagination for one task result.
-// Precedence: user report_prefs > instance report_defaults > Bot.cfg.PageSize
-// fallback > AutoPageLayout (clarity-first automatic pagination).
+// branding, color scales, IP masking and pagination for one task result.
+// Precedence:
+//   - Group task (res.GroupID != ""): group policy.report_prefs > instance report_defaults > Bot.cfg.PageSize > AutoPageLayout.
+//   - Personal / DM task (res.GroupID == ""): user report_prefs > instance report_defaults > Bot.cfg.PageSize > AutoPageLayout.
 func (b *Bot) reportOptions(ctx context.Context, actor string, res control.TaskResult, l lang) (report.Options, int, int, error) {
-	merged, err := b.ctrl.ResolveTaskReportPreferences(ctx, actor, res.SortBy, model.ReportPreferences{})
+	merged, err := b.ctrl.ResolveScopedReportPreferences(ctx, actor, res.GroupID, res.SortBy, model.ReportPreferences{})
 	if err != nil {
 		return report.Options{}, 0, 0, err
 	}

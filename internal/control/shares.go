@@ -44,9 +44,10 @@ type SharedMeta struct {
 // SharedTaskView is the anonymous read-only masked payload returned by
 // GET /v1/shares/{token}.
 type SharedTaskView struct {
-	Share  SharedMeta     `json:"share"`
-	Status TaskStatusView `json:"status"`
-	Result TaskResult     `json:"result"`
+	Share       SharedMeta              `json:"share"`
+	Status      TaskStatusView          `json:"status"`
+	Result      TaskResult              `json:"result"`
+	ReportPrefs model.ReportPreferences `json:"report_prefs,omitempty"`
 }
 
 type shareRecord struct {
@@ -371,6 +372,16 @@ func (c *Controller) buildSharedStatusView(ctx context.Context, rec *taskRecord)
 	return view, nil
 }
 
+func sanitizeReportPrefsForShare(p model.ReportPreferences) model.ReportPreferences {
+	out := p.Clone()
+	out.MaskIP = boolPtr(true)
+	out.Title = maskTextStrict(out.Title)
+	out.Brand = maskTextStrict(out.Brand)
+	out.Footer = maskTextStrict(out.Footer)
+	out.WatermarkText = maskTextStrict(out.WatermarkText)
+	return out
+}
+
 // ShareView returns the full read-only masked share payload for an active share.
 func (c *Controller) ShareView(ctx context.Context, token string) (SharedTaskView, error) {
 	sr, rec, err := c.resolveActiveShare(ctx, token)
@@ -385,13 +396,18 @@ func (c *Controller) ShareView(ctx context.Context, token string) (SharedTaskVie
 	if err != nil {
 		return SharedTaskView{}, err
 	}
+	reportPrefs, err := c.ResolveScopedReportPreferences(ctx, "", rec.GroupID, rec.Params.SortBy, model.ReportPreferences{})
+	if err != nil {
+		return SharedTaskView{}, err
+	}
 	return SharedTaskView{
 		Share: SharedMeta{
 			ExpiresAt: sr.expiresAt,
 			ReadOnly:  true,
 		},
-		Status: statusView,
-		Result: res,
+		Status:      statusView,
+		Result:      res,
+		ReportPrefs: sanitizeReportPrefsForShare(reportPrefs),
 	}, nil
 }
 
@@ -640,7 +656,12 @@ func (s *Server) sharedTaskEvents(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) sharedReportPNG(w http.ResponseWriter, r *http.Request) {
 	token := r.PathValue("token")
-	view, err := s.ctrl.ShareView(r.Context(), token)
+	_, rec, err := s.ctrl.resolveActiveShare(r.Context(), token)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	res, err := s.ctrl.buildSharedResult(r.Context(), rec)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -652,25 +673,25 @@ func (s *Server) sharedReportPNG(w http.ResponseWriter, r *http.Request) {
 	}
 	// Shared PNG reports always enforce MaskIP=true and ignore query watermark
 	// overrides so anonymous viewers cannot disable or tamper with anti-theft
-	// watermarks configured by the instance.
+	// watermarks configured by the group or instance.
 	queryPrefs.MaskIP = boolPtr(true)
 	queryPrefs.WatermarkEnabled = nil
 	queryPrefs.WatermarkText = ""
 	queryPrefs.WatermarkOpacity = 0
-	opts, err := s.ctrl.ResolveTaskReportOptions(r.Context(), "", view.Result.SortBy, queryPrefs)
+	opts, err := s.ctrl.ResolveScopedReportOptions(r.Context(), "", rec.GroupID, res.SortBy, queryPrefs)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
 	opts.MaskIP = boolPtr(true)
 	if opts.WatermarkEnabled != nil && *opts.WatermarkEnabled && strings.TrimSpace(opts.WatermarkText) == "" {
-		instDefaults, err := s.ctrl.LoadStoredReportDefaults(r.Context())
+		basePrefs, err := s.ctrl.ResolveScopedReportPreferences(r.Context(), "", rec.GroupID, res.SortBy, model.ReportPreferences{})
 		if err != nil {
 			writeError(w, err)
 			return
 		}
-		if instBrand := strings.TrimSpace(model.DefaultReportPreferences().Merge(instDefaults).Brand); instBrand != "" {
-			opts.WatermarkText = instBrand
+		if pinnedBrand := strings.TrimSpace(basePrefs.Brand); pinnedBrand != "" {
+			opts.WatermarkText = pinnedBrand
 		}
 	}
 	if ExplicitAutoPageSizeQuery(r) {
@@ -681,14 +702,14 @@ func (s *Server) sharedReportPNG(w http.ResponseWriter, r *http.Request) {
 		opts.Now = s.ctrl.now()
 	}
 	if opts.PageSize <= 0 && opts.ViewMode != model.ReportViewTopology {
-		sampleSize := len(view.Result.NodeOrder)
+		sampleSize := len(res.NodeOrder)
 		if sampleSize > 40 {
 			sampleSize = 40
 		}
 		if sampleSize < 1 {
 			sampleSize = 1
 		}
-		sampleView := report.BuildView(view.Result.ResultSet, model.NewPage(0, sampleSize, len(view.Result.NodeOrder)), opts)
+		sampleView := report.BuildView(res.ResultSet, model.NewPage(0, sampleSize, len(res.NodeOrder)), opts)
 		autoSize, autoScale := report.AutoPageLayout(sampleView, opts)
 		opts.PageSize = autoSize
 		opts.Scale = autoScale
@@ -699,13 +720,13 @@ func (s *Server) sharedReportPNG(w http.ResponseWriter, r *http.Request) {
 			index = parsed
 		}
 	}
-	size := report.EffectivePageSize(opts.PageSize, len(view.Result.NodeOrder))
-	selected := model.NewPage(index-1, size, len(view.Result.NodeOrder))
+	size := report.EffectivePageSize(opts.PageSize, len(res.NodeOrder))
+	selected := model.NewPage(index-1, size, len(res.NodeOrder))
 	if index > selected.TotalPages {
 		writeError(w, requestError(CodeInvalid, "page out of range"))
 		return
 	}
-	page, err := report.RenderPage(view.Result.ResultSet, selected, opts)
+	page, err := report.RenderPage(res.ResultSet, selected, opts)
 	if err != nil {
 		writeError(w, err)
 		return
