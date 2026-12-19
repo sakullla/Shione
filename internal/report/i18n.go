@@ -1085,6 +1085,72 @@ var reasonLabels = map[string]string{
 	"UDP 可通 · 未知":            "UDP OK · Unknown",
 }
 
+// Resolve fixed labels through the same catalog that classifies measurements.
+// Only these constant inputs can populate the lookup. Some FriendlyReason
+// rules echo caller-supplied target names or DNS error details, so successful
+// classification of arbitrary worker text alone does not make it printable.
+type reasonPair struct{ zh, en string }
+
+var publicReasonLabels = func() map[string]reasonPair {
+	labels := map[string]reasonPair{}
+	// Keep older report translations readable after model wording changes.
+	for zh, en := range reasonLabels {
+		pair := reasonPair{zh, en}
+		labels[zh], labels[en] = pair, pair
+	}
+	add := func(input string) {
+		zh, en, ok := model.FriendlyReason(input)
+		if !ok {
+			return
+		}
+		pair := reasonPair{zh, en}
+		labels[zh], labels[en] = pair, pair
+	}
+	for _, input := range []string{
+		"fake_ip", "未配置 dns 回显目标", "item is not implemented", "item is disabled",
+		"script is disabled", "invalid backend targets", "backend is offline",
+		"no selected items are executable", "authorization revoked", "metered worker upgrade required",
+		"executor unavailable", "cannot verify backend capabilities", "worker journal is unavailable",
+		"agent disconnected", "did not report this attempt", "stayed disconnected", "backend was deleted",
+		"backend returned neither measurements", "canceled before execution", "legacy recovery attempts exhausted",
+		"DNS 回显地址无效", "DNS 回显目标不可达", "DNS 回显请求超时", "DNS 查询超时",
+		"DNS 回显无结果：响应中没有解析器地址", "DNS 回显无结果：应答地址不在", "DNS 回显未给出解析器地区",
+		"节点不支持 UDP", "invalid dns tcp packet size", "prober cannot query dns", "udp not supported",
+		"network blocks udp", "empty udp reply", "udp session through node failed", "udp destination resolve failed",
+		"tcp dials through the node timed out", "tcp dials timed out after", "all tcp dials timed out",
+		"failed to create session", "transfer failed after connecting", "download timed out waiting for response headers",
+		"did not finish before its deadline", "node is not initialized", "kernel rejected proxy protocol",
+		"kernel rejected proxy configuration", "exit echo through node timed out", "exit echo request timed out",
+		"exit echo request failed", "exit echo response has no ip", "exit echo replied 429",
+		"exit echo deliberately hides", "exit ip belongs to the echo provider", "entry echo query failed",
+		"entry echo reply", "prober does not support backend-side", "tls handshake timed out",
+		"tls handshake through node failed", "tls verification failed", "ssh dial timed out",
+		"ssh handshake timed out", "ssh handshake failed", "target answered http 403", "remote: invalid target addr",
+		"ip risk endpoint", "ip risk connection closed before http response", "ip risk request failed",
+		"ip risk response could not be parsed", "hijack undecidable", "no latency samples",
+		"target responded with an error status", "non-2xx/3xx", "detector panic", "script timed out",
+		"script failed", "script reported failure", "context deadline exceeded", "no such host",
+		"connection refused", "connection reset",
+	} {
+		add(input)
+	}
+	for _, cause := range []string{model.ResolveCauseTimeout, model.ResolveCauseNoAddress, model.ResolveCauseUnreachable,
+		model.ResolveCauseConfig, model.ResolveCauseHostsLoop, model.ResolveCauseNoServer, model.ResolveCauseFakeIP} {
+		add(model.SubscriptionDNSFailure(cause))
+	}
+	for _, target := range []string{"entry echo", "exit echo", "udp echo", "ip risk", "speedtest", "ssh", "dns", "latency", "download", "upload", "service"} {
+		add("no " + target + " target configured")
+	}
+	for _, operation := range []string{"DNS 回显目标不可达（经节点连接失败）", "dns query through the node failed",
+		"tcp dial through node failed", "exit echo unreachable through node", "ssh dial", "speedtest target"} {
+		add(operation)
+		for _, cause := range []string{"no such host", "connection refused", "connection reset", "EOF", "no route to host", "timeout", "certificate", "authentication"} {
+			add(operation + ": " + cause)
+		}
+	}
+	return labels
+}()
+
 // Never copy free-form worker errors, task codes, or dynamic suffixes into
 // shareable diagnostics. Only labels from the bilingual catalog can leave here.
 func publicReason(text, lang string) string {
@@ -1092,47 +1158,40 @@ func publicReason(text, lang string) string {
 	if text == "" {
 		return ""
 	}
-	zh := text
-	if _, ok := reasonLabels[zh]; !ok {
-		zh = "原因未知"
-		for label, en := range reasonLabels {
-			if en == text {
-				zh = label
-				break
-			}
+	pair, ok := publicReasonLabels[text]
+	if !ok {
+		zh := "原因未知"
+		raw := strings.ToLower(text)
+		switch {
+		case strings.Contains(raw, "target answered http 403"):
+			zh = "测速目标拒绝请求（HTTP 403）"
+		case strings.Contains(raw, "failed to create session: eof"):
+			zh = "建立节点会话时连接关闭"
+		case strings.Contains(raw, "invalid target addr"):
+			zh = "远端拒绝目标地址"
+		case strings.Contains(raw, "no route to host"), strings.Contains(raw, "network is unreachable"):
+			zh = "网络不可达"
+		case strings.Contains(raw, "connection refused"), raw == "refused":
+			zh = "连接被拒绝"
+		case strings.Contains(raw, "connection reset"):
+			zh = "连接被重置"
+		case strings.Contains(raw, "remote closed"), strings.Contains(raw, "closed by peer"):
+			zh = "连接被对端关闭"
+		case strings.Contains(raw, "lookup "), strings.Contains(raw, "no such host"):
+			zh = "节点地址解析失败"
+		case strings.Contains(raw, "handshake timeout"):
+			zh = "握手超时"
+		case strings.Contains(raw, "deadline exceeded"), strings.Contains(raw, "timed out"), strings.Contains(raw, "timeout"), strings.Contains(raw, "超时"):
+			zh = "请求超时"
+		case strings.Contains(raw, "tcp dials through the node failed"):
+			zh = "经节点 TCP 连接失败"
 		}
-		if zh == "原因未知" {
-			raw := strings.ToLower(text)
-			switch {
-			case strings.Contains(raw, "target answered http 403"):
-				zh = "测速目标拒绝请求（HTTP 403）"
-			case strings.Contains(raw, "failed to create session: eof"):
-				zh = "建立节点会话时连接关闭"
-			case strings.Contains(raw, "invalid target addr"):
-				zh = "远端拒绝目标地址"
-			case strings.Contains(raw, "no route to host"), strings.Contains(raw, "network is unreachable"):
-				zh = "网络不可达"
-			case strings.Contains(raw, "connection refused"), raw == "refused":
-				zh = "连接被拒绝"
-			case strings.Contains(raw, "connection reset"):
-				zh = "连接被重置"
-			case strings.Contains(raw, "remote closed"), strings.Contains(raw, "closed by peer"):
-				zh = "连接被对端关闭"
-			case strings.Contains(raw, "lookup "), strings.Contains(raw, "no such host"):
-				zh = "节点地址解析失败"
-			case strings.Contains(raw, "handshake timeout"):
-				zh = "握手超时"
-			case strings.Contains(raw, "deadline exceeded"), strings.Contains(raw, "timed out"), strings.Contains(raw, "timeout"), strings.Contains(raw, "超时"):
-				zh = "请求超时"
-			case strings.Contains(raw, "tcp dials through the node failed"):
-				zh = "经节点 TCP 连接失败"
-			}
-		}
+		pair = publicReasonLabels[zh]
 	}
 	if isEnglish(lang) {
-		return reasonLabels[zh]
+		return pair.en
 	}
-	return zh
+	return pair.zh
 }
 
 func reportReasonLang(m model.MetricView, lang string) string {

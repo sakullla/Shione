@@ -593,7 +593,11 @@ func TestRenderSamples(t *testing.T) {
 	topoPage.Failure = &model.Failure{Message: "请求超时"}
 	matrixPage := bwMatrix
 	matrixPage.Page = model.NewPage(1, len(matrixPage.Nodes), len(matrixPage.Nodes)*3)
+	classified := classifiedFailureResult()
+	classifiedPage := model.NewPage(0, 10, len(classified.NodeOrder))
 	showcases := []showcaseSpec{
+		{"showcase-known-exit-causes", BuildView(classified, classifiedPage, Options{}), Options{ViewMode: model.ReportViewTopology}},
+		{"showcase-known-download-en", BuildView(classified, classifiedPage, Options{Lang: "en"}), Options{Lang: "en", ViewMode: model.ReportViewMatrix}},
 		{"showcase-partial-window", partialWindow, Options{Theme: model.ReportThemeLight}},
 		{"showcase-single-backends", singleComparison, Options{Theme: model.ReportThemeDark}},
 		{"showcase-topology-continuation", topoPage, Options{Theme: model.ReportThemeLight}},

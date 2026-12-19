@@ -409,3 +409,73 @@ func TestReviewPartialSpeedWindow(t *testing.T) {
 		}
 	}
 }
+
+func classifiedFailureResult() model.ResultSet {
+	exit := model.TestItem{ID: "topology.exit_v4", Label: "IPv4 出口", Kind: model.MetricTopology, Unit: model.UnitIP, Enabled: true}
+	download := model.TestItem{ID: "bandwidth.download", Label: "下载速度", Kind: model.MetricDownload, Unit: model.UnitMegabit, Enabled: true}
+	rs := model.ResultSet{TaskID: "failure", State: model.TaskFailed, NodeOrder: []string{"a", "b", "c"},
+		NodeNames: map[string]string{"a": "Hong Kong", "b": "Tokyo", "c": "Seoul"}, Backends: []string{"local"},
+		Selection:   model.ItemSelection{Selected: []string{exit.ID, download.ID}, Offered: []model.TestItem{exit, download}},
+		GeneratedAt: time.Date(2026, 12, 2, 10, 30, 0, 0, time.UTC)}
+	for _, id := range rs.NodeOrder {
+		msg := "exit echo request failed: password: private-value"
+		if id == "b" {
+			msg = "exit echo response has no IP"
+		}
+		rs.Measurements = append(rs.Measurements,
+			model.Measurement{NodeID: id, BackendID: "local", ItemID: exit.ID, Kind: exit.Kind, Unit: exit.Unit, Status: model.StatusFailed, Message: msg},
+			model.Measurement{NodeID: id, BackendID: "local", ItemID: download.ID, Kind: download.Kind, Unit: download.Unit, Status: model.StatusFailed, Message: "download target answered HTTP 403"})
+	}
+	return rs
+}
+
+func TestBuildViewKeepsClassifiedReasonsDistinct(t *testing.T) {
+	face, err := loadedFont()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := classifiedFailureResult()
+	for _, lang := range []string{"zh", "en"} {
+		opts := Options{Lang: lang}
+		v := BuildView(rs, model.NewPage(0, 10, 3), opts)
+		want := []string{"出口回显请求失败", "出口回显未返回 IP", "测速目标拒绝请求（HTTP 403）"}
+		if lang == "en" {
+			want = []string{"Exit echo request failed", "Exit echo returned no IP", "Target rejected the request (HTTP 403)"}
+		}
+		pt := prepareTopology(face, v, opts)
+		if len(pt.diagRows) != 2 || pt.diagRows[0].reason != want[0] || pt.diagRows[1].reason != want[1] || !strings.Contains(pt.diagRows[0].nodeLabel, "×2") {
+			t.Errorf("%s exit diagnostics lost cause or count: %+v", lang, pt.diagRows)
+		}
+		pm := preparePanels(face, v, false, opts)
+		for _, reason := range want {
+			if len(pm.issues.labels[reason]) == 0 {
+				t.Errorf("missing %q among %v", reason, pm.issues.reasons)
+			}
+		}
+		for _, m := range rs.Measurements {
+			view := cellStatus(t, v, m.NodeID, m.BackendID, m.ItemID)
+			zh, en, ok := model.FriendlyReason(m.Message)
+			expected := zh
+			if lang == "en" {
+				expected = en
+			}
+			if got := reportReasonLang(view, lang); !ok || got != expected || strings.Contains(got, "private-value") {
+				t.Errorf("%s item %s reason=%q, expected %q", lang, m.ItemID, got, expected)
+			}
+		}
+	}
+}
+
+func TestClassifiedReasonsNeverEchoDynamicWorkerText(t *testing.T) {
+	rs := classifiedFailureResult()
+	for _, message := range []string{model.SubscriptionDNSFailure("private-value"), "no private-value targets configured", "DNS 回显无结果：回显服务返回 HTTP private-value", "unclassified private-value"} {
+		rs.Measurements[0].Message = message
+		for _, lang := range []string{"zh", "en"} {
+			v := BuildView(rs, model.NewPage(0, 10, 3), Options{Lang: lang})
+			m := cellStatus(t, v, "a", "local", "topology.exit_v4")
+			if got := reportReasonLang(m, lang); got != publicReason("原因未知", lang) {
+				t.Fatalf("%s unsafe reason %q", lang, got)
+			}
+		}
+	}
+}
