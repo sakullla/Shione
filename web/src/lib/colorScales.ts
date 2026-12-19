@@ -334,9 +334,9 @@ export function blendRGBA(bg: RGBA, fg: RGBA, alpha: number): RGBA {
 function surfaceSpecFor(theme: ReportTheme, style: ReportStyle): ThemeSurfaceSpec {
   switch (theme) {
     case "dark": {
-      const surface = rgba(0x10, 0x17, 0x24);
-      const subtle = rgba(0x15, 0x1e, 0x2e);
-      const borderStrong = rgba(0x34, 0x45, 0x61);
+      const surface = rgba(0x14, 0x24, 0x32);
+      const subtle = rgba(0x19, 0x2d, 0x3d);
+      const borderStrong = rgba(0x35, 0x53, 0x67);
       const headerBg =
         style === "classic" ? blendRGBA(subtle, borderStrong, 0.22) : subtle;
       return {
@@ -410,13 +410,13 @@ export function getThemeChrome(
         dark: true,
         paper: "#090E17",
         surface: rgbaToHex(surf.surface),
-        surfaceSubtle: "#151E2E",
+        surfaceSubtle: "#192D3D",
         headerBg: rgbaToHex(surf.headerBg),
         rowStripe: "#121A29",
         plotBg: "#0C121D",
         rule: "#1B2536",
         border: "#243045",
-        borderStrong: "#344561",
+        borderStrong: "#355367",
         ink: "#F3F6FA",
         inkSecondary: "#CFD8E3",
         muted: "#9FB0C6",
@@ -815,6 +815,8 @@ function synthesizePresetCell(
     fg = oklchToRGBA(fgL, fgC, stop.H);
   }
 
+  // Match the renderer’s progressively stronger tint for higher tiers.
+  bg = blendRGBA(surf.surface, bg, 0.42 + 0.58 * frac);
   if (style === "classic") {
     if (!surf.dark) {
       fg = rgba(0x0b, 0x12, 0x20); // #0B1220

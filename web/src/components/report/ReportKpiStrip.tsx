@@ -38,6 +38,8 @@ export interface ReportKpiStripProps<
   speedUnit?: SpeedUnit;
   onSpeedUnitChange?: (unit: SpeedUnit) => void;
   colorScales?: ResolvedColorScales;
+  onShowIssues?: () => void;
+  scopeLabel?: string;
 }
 
 export function ReportKpiStrip<
@@ -52,6 +54,8 @@ export function ReportKpiStrip<
   speedUnit = DEFAULT_SPEED_UNIT,
   onSpeedUnitChange,
   colorScales,
+  onShowIssues,
+  scopeLabel,
 }: ReportKpiStripProps<M, N>) {
   const scales =
     colorScales ||
@@ -64,7 +68,7 @@ export function ReportKpiStrip<
     let sum = 0;
     let count = 0;
     for (const r of rows) {
-      if (Number.isFinite(r.minLatency) && r.minLatency > 0) {
+      if (Number.isFinite(r.minLatency) && r.minLatency >= 0) {
         sum += r.minLatency;
         count++;
       }
@@ -75,7 +79,18 @@ export function ReportKpiStrip<
   const rateColor =
     kpis.rate === null ? "var(--muted)" : getRateTone(scales, kpis.rate);
 
+  const download = kpis.hasDownload || kpis.hasDownloadPeak;
+  const upload = kpis.hasUpload || kpis.hasUploadPeak;
+  const peak = download ? kpis.hasDownloadPeak : kpis.hasUploadPeak;
+  const highestAverage = download ? kpis.peakMbps : kpis.peakUploadMbps;
+  const hasAverage = download ? kpis.hasDownload : kpis.hasUpload;
+  const speed = peak
+    ? download ? kpis.peakDownloadBurstMbps : kpis.peakUploadBurstMbps
+    : highestAverage;
+
   return (
+    <section aria-label={t("报告概览")}>
+      {scopeLabel && <p className="mb-2 text-xs text-[var(--muted)]">{scopeLabel}</p>}
     <div
       className={`grid grid-cols-2 gap-3 ${
         kpis.hasServiceItems
@@ -85,11 +100,6 @@ export function ReportKpiStrip<
     >
       {/* 1. Availability Pass Rate */}
       <div className="card-surface relative overflow-hidden rounded-2xl px-4 py-3.5">
-        <div
-          aria-hidden="true"
-          className="absolute inset-x-0 top-0 h-[2.5px] opacity-90"
-          style={{ backgroundColor: rateColor }}
-        />
         <div className="flex items-center justify-between gap-1.5 text-[11.5px] font-semibold text-[var(--muted)]">
           <span className="inline-flex items-center gap-1.5">
             <span className="flex h-5.5 w-5.5 items-center justify-center rounded-lg bg-[var(--ok-soft)] text-[var(--ok)]">
@@ -133,10 +143,6 @@ export function ReportKpiStrip<
 
       {/* 2. Healthy / Issue Nodes */}
       <div className="card-surface relative overflow-hidden rounded-2xl px-4 py-3.5">
-        <div
-          aria-hidden="true"
-          className="absolute inset-x-0 top-0 h-[2.5px] bg-gradient-to-r from-[var(--ok)] to-[var(--brand)] opacity-80"
-        />
         <div className="flex items-center justify-between gap-1.5 text-[11.5px] font-semibold text-[var(--muted)]">
           <span>{t("正常 / 异常节点")}</span>
           {isActive && (
@@ -164,7 +170,12 @@ export function ReportKpiStrip<
             </div>
             {kpis.total > 0 && (
               <div className="mt-1.5 text-[11px] text-[var(--muted)] tabular-nums">
-                {t("节点总数")} {kpis.total}
+                {onShowIssues && kpis.issues > 0 ? (
+                  <button type="button" onClick={onShowIssues}
+                    className="font-semibold text-[var(--brand-ink)] underline underline-offset-4">
+                    {t("查看异常节点")}
+                  </button>
+                ) : <>{t("节点总数")} {kpis.total}</>}
               </div>
             )}
           </>
@@ -173,10 +184,6 @@ export function ReportKpiStrip<
 
       {/* 3. Lowest & Average Latency */}
       <div className="card-surface relative overflow-hidden rounded-2xl px-4 py-3.5">
-        <div
-          aria-hidden="true"
-          className="absolute inset-x-0 top-0 h-[2.5px] bg-gradient-to-r from-[var(--brand)] to-[var(--brand-2)] opacity-85"
-        />
         <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--muted)]">
           <span className="flex h-5.5 w-5.5 items-center justify-center rounded-lg bg-[var(--brand-soft)] text-[var(--brand)]">
             <Timer className="h-3.5 w-3.5" />
@@ -208,84 +215,46 @@ export function ReportKpiStrip<
 
       {/* 4. Peak Bandwidth (or Total Nodes fallback) */}
       <div className="card-surface relative overflow-hidden rounded-2xl px-4 py-3.5">
-        <div
-          aria-hidden="true"
-          className="absolute inset-x-0 top-0 h-[2.5px] bg-gradient-to-r from-[var(--brand-2)] to-[var(--brand-3)] opacity-85"
-        />
         <div className="flex items-center justify-between gap-1.5 text-[11.5px] font-semibold text-[var(--muted)]">
           <span className="inline-flex items-center gap-1.5">
             <span className="flex h-5.5 w-5.5 items-center justify-center rounded-lg bg-[var(--info-soft)] text-[var(--brand-2)]">
               <Gauge className="h-3.5 w-3.5" />
             </span>
             <span>
-              {fallbackTotalNodes && kpis.peakMbps <= 0 && kpis.peakUploadMbps <= 0
+              {!download && !upload
                 ? t("节点总数")
-                : t("峰值下载")}
+                : download
+                  ? peak ? t("峰值下载") : t("最高下载均速")
+                  : peak ? t("峰值上传") : t("最高上传均速")}
             </span>
           </span>
-          {onSpeedUnitChange &&
-            (kpis.peakMbps > 0 || kpis.peakUploadMbps > 0 || !fallbackTotalNodes) && (
-              <button
-                type="button"
-                onClick={() =>
-                  onSpeedUnitChange(speedUnit === "MB/s" ? "Mbps" : "MB/s")
-                }
-                title={t("点击切换速度单位")}
-                className="rounded-md border border-[var(--line)] bg-[var(--surface-2)]/75 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--ink-2)] transition-colors hover:border-[var(--brand-line)] hover:text-[var(--brand-ink)]"
-              >
-                {speedUnit}
-              </button>
-            )}
+          {onSpeedUnitChange && (download || upload) && (
+            <button type="button" onClick={() => onSpeedUnitChange(speedUnit === "MB/s" ? "Mbps" : "MB/s")}
+              title={t("点击切换速度单位")}
+              className="rounded-md border border-[var(--line-strong)] px-1.5 py-0.5 text-xs text-[var(--brand-ink)]">
+              {speedUnit}
+            </button>
+          )}
         </div>
         {pending ? (
           <div className="skeleton-box mt-2.5 h-7 w-24 rounded-lg" />
-        ) : fallbackTotalNodes && kpis.peakMbps <= 0 && kpis.peakUploadMbps <= 0 ? (
-          <div className="mt-2 text-2xl font-bold tracking-tight tabular-nums text-[var(--ink)]">
-            {kpis.total || "—"}
-          </div>
         ) : (
           <>
-            <div className="mt-2 flex items-baseline gap-1 tabular-nums">
+            <div className="mt-2 flex flex-wrap items-baseline gap-1 tabular-nums">
               <span className="text-2xl font-bold tracking-tight text-[var(--ink)]">
-                {kpis.peakDownloadBurstMbps > 0 || kpis.peakMbps > 0
-                  ? formatSpeedCompactNumber(
-                      Math.max(kpis.peakDownloadBurstMbps || 0, kpis.peakMbps),
-                      speedUnit
-                    )
-                  : "—"}
+                {download || upload ? formatSpeedCompactNumber(speed, speedUnit) : kpis.total}
               </span>
-              {(kpis.peakDownloadBurstMbps > 0 || kpis.peakMbps > 0) && (
-                <span className="text-xs font-medium text-[var(--muted)]">
-                  {speedUnit}
-                </span>
+              {(download || upload) && <span className="text-xs text-[var(--muted)]">{speedUnit}</span>}
+            </div>
+            <div className="mt-1.5 flex flex-wrap gap-x-2 text-xs text-[var(--muted)] tabular-nums">
+              {peak && hasAverage && (
+                <span>{t("最高均速")} {formatSpeedCompactNumber(highestAverage, speedUnit)} {speedUnit}</span>
+              )}
+              {download && upload && (
+                <span>{kpis.hasUploadPeak ? t("峰值上传") : t("最高上传均速")} {formatSpeedCompactNumber(
+                  kpis.hasUploadPeak ? kpis.peakUploadBurstMbps : kpis.peakUploadMbps, speedUnit)} {speedUnit}</span>
               )}
             </div>
-            {(kpis.peakUploadMbps > 0 ||
-              (kpis.peakDownloadBurstMbps > kpis.peakMbps * 1.05 &&
-                kpis.peakMbps > 0)) && (
-              <div className="mt-1.5 flex flex-wrap items-center gap-x-2 text-[11px] text-[var(--muted)] tabular-nums">
-                {kpis.peakDownloadBurstMbps > kpis.peakMbps * 1.05 &&
-                  kpis.peakMbps > 0 && (
-                    <span>
-                      {t("均速")} {formatSpeedCompactNumber(kpis.peakMbps, speedUnit)}{" "}
-                      {speedUnit}
-                    </span>
-                  )}
-                {(kpis.peakUploadBurstMbps > 0 || kpis.peakUploadMbps > 0) && (
-                  <span>
-                    ↑{" "}
-                    {formatSpeedCompactNumber(
-                      Math.max(
-                        kpis.peakUploadBurstMbps || 0,
-                        kpis.peakUploadMbps
-                      ),
-                      speedUnit
-                    )}{" "}
-                    {speedUnit}
-                  </span>
-                )}
-              </div>
-            )}
           </>
         )}
       </div>
@@ -293,7 +262,6 @@ export function ReportKpiStrip<
       {/* 5. Streaming / AI Unlock Overview */}
       {kpis.hasServiceItems && (
         <div className="card-surface relative col-span-2 overflow-hidden rounded-2xl px-4 py-3.5 sm:col-span-1">
-          <div aria-hidden="true" className="prism-ribbon absolute inset-x-0 top-0 opacity-90" />
           <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--muted)]">
             <span className="flex h-5.5 w-5.5 items-center justify-center rounded-lg bg-[var(--brand-soft)] text-[var(--brand)]">
               <Sparkles className="h-3.5 w-3.5" />
@@ -317,5 +285,6 @@ export function ReportKpiStrip<
         </div>
       )}
     </div>
+    </section>
   );
 }

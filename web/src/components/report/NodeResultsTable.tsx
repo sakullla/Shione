@@ -507,13 +507,13 @@ export function NodeResultsTable({
         if (!isBandwidthItemId(id)) continue;
         const meas = r.measurements.get(id);
         const avg = extractAvgSpeedMbps(meas);
-        if (avg !== null && avg > 0) {
+        if (avg !== null && avg >= 0) {
           avgCnt.set(id, (avgCnt.get(id) ?? 0) + 1);
         }
         const pk = extractPeakSpeedMbps(meas);
-        if (pk !== null && pk > 0) {
+        if (pk !== null && pk >= 0) {
           peakCnt.set(id, (peakCnt.get(id) ?? 0) + 1);
-          if (pk > (peaks.get(id) ?? 0)) {
+          if (pk > (peaks.get(id) ?? -1)) {
             peaks.set(id, pk);
           }
         }
@@ -692,7 +692,7 @@ export function NodeResultsTable({
         let cnt = 0;
         for (const r of rows) {
           const v = extractAvgSpeedMbps(r.measurements.get(col.itemId));
-          if (v !== null && v > 0) {
+          if (v !== null && v >= 0) {
             sum += v;
             cnt++;
           }
@@ -706,8 +706,8 @@ export function NodeResultsTable({
         };
       }
       if (col.kind === "bw_max") {
-        const top = itemMaxPeaks.get(col.itemId) ?? 0;
-        if (top <= 0) return { text: "—", tone: "neutral" as Tone, title: "" };
+        const top = itemMaxPeaks.get(col.itemId);
+        if (top === undefined) return { text: "—", tone: "neutral" as Tone, title: "" };
         return {
           text: formatSpeedCompact(top, speedUnit),
           tone: "neutral" as Tone,
@@ -772,7 +772,7 @@ export function NodeResultsTable({
   return (
     <Card noPadding>
       {/* Unified Precision Toolbar */}
-      <div className="flex flex-col gap-2 border-b border-[var(--line)] px-3.5 py-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-2.5 sm:px-4 sm:py-3">
+      <div id="node-results" tabIndex={-1} className="flex flex-col gap-2 border-b border-[var(--line)] px-3.5 py-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-2.5 sm:px-4 sm:py-3">
         <SearchInput
           size="sm"
           value={search}

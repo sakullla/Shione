@@ -4,87 +4,44 @@
 
 :root {
   color-scheme: light;
-  /* 晴空汐影 Clear Sky Prism — crisp sky-porcelain canvas & crystalline surfaces */
-  --bg: #f1f5fc;
+  --bg: #f4f7f9;
   --surface: #ffffff;
-  --surface-2: #e9effa;
-  --surface-3: #dce5f5;
-  --surface-elevated: #ffffff;
-  --glass: rgba(247, 250, 255, 0.80);
-  --line: rgba(20, 42, 92, 0.085);
-  --line-strong: rgba(20, 42, 92, 0.16);
-  --ink: #0f1b38;
-  --ink-2: #34456a;
-  --muted: #647498;
-
-  /* Modern Anime Prism Brand — Sky Halo Cerulean -> Astral Iris -> Sakura Spark */
-  --brand: #0ea5e9;
-  --brand-2: #6366f1;
-  --brand-3: #f472b6;
-  --brand-hover: #0284c7;
-  --brand-soft: rgba(14, 165, 233, 0.10);
-  --brand-line: rgba(14, 165, 233, 0.30);
-  --brand-ink: #0369a1;
+  --surface-2: #eff4f6;
+  --surface-3: #e2ecf0;
+  --surface-elevated: var(--surface);
+  --line: #dce5ea;
+  --line-strong: #b9cbd4;
+  --ink: #162537;
+  --ink-2: #364d5e;
+  --muted: #526579;
+  --brand: #086985;
+  --brand-hover: #065671;
   --brand-on: #ffffff;
-  --brand-glow: rgba(14, 165, 233, 0.30);
-  --prism-glow: rgba(99, 102, 241, 0.22);
-  --ring: rgba(14, 165, 233, 0.28);
-
-  /* High-contrast jewel-tone semantic tokens */
-  --ok: #059669;
-  --ok-soft: rgba(5, 150, 105, 0.10);
-  --ok-line: rgba(5, 150, 105, 0.26);
-  --warn: #d97706;
-  --warn-soft: rgba(217, 119, 6, 0.11);
-  --warn-line: rgba(217, 119, 6, 0.28);
-  --bad: #e11d48;
-  --bad-soft: rgba(225, 29, 72, 0.10);
-  --bad-line: rgba(225, 29, 72, 0.26);
-  --info: #2563eb;
-  --info-soft: rgba(37, 99, 235, 0.10);
-  --info-line: rgba(37, 99, 235, 0.26);
-
-  /* Calibrated 7-tier Tidal cool jewel speed tokens (aligned 1:1 with internal/report/color_scales.go) */
-  --heat-s0-bg: #edf1f6;
-  --heat-s0-fg: #38444f;
-  --heat-s0-bar: #7b8895;
-  --heat-s0-top: #5b6875;
-  --heat-s1-bg: #ddf9ed;
-  --heat-s1-fg: #004f3a;
-  --heat-s1-bar: #3faf8b;
-  --heat-s1-top: #008d6a;
-  --heat-s2-bg: #d7faf4;
-  --heat-s2-fg: #004e46;
-  --heat-s2-bar: #00a294;
-  --heat-s2-top: #007d72;
-  --heat-s3-bg: #d6f9ff;
-  --heat-s3-fg: #004c56;
-  --heat-s3-bar: #009aad;
-  --heat-s3-top: #007685;
-  --heat-s4-bg: #e5f3ff;
-  --heat-s4-fg: #00476e;
-  --heat-s4-bar: #0088cd;
-  --heat-s4-top: #00669c;
-  --heat-s5-bg: #ecf1ff;
-  --heat-s5-fg: #293493;
-  --heat-s5-bar: #5367d9;
-  --heat-s5-top: #3743b9;
-  --heat-s6-bg: #f4eeff;
-  --heat-s6-fg: #532385;
-  --heat-s6-bar: #8547ca;
-  --heat-s6-top: #671baa;
-
-  /* Crisp layered crystal elevation */
-  --highlight-top: rgba(255, 255, 255, 0.92);
-  --shadow-xs: 0 1px 2px rgba(15, 27, 56, 0.04), 0 1px 1px rgba(15, 27, 56, 0.02);
-  --shadow-sm: 0 4px 14px -4px rgba(15, 35, 80, 0.075), 0 1px 3px rgba(15, 27, 56, 0.04);
-  --shadow-md: 0 14px 32px -10px rgba(15, 35, 80, 0.11), 0 4px 12px -4px rgba(14, 165, 233, 0.06);
-  --shadow-lg: 0 26px 56px -14px rgba(15, 35, 80, 0.18), 0 8px 20px -6px rgba(99, 102, 241, 0.09);
-
-  /* Architectural blueprint dot & grid tokens */
-  --grid-dot: rgba(30, 64, 135, 0.075);
-  --hud-corner: rgba(14, 165, 233, 0.42);
-
+  --brand-ink: #075f76;
+  --brand-2: #126477;
+  --brand-3: #186366;
+  --ok: #107256;
+  --warn: #92510c;
+  --bad: #b12d42;
+  --info: #285ab6;
+  --shadow-ink: 20 53 72;
+  --highlight-top: transparent;
+  --shadow-xs: 0 1px 2px rgb(var(--shadow-ink) / 0.04);
+  --shadow-sm: 0 2px 5px -2px rgb(var(--shadow-ink) / 0.10);
+  --shadow-md: 0 10px 22px -10px rgb(var(--shadow-ink) / 0.22);
+  --shadow-lg: 0 18px 52px -12px rgb(var(--shadow-ink) / 0.26);
+  --glass: var(--surface);
+  --ring: color-mix(in srgb, var(--brand) 22%, transparent);
+  --brand-soft: color-mix(in srgb, var(--brand) 8%, var(--surface));
+  --brand-line: color-mix(in srgb, var(--brand) 28%, var(--surface));
+  --ok-soft: color-mix(in srgb, var(--ok) 8%, var(--surface));
+  --ok-line: color-mix(in srgb, var(--ok) 28%, var(--surface));
+  --warn-soft: color-mix(in srgb, var(--warn) 8%, var(--surface));
+  --warn-line: color-mix(in srgb, var(--warn) 28%, var(--surface));
+  --bad-soft: color-mix(in srgb, var(--bad) 8%, var(--surface));
+  --bad-line: color-mix(in srgb, var(--bad) 28%, var(--surface));
+  --info-soft: color-mix(in srgb, var(--info) 8%, var(--surface));
+  --info-line: color-mix(in srgb, var(--info) 28%, var(--surface));
   /* 100% offline local system font stack */
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
@@ -94,88 +51,27 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  /* 星海夜潮 Starlight Cyber-Tide — deep midnight indigo & neon crystal glass */
-  --bg: #070b16;
-  --surface: #0e1526;
-  --surface-2: #151f36;
-  --surface-3: #1e2c4a;
-  --surface-elevated: #121b30;
-  --glass: rgba(10, 16, 30, 0.78);
-  --line: rgba(148, 197, 255, 0.11);
-  --line-strong: rgba(148, 197, 255, 0.21);
-  --ink: #f0f6ff;
-  --ink-2: #c5d4ee;
-  --muted: #8296ba;
-
-  --brand: #38d6ff;
-  --brand-2: #818cf8;
-  --brand-3: #fb7185;
-  --brand-hover: #67e2ff;
-  --brand-soft: rgba(56, 214, 255, 0.13);
-  --brand-line: rgba(56, 214, 255, 0.34);
-  --brand-ink: #7ce6ff;
-  --brand-on: #041224;
-  --brand-glow: rgba(56, 214, 255, 0.30);
-  --prism-glow: rgba(129, 140, 248, 0.24);
-  --ring: rgba(56, 214, 255, 0.32);
-
-  --ok: #34d399;
-  --ok-soft: rgba(52, 211, 153, 0.13);
-  --ok-line: rgba(52, 211, 153, 0.30);
-  --warn: #fbbf24;
-  --warn-soft: rgba(251, 191, 36, 0.13);
-  --warn-line: rgba(251, 191, 36, 0.30);
-  --bad: #fb7185;
-  --bad-soft: rgba(251, 113, 133, 0.14);
-  --bad-line: rgba(251, 113, 133, 0.30);
-  --info: #60a5fa;
-  --info-soft: rgba(96, 165, 250, 0.14);
-  --info-line: rgba(96, 165, 250, 0.30);
-
-  /* Dark-calibrated 7-tier Tidal cool jewel speed tokens */
-  --heat-s0-bg: #181b20;
-  --heat-s0-fg: #bbc5d1;
-  --heat-s0-bar: #8894a1;
-  --heat-s0-top: #b7c2ce;
-  --heat-s1-bg: #08221a;
-  --heat-s1-fg: #88d7b9;
-  --heat-s1-bar: #55bb97;
-  --heat-s1-top: #91e9c8;
-  --heat-s2-bg: #00231f;
-  --heat-s2-fg: #6fdacb;
-  --heat-s2-bar: #00b0a1;
-  --heat-s2-top: #67dfcf;
-  --heat-s3-bg: #002227;
-  --heat-s3-fg: #5bd8ec;
-  --heat-s3-bar: #00a8bc;
-  --heat-s3-top: #49d9f0;
-  --heat-s4-bg: #031f32;
-  --heat-s4-fg: #89ccff;
-  --heat-s4-bar: #1494dd;
-  --heat-s4-top: #72c3ff;
-  --heat-s5-bg: #141a36;
-  --heat-s5-fg: #afc1ff;
-  --heat-s5-bar: #5f75e2;
-  --heat-s5-top: #92a8ff;
-  --heat-s6-bg: #221632;
-  --heat-s6-fg: #d1b3ff;
-  --heat-s6-bar: #9057d3;
-  --heat-s6-top: #bc8bfd;
-
-  --highlight-top: rgba(186, 230, 253, 0.085);
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.32);
-  --shadow-sm: 0 4px 16px -4px rgba(0, 0, 0, 0.44), 0 0 0 1px rgba(56, 214, 255, 0.03);
-  --shadow-md: 0 16px 36px -10px rgba(0, 0, 0, 0.62), 0 0 24px -10px rgba(56, 214, 255, 0.12);
-  --shadow-lg: 0 28px 60px -14px rgba(0, 0, 0, 0.78), 0 8px 24px -6px rgba(129, 140, 248, 0.14);
-
-  --grid-dot: rgba(148, 197, 255, 0.085);
-  --hud-corner: rgba(56, 214, 255, 0.46);
-}
-
-:root[data-tg-theme="1"] {
-  --surface-elevated: var(--surface);
-  --brand-3: var(--brand-2);
-  --prism-glow: var(--brand-glow);
+  --bg: #0d1923;
+  --surface: #142432;
+  --surface-2: #192d3d;
+  --surface-3: #203948;
+  --surface-elevated: #1b3041;
+  --line: #293e4d;
+  --line-strong: #3c5868;
+  --ink: #e8f0f6;
+  --ink-2: #c6d5df;
+  --muted: #a6b8c8;
+  --brand: #62d2e8;
+  --brand-hover: #8ce2ef;
+  --brand-on: #10202d;
+  --brand-ink: #8bdcec;
+  --brand-2: #99c9e0;
+  --brand-3: #7bd8d4;
+  --ok: #61d9ad;
+  --warn: #f3be70;
+  --bad: #ff92a1;
+  --info: #92bcff;
+  --shadow-ink: 0 7 12;
 }
 
 @layer base {
@@ -184,7 +80,7 @@
     background-color: var(--bg);
     color: var(--ink);
     font-family: var(--font-sans);
-    font-size: 14px;
+    font-size: 100%;
     line-height: 1.55;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -216,7 +112,8 @@
   input:focus-visible,
   select:focus-visible,
   textarea:focus-visible {
-    box-shadow: 0 0 0 2.5px var(--ring);
+    outline: 2px solid var(--brand);
+    outline-offset: 3px;
   }
 
   /* Refined custom scrollbars */
@@ -242,63 +139,16 @@
 
 /* Shared component primitives in @layer components so Tailwind @layer utilities always override them cleanly. */
 @layer components {
-  /* Crystalline frosted anime-tech cards */
   .card-surface {
-    background-color: color-mix(in srgb, var(--surface) 94%, transparent);
+    background-color: var(--surface);
     border: 1px solid var(--line);
-    box-shadow: var(--shadow-sm), inset 0 1px 0 var(--highlight-top);
-    transition: border-color 0.2s ease, box-shadow 0.2s ease,
-      background-color 0.2s ease, transform 0.2s ease;
-  }
-
-  :root[data-theme="dark"] .card-surface {
-    background-color: color-mix(in srgb, var(--surface) 88%, transparent);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
-    box-shadow: var(--shadow-sm), inset 0 1px 0 var(--highlight-top);
+    box-shadow: var(--shadow-xs);
+    transition: border-color 0.16s ease, box-shadow 0.16s ease;
   }
 
   .card-interactive:hover {
     border-color: var(--brand-line);
-    box-shadow: var(--shadow-md);
-  }
-
-  /* Subtle tactical HUD corner reticles on featured anime-tech panels */
-  .hud-frame {
-    position: relative;
-  }
-
-  .hud-frame::before,
-  .hud-frame::after {
-    content: "";
-    position: absolute;
-    pointer-events: none;
-    width: 9px;
-    height: 9px;
-    z-index: 2;
-    opacity: 0.42;
-    transition: opacity 0.2s ease, border-color 0.2s ease;
-  }
-
-  .hud-frame:hover::before,
-  .hud-frame:hover::after {
-    opacity: 0.82;
-  }
-
-  .hud-frame::before {
-    top: 7px;
-    left: 7px;
-    border-top: 1.5px solid var(--hud-corner);
-    border-left: 1.5px solid var(--hud-corner);
-    border-top-left-radius: 4px;
-  }
-
-  .hud-frame::after {
-    right: 7px;
-    bottom: 7px;
-    border-right: 1.5px solid var(--hud-corner);
-    border-bottom: 1.5px solid var(--hud-corner);
-    border-bottom-right-radius: 4px;
+    box-shadow: var(--shadow-sm);
   }
 
   /* Soft right-edge drop shadow on sticky first table column during horizontal scroll */
@@ -308,22 +158,6 @@
 
   :root[data-theme="dark"] .sticky-col-shadow {
     box-shadow: 8px 0 16px -8px rgba(0, 0, 0, 0.55);
-  }
-
-  /* Signature iridescent top prism hairline */
-  .prism-ribbon {
-    height: 2.5px;
-    width: 100%;
-    background: linear-gradient(
-      90deg,
-      var(--brand) 0%,
-      var(--brand-2) 55%,
-      var(--brand-3) 100%
-    );
-  }
-
-  :root[data-tg-theme="1"] .prism-ribbon {
-    background: var(--brand);
   }
 
   /* Clean numbered step badge (01 / 02 / 03) */
@@ -343,118 +177,44 @@
     background: var(--brand-soft);
   }
 
-  /* Subtle technical blueprint grid for preview studios & showcase cards */
-  .anime-grid-bg {
-    background-image:
-      radial-gradient(circle at 1px 1px, var(--grid-dot) 1.1px, transparent 0);
-    background-size: 20px 20px;
-  }
-
   .panel-elevated {
     background-color: var(--surface-elevated);
     border: 1px solid var(--line-strong);
     box-shadow: var(--shadow-lg), inset 0 1px 0 var(--highlight-top);
   }
 
-  /* Translucent frosted crystal navigation bar */
   .nav-glass {
     background-color: var(--glass);
-    backdrop-filter: blur(20px) saturate(180%);
-    -webkit-backdrop-filter: blur(20px) saturate(180%);
   }
 
-  /* Clear Sky / Starlight Cyber-Tide ambient canvas backdrop */
-  .tide-backdrop {
-    background-image:
-      radial-gradient(
-        ellipse 62% 38% at 14% -10%,
-        color-mix(in srgb, var(--brand) 12%, transparent),
-        transparent 68%
-      ),
-      radial-gradient(
-        ellipse 54% 34% at 86% -12%,
-        color-mix(in srgb, var(--brand-2) 10%, transparent),
-        transparent 68%
-      ),
-      radial-gradient(
-        ellipse 38% 24% at 54% -6%,
-        color-mix(in srgb, var(--brand-3) 5.5%, transparent),
-        transparent 66%
-      ),
-      radial-gradient(circle at 1px 1px, var(--grid-dot) 1px, transparent 0);
-    background-size: 100% 100%, 100% 100%, 100% 100%, 26px 26px;
-    background-attachment: fixed;
-  }
-
-  :root[data-theme="dark"] .tide-backdrop {
-    background-image:
-      radial-gradient(
-        ellipse 58% 36% at 18% -12%,
-        color-mix(in srgb, var(--brand) 14%, transparent),
-        transparent 68%
-      ),
-      radial-gradient(
-        ellipse 52% 34% at 84% -14%,
-        color-mix(in srgb, var(--brand-2) 13%, transparent),
-        transparent 68%
-      ),
-      radial-gradient(
-        ellipse 36% 24% at 52% 102%,
-        color-mix(in srgb, var(--brand-3) 7%, transparent),
-        transparent 65%
-      ),
-      radial-gradient(circle at 1px 1px, var(--grid-dot) 1px, transparent 0);
-    background-size: 100% 100%, 100% 100%, 100% 100%, 28px 28px;
-    background-attachment: fixed;
-  }
-
-  :root[data-tg-theme="1"] .tide-backdrop {
-    background-image: none;
-  }
-
-  /* Luminous Prism primary action button with specular gleam */
-  .btn-primary {
-    position: relative;
-    overflow: hidden;
-    background: linear-gradient(
-      135deg,
-      var(--brand) 0%,
-      color-mix(in srgb, var(--brand) 52%, var(--brand-2)) 100%
-    );
+  .btn-primary, .btn-danger {
+    background-color: var(--brand);
     color: var(--brand-on);
-    border: 1px solid color-mix(in srgb, var(--brand) 78%, transparent);
-    box-shadow: 0 4px 14px -4px var(--brand-glow),
-      0 2px 6px -2px var(--prism-glow),
-      inset 0 1px 0 rgba(255, 255, 255, 0.30);
-    transition: filter 0.16s ease, transform 0.14s cubic-bezier(0.22, 1, 0.36, 1),
-      opacity 0.16s ease, box-shadow 0.2s ease;
-  }
-
-  :root[data-theme="dark"] .btn-primary {
-    border-color: color-mix(in srgb, var(--brand) 68%, #ffffff);
-    box-shadow: 0 4px 18px -4px var(--brand-glow),
-      0 2px 8px -2px var(--prism-glow),
-      inset 0 1px 0 rgba(255, 255, 255, 0.35);
-  }
-
-  :root[data-tg-theme="1"] .btn-primary {
-    background: var(--brand);
+    border: 1px solid transparent;
+    transition: background-color 0.15s ease, transform 0.12s ease;
   }
 
   .btn-primary:hover:not(:disabled) {
-    filter: brightness(1.06);
-    box-shadow: 0 8px 22px -5px var(--brand-glow),
-      0 4px 12px -4px var(--prism-glow),
-      inset 0 1px 0 rgba(255, 255, 255, 0.36);
+    background-color: var(--brand-hover);
   }
 
-  .btn-primary:active:not(:disabled) {
-    transform: translateY(0.5px) scale(0.985);
+  .btn-danger {
+    background-color: var(--bad);
   }
 
-  .btn-primary:disabled {
-    opacity: 0.45;
+  .btn-danger:hover:not(:disabled) {
+    background-color: color-mix(in srgb, var(--bad) 88%, var(--ink));
+  }
+
+  .btn-primary:active:not(:disabled), .btn-danger:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  .btn-primary:disabled, .btn-danger:disabled {
     cursor: not-allowed;
+    background-color: var(--surface-2);
+    color: var(--muted);
+    border-color: var(--line);
   }
 
   .btn-secondary {
@@ -506,52 +266,8 @@
     cursor: not-allowed;
   }
 
-  .btn-danger {
-    background: linear-gradient(
-      135deg,
-      var(--bad) 0%,
-      color-mix(in srgb, var(--bad) 80%, #be123c) 100%
-    );
-    color: #ffffff;
-    border: 1px solid color-mix(in srgb, var(--bad) 84%, #000000);
-    box-shadow: 0 3px 12px -3px color-mix(in srgb, var(--bad) 38%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.22);
-    transition: filter 0.15s ease, box-shadow 0.16s ease, transform 0.12s ease;
-  }
-
-  .btn-danger:hover:not(:disabled) {
-    filter: brightness(1.06);
-    box-shadow: 0 6px 18px -4px color-mix(in srgb, var(--bad) 46%, transparent);
-  }
-
-  .btn-danger:active:not(:disabled) {
-    transform: translateY(0.5px) scale(0.985);
-  }
-
-  .btn-danger:disabled {
-    opacity: 0.48;
-    cursor: not-allowed;
-  }
-
-  /* Kinetic Anime-HUD striped luminous progress bar */
   .tide-progress-bar {
-    background-image:
-      repeating-linear-gradient(
-        -55deg,
-        rgba(255, 255, 255, 0.24) 0px,
-        rgba(255, 255, 255, 0.24) 6px,
-        transparent 6px,
-        transparent 14px
-      ),
-      linear-gradient(
-        90deg,
-        var(--brand) 0%,
-        var(--brand-2) 55%,
-        var(--brand-3) 100%
-      );
-    background-size: 28px 100%, 200% 100%;
-    animation: tideStripeFlow 1.2s linear infinite, tideFlow 3s linear infinite;
-    box-shadow: 0 0 10px -1px var(--brand-glow);
+    background-color: var(--brand);
   }
 
   .kbd-chip {
@@ -675,54 +391,6 @@
   }
 }
 
-@keyframes tideFlow {
-  0% {
-    background-position: 0 0, 0% 50%;
-  }
-  100% {
-    background-position: 28px 0, 200% 50%;
-  }
-}
-
-@keyframes tideStripeFlow {
-  0% {
-    background-position: 0 0, 0% 50%;
-  }
-  100% {
-    background-position: 28px 0, 100% 50%;
-  }
-}
-
-@keyframes floatSlow {
-  0%,
-  100% {
-    transform: translateY(0px);
-  }
-  50% {
-    transform: translateY(-5px);
-  }
-}
-
-@keyframes twinkleStar {
-  0%,
-  100% {
-    opacity: 0.45;
-    transform: scale(0.92);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.08);
-  }
-}
-
-.animate-float-slow {
-  animation: floatSlow 5.5s ease-in-out infinite;
-}
-
-.animate-twinkle {
-  animation: twinkleStar 3.2s ease-in-out infinite;
-}
-
 .backdrop-enter {
   animation: backdropFadeIn 0.18s ease-out;
 }
@@ -840,7 +508,7 @@
 
 /* Safe padding for mobile bottom navigation & Telegram Mini App */
 .safe-bottom {
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px));
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -851,5 +519,26 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+:where(a, button, input, select, textarea, [tabindex]) {
+  scroll-margin-block: 5rem 7rem;
+}
+
+@media (pointer: coarse) {
+  .field-input, .select-trigger, textarea {
+    font-size: 1rem;
+  }
+}
+
+@media (max-width: 767px) {
+  html:has(input:focus, textarea:focus) nav.safe-bottom {
+    display: none;
   }
 }

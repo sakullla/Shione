@@ -385,7 +385,6 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >
-        <div aria-hidden="true" className="prism-ribbon shrink-0 opacity-90" />
         <div className="flex items-center gap-3 border-b border-[var(--line)] px-4 py-3.5">
           <Search
             aria-hidden="true"

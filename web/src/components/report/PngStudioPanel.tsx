@@ -558,7 +558,7 @@ export function PngStudioPanel({
   );
 
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[324px_1fr]">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[324px_minmax(0,1fr)]">
       {/* Preview canvas: first on mobile, right on desktop */}
       <Card
         className="order-1 lg:order-2"
@@ -567,7 +567,7 @@ export function PngStudioPanel({
           <>
             <button
               type="button"
-              disabled={copyingPng || pngError}
+              disabled={copyingPng || pngError || pngLoading}
               onClick={onCopyPng}
               className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
             >
@@ -579,7 +579,8 @@ export function PngStudioPanel({
               {t("复制 PNG")}
             </button>
             <a
-              href={pngUrl}
+              aria-disabled={pngLoading || pngError}
+              href={pngLoading || pngError ? undefined : pngUrl}
               download={downloadName}
               className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold"
             >
@@ -588,7 +589,8 @@ export function PngStudioPanel({
             </a>
             <button
               type="button"
-              disabled={pngError || (previewSrc !== undefined && !previewSrc)}
+              aria-label={t("全屏查看")}
+              disabled={pngLoading || pngError || (previewSrc !== undefined && !previewSrc)}
               onClick={onOpenLightbox}
               className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
             >
@@ -598,7 +600,10 @@ export function PngStudioPanel({
           </>
         }
       >
-        <div className="anime-grid-bg relative flex min-h-[320px] items-center justify-center overflow-auto rounded-2xl border border-[var(--line-strong)] bg-[var(--surface-2)]/60 p-4 sm:p-5">
+        <p className="mb-3 text-xs text-[var(--muted)]" role="status">
+          {t("导出当前页 · 第 {0} / {1} 页 · 不应用列表筛选", pngPage, totalPngPages)}
+        </p>
+        <div className="relative flex min-h-[320px] items-center justify-center overflow-auto rounded-2xl border border-[var(--line-strong)] bg-[var(--surface-2)]/60 p-4 sm:p-5">
           {/* Smooth non-flickering loading indicator: keep prior frame visible while updating */}
           {pngLoading && !pngError && (
             hasLoadedFrame ? (
@@ -636,6 +641,12 @@ export function PngStudioPanel({
                   <RefreshCw className="h-3.5 w-3.5" />
                   {t("重新加载")}
                 </button>
+              )}
+              {previewSrc && (
+                <>
+                  <span className="text-xs text-[var(--muted)]">{t("下方是上次成功的预览")}</span>
+                  <img src={previewSrc} alt={title} className="max-w-full rounded-lg opacity-60" />
+                </>
               )}
             </div>
           ) : previewSrc !== undefined ? (

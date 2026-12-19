@@ -234,16 +234,23 @@ export function buildSvgPath(
 
   const baselineY = Number((plot.y + plot.height).toFixed(2));
   if (coords.length === 1) {
-    const pt = coords[0];
-    const x0 = Number(plot.x.toFixed(2));
-    const x1 = Number((plot.x + plot.width).toFixed(2));
-    const linePath = `M${x0},${pt.y} L${x1},${pt.y}`;
-    const areaPath = `${linePath} L${x1},${baselineY} L${x0},${baselineY} Z`;
+    return { linePath: "", areaPath: "", splinePath: "", splineAreaPath: "", coords };
+  }
+
+  // Samples arrive at one-second intervals. Never interpolate across a missing tick.
+  const gaps: number[] = [];
+  for (let i = 1; i < points.length; i++) {
+    if (points[i].sec - points[i - 1].sec > 1.5) gaps.push(i);
+  }
+  if (gaps.length) {
+    const parts = [...gaps, points.length].map((end, i) =>
+      buildSvgPath(points.slice(i ? gaps[i - 1] : 0, end), bounds, plot)
+    );
     return {
-      linePath,
-      areaPath,
-      splinePath: linePath,
-      splineAreaPath: areaPath,
+      linePath: parts.map(p => p.linePath).join(" "),
+      areaPath: parts.map(p => p.areaPath).join(" "),
+      splinePath: parts.map(p => p.splinePath).join(" "),
+      splineAreaPath: parts.map(p => p.splineAreaPath).join(" "),
       coords,
     };
   }

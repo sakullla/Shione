@@ -2,7 +2,7 @@
 // Entry -> Exit topology aggregation shared by TaskDetailPage and InvitePage.
 // Zero app imports so `node --test src/lib/*.test.ts` runs it directly.
 
-import { extractPeakSpeedMbps } from "./speedUnit.ts";
+import { extractAvgSpeedMbps, extractPeakSpeedMbps } from "./speedUnit.ts";
 
 export interface ReportNetworkLike {
   ip?: string;
@@ -88,6 +88,10 @@ export interface ReportKpis {
   issues: number;
   rate: number | null;
   fastestMs: number | null;
+  hasDownload: boolean;
+  hasUpload: boolean;
+  hasDownloadPeak: boolean;
+  hasUploadPeak: boolean;
   peakMbps: number;
   peakUploadMbps: number;
   peakDownloadBurstMbps: number;
@@ -338,12 +342,12 @@ export function normalizeReportRows<
         minLatency = Math.min(minLatency, m.value);
       }
       if (isDownloadItem(m)) {
-        const mbps = measurementToMbps(m);
+        const mbps = extractAvgSpeedMbps(m);
         if (mbps !== null) maxDownload = Math.max(maxDownload, mbps);
         const peak = extractPeakSpeedMbps(m);
         if (peak !== null) peakDownload = Math.max(peakDownload, peak);
       } else if (isUploadItem(m)) {
-        const mbps = measurementToMbps(m);
+        const mbps = extractAvgSpeedMbps(m);
         if (mbps !== null) maxUpload = Math.max(maxUpload, mbps);
         const peak = extractPeakSpeedMbps(m);
         if (peak !== null) peakUpload = Math.max(peakUpload, peak);
@@ -400,6 +404,10 @@ export function computeReportKpis<
   let healthy = 0;
   let issues = 0;
   let lowestLatency = Infinity;
+  let hasDownload = false;
+  let hasUpload = false;
+  let hasDownloadPeak = false;
+  let hasUploadPeak = false;
   let peakMbps = 0;
   let peakUploadMbps = 0;
   let peakDownloadBurstMbps = 0;
@@ -410,15 +418,24 @@ export function computeReportKpis<
 
   for (const row of rows) {
     lowestLatency = Math.min(lowestLatency, row.minLatency);
+    for (const m of row.measurements.values()) {
+      if (isDownloadItem(m)) {
+        hasDownload ||= extractAvgSpeedMbps(m) !== null;
+        hasDownloadPeak ||= extractPeakSpeedMbps(m) !== null;
+      } else if (isUploadItem(m)) {
+        hasUpload ||= extractAvgSpeedMbps(m) !== null;
+        hasUploadPeak ||= extractPeakSpeedMbps(m) !== null;
+      }
+    }
     peakMbps = Math.max(peakMbps, row.maxDownload);
     peakUploadMbps = Math.max(peakUploadMbps, row.maxUpload);
     peakDownloadBurstMbps = Math.max(
       peakDownloadBurstMbps,
-      row.peakDownload || row.maxDownload
+      row.peakDownload
     );
     peakUploadBurstMbps = Math.max(
       peakUploadBurstMbps,
-      row.peakUpload || row.maxUpload
+      row.peakUpload
     );
     if (row.serviceTotal > 0) hasServiceItems = true;
     if (row.unlockCount > 0) {
@@ -452,6 +469,10 @@ export function computeReportKpis<
     issues,
     rate,
     fastestMs,
+    hasDownload,
+    hasUpload,
+    hasDownloadPeak,
+    hasUploadPeak,
     peakMbps,
     peakUploadMbps,
     peakDownloadBurstMbps,

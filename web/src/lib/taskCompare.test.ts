@@ -182,3 +182,28 @@ describe("buildTaskComparison & filterAndSortTaskCompareRows", () => {
     assert.equal(byLossDesc[1].matchKey, "k:k-jp");
   });
 });
+
+it("does not pair repeated names without stable identifiers", () => {
+  const run = { node_order: ["one", "two"], node_names: { one: "HK", two: " hk " } };
+  const report = buildTaskComparison(run, run);
+  assert.equal(report.summary.matchedCount, 0);
+  assert.equal(report.summary.addedCount + report.summary.removedCount, 0);
+  assert.equal(report.rows.length, 4);
+  assert.ok(report.rows.every(row => row.ambiguous && row.downDeltaMbps === null));
+});
+
+it("keeps sample peak changes separate from average throughput", () => {
+  const run = (peak?: number) => ({
+    node_order: ["one"],
+    backends: ["b"],
+    measurements: [{
+      node_id: "one", backend_id: "b", item_id: "bandwidth.download",
+      kind: "bandwidth", unit: "Mbps", value: 80, has_value: true,
+      status: "success", stats: { peak },
+    }],
+  });
+  const { summary } = buildTaskComparison(run(240), run(200));
+  assert.equal(summary.avgDownDelta, 0);
+  assert.equal(summary.peakDownDelta, -40);
+  assert.equal(buildTaskComparison(run(), run(200)).summary.peakDownDelta, null);
+});

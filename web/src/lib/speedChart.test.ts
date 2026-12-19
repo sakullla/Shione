@@ -18,7 +18,7 @@ describe("normalizeSpeedSeries", () => {
     );
   });
 
-  it("supports 1-point series with minMbps, durationSec, and valid flat SVG geometry", () => {
+  it("supports 1-point series with minMbps, durationSec, and a marker without a line", () => {
     const one = normalizeSpeedSeries({
       status: "success",
       unit: "Mbps",
@@ -45,6 +45,7 @@ describe("normalizeSpeedSeries", () => {
       height: 100,
     });
     assert.equal(built.coords.length, 1);
+    assert.equal(built.linePath + built.splinePath + built.areaPath + built.splineAreaPath, "");
     assert.ok(!built.linePath.includes("NaN"));
     assert.ok(!built.splinePath.includes("NaN"));
     assert.ok(!built.areaPath.includes("NaN"));
@@ -180,4 +181,17 @@ describe("computeChartBounds & buildSvgPath", () => {
     assert.equal(built.coords[0].x, 40);
     assert.equal(built.coords[1].x, 340);
   });
+});
+
+it("leaves a gap across missing samples for both line and fill", () => {
+  const series = normalizeSpeedSeries({
+    status: "success", unit: "Mbps",
+    samples: [1, 2, 5, 6].map(sec => ({ offset: sec * 1e9, value: 80 })),
+  });
+  assert.ok(series);
+  const paths = buildSvgPath(series.points, computeChartBounds([series], "Mbps"),
+    { x: 0, y: 0, width: 300, height: 100 });
+  for (const path of [paths.linePath, paths.splinePath, paths.areaPath, paths.splineAreaPath]) {
+    assert.equal(path.match(/M/g)?.length, 2);
+  }
 });

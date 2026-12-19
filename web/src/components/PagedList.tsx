@@ -5,6 +5,8 @@ import { t } from "@/i18n";
 type Props<T> = {
   items: readonly T[];
   pageSize: number;
+  initialPage?: number;
+  onPageChange?: (index: number) => void;
   nameOf?: (item: T) => string;
   searchClassName?: string;
   pagerClassName?: string;
@@ -14,12 +16,18 @@ type Props<T> = {
 export function PagedList<T>({
   items,
   pageSize,
+  initialPage = 0,
+  onPageChange,
   nameOf,
   searchClassName = "",
   pagerClassName = "",
   children,
 }: Props<T>) {
-  const [page, setPage] = useState(0);
+  const [page, setPageIndex] = useState(initialPage);
+  function setPage(index: number) {
+    setPageIndex(index);
+    onPageChange?.(index);
+  }
   const [search, setSearch] = useState("");
   const searchable = Boolean(nameOf && items.length > pageSize);
   const matches = useMemo(() => {

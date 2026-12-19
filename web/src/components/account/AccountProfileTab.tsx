@@ -270,9 +270,8 @@ export function AccountProfileTab() {
             : undefined
         }
       >
-        <div className="anime-grid-bg relative mb-5 flex items-center gap-3.5 overflow-hidden rounded-2xl border border-[var(--line-strong)] bg-[var(--surface-2)]/48 p-4">
-          <div aria-hidden="true" className="prism-ribbon absolute inset-x-0 top-0 opacity-85" />
-          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[var(--brand)] via-[var(--brand-2)] to-[var(--brand-3)] text-base font-extrabold text-white shadow-[0_4px_14px_-4px_var(--brand-glow)] ring-2 ring-[var(--surface)]">
+        <div className="relative mb-5 flex items-center gap-3.5 overflow-hidden rounded-2xl border border-[var(--line-strong)] bg-[var(--surface-2)]/48 p-4">
+          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--brand)] text-base font-extrabold text-[var(--brand-on)] ring-2 ring-[var(--surface)]">
             {avatarChar}
           </div>
           <div className="min-w-0 flex-1">

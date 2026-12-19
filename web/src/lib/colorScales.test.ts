@@ -60,7 +60,7 @@ const GO_REFERENCE_VECTORS: readonly ReferenceVector[] = [
     sampleLatencyMs: 25,
     wantLatencyBucket: 0,
     wantLatencyCell: {
-      bg: "#DAFAE9",
+      bg: "#EFFDF6",
       fg: "#005034",
       bar: "#009F6C",
       barTop: "#007952",
@@ -68,7 +68,7 @@ const GO_REFERENCE_VECTORS: readonly ReferenceVector[] = [
     sampleSpeedMbps: 250,
     wantSpeedBucket: 4,
     wantSpeedCell: {
-      bg: "#E5F3FF",
+      bg: "#EAF5FF",
       fg: "#00476E",
       bar: "#0088CD",
       barTop: "#00669C",
@@ -96,7 +96,7 @@ const GO_REFERENCE_VECTORS: readonly ReferenceVector[] = [
     sampleLatencyMs: 150,
     wantLatencyBucket: 3,
     wantLatencyCell: {
-      bg: "#FEF1D9",
+      bg: "#FEF4E2",
       fg: "#573D00",
       bar: "#D29A00",
       barTop: "#A57700",
@@ -104,7 +104,7 @@ const GO_REFERENCE_VECTORS: readonly ReferenceVector[] = [
     sampleSpeedMbps: 60,
     wantSpeedBucket: 2,
     wantSpeedCell: {
-      bg: "#DFF9F2",
+      bg: "#EBFBF5",
       fg: "#004E46",
       bar: "#00A294",
       barTop: "#007D72",
@@ -112,7 +112,7 @@ const GO_REFERENCE_VECTORS: readonly ReferenceVector[] = [
     sampleLossPct: 0.5,
     wantLossBucket: 1,
     wantLossCell: {
-      bg: "#EFF7DC",
+      bg: "#F5F9E7",
       fg: "#384A00",
       bar: "#8EB133",
       barTop: "#6E8E00",
@@ -132,7 +132,7 @@ const GO_REFERENCE_VECTORS: readonly ReferenceVector[] = [
     sampleLatencyMs: 380,
     wantLatencyBucket: 7,
     wantLatencyCell: {
-      bg: "#3F0E11",
+      bg: "#3C1013",
       fg: "#FFB4B2",
       bar: "#DF3647",
       barTop: "#FF8283",
@@ -140,7 +140,7 @@ const GO_REFERENCE_VECTORS: readonly ReferenceVector[] = [
     sampleSpeedMbps: 1200,
     wantSpeedBucket: 7,
     wantSpeedCell: {
-      bg: "#38102D",
+      bg: "#35112D",
       fg: "#FFABE3",
       bar: "#C742A4",
       barTop: "#F47BD0",
@@ -148,7 +148,7 @@ const GO_REFERENCE_VECTORS: readonly ReferenceVector[] = [
     sampleLossPct: 3.0,
     wantLossBucket: 2,
     wantLossCell: {
-      bg: "#391700",
+      bg: "#321A0A",
       fg: "#FFB88E",
       bar: "#F3822E",
       barTop: "#FFC6A5",
@@ -168,7 +168,7 @@ const GO_REFERENCE_VECTORS: readonly ReferenceVector[] = [
     sampleLatencyMs: 200,
     wantLatencyBucket: 4,
     wantLatencyCell: {
-      bg: "#553B18",
+      bg: "#533B1B",
       fg: "#F8FAFC",
       bar: "#E58D24",
       barTop: "#FFC895",
@@ -184,7 +184,7 @@ const GO_REFERENCE_VECTORS: readonly ReferenceVector[] = [
     sampleLossPct: 0.0,
     wantLossBucket: 0,
     wantLossCell: {
-      bg: "#0A4033",
+      bg: "#0C3E36",
       fg: "#F8FAFC",
       bar: "#1EAC78",
       barTop: "#6EDAA8",
@@ -258,7 +258,7 @@ const GO_REFERENCE_VECTORS: readonly ReferenceVector[] = [
     sampleLossPct: 1.0,
     wantLossBucket: 1,
     wantLossCell: {
-      bg: "#3D4D18",
+      bg: "#3B4D25",
       fg: "#F8FAFC",
       bar: "#9BBD4A",
       barTop: "#CCED89",
@@ -296,7 +296,7 @@ const GO_REFERENCE_VECTORS: readonly ReferenceVector[] = [
     sampleLossPct: 4.0,
     wantLossBucket: 2,
     wantLossCell: {
-      bg: "#FEEFE5",
+      bg: "#FEF2E9",
       fg: "#693000",
       bar: "#E97200",
       barTop: "#B85900",
@@ -335,7 +335,7 @@ const GO_REFERENCE_VECTORS: readonly ReferenceVector[] = [
     sampleLossPct: 0.2,
     wantLossBucket: 1,
     wantLossCell: {
-      bg: "#0D1E23",
+      bg: "#0C1E24",
       fg: "#B4D277",
       bar: "#9BBD4A",
       barTop: "#CCED89",

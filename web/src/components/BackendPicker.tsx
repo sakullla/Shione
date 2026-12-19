@@ -179,7 +179,7 @@ export function BackendPicker({
                   blocked
                     ? "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)]/70 text-[var(--muted)] opacity-55"
                     : checked
-                      ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] shadow-[0_4px_14px_-6px_var(--brand-glow)] ring-1 ring-inset ring-[var(--brand-line)]"
+                      ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand-line)]"
                       : highlightUnselected
                         ? "border-[var(--brand-line)]/80 bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)] hover:-translate-y-0.5 hover:border-[var(--brand)] hover:bg-[var(--brand-soft)]/45"
                         : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--ink)]"

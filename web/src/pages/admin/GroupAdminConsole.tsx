@@ -152,6 +152,9 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [auditSearch, setAuditSearch] = useState("");
   const [saving, setSaving] = useState(false);
+  const [savedDraft, setSavedDraft] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [saveError, setSaveError] = useState("");
 
   // Catalog metadata for default items, max_backends & instance report defaults
   const [offeredItems, setOfferedItems] = useState<TestItem[]>([]);
@@ -167,6 +170,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError("");
     try {
       const q = encodeURIComponent(groupId);
       const [g, a, cat] = await Promise.all([
@@ -175,7 +179,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
         api<CatalogView>(`/v1/catalog?group_id=${q}`).catch(() => null),
       ]);
       setGroup(g);
-      setPolicy({
+      const nextPolicy: GroupPolicy = {
         enabled: Boolean(g.policy.enabled),
         backends: [...(g.policy.backends ?? [])],
         limits: { ...g.policy.limits },
@@ -191,8 +195,10 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
         default_items: [...(g.policy.default_items ?? [])],
         default_backends: [...(g.policy.default_backends ?? [])],
         allow_public_share: Boolean(g.policy.allow_public_share),
-      });
-      setAllowUsersText((g.policy.telegram_users || []).join(", "));
+      };
+      const nextUsers = (g.policy.telegram_users || []).join(", ");
+      setPolicy(nextPolicy);
+      setAllowUsersText(nextUsers);
       setAudit(a || []);
 
       let resolvedCat = cat;
@@ -209,17 +215,17 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
       setInstanceReportDefaults(instDefaults);
       const hasOverride = hasGroupReportOverride(g.policy.report_prefs);
       setCustomReportEnabled(hasOverride);
-      setGroupReportPrefs(
-        hasOverride
-          ? mergeReportPreferences(instDefaults, g.policy.report_prefs)
-          : { ...instDefaults }
-      );
+      const nextPrefs = hasOverride
+        ? mergeReportPreferences(instDefaults, g.policy.report_prefs)
+        : { ...instDefaults };
+      setGroupReportPrefs(nextPrefs);
+      setSavedDraft(JSON.stringify([nextPolicy, nextUsers, hasOverride && nextPrefs]));
     } catch (e) {
-      toast(e instanceof Error ? e.message : t("加载群配置失败"), "error");
+      setLoadError(e instanceof Error ? e.message : t("加载群配置失败"));
     } finally {
       setLoading(false);
     }
-  }, [groupId, account?.role, toast]);
+  }, [groupId, account?.role]);
 
   useEffect(() => {
     load();
@@ -269,7 +275,8 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
-    if (!policy) return;
+    if (!policy || saving) return;
+    setSaveError("");
     if (policy.listed_only && parsedAllowlist.invalid.length > 0) {
       toast(
         t(
@@ -340,7 +347,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
       toast(t("群组策略已保存。"), "ok");
       await load();
     } catch (err) {
-      toast(err instanceof Error ? err.message : t("保存失败"), "error");
+      setSaveError(err instanceof Error ? err.message : t("保存失败"));
     } finally {
       setSaving(false);
     }
@@ -351,7 +358,21 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
     navigateTo("admin/members/groups");
   }
 
+  if (loadError) {
+    return (
+      <AlertBanner tone="warn">
+        {loadError}
+        <button type="button" className="btn-secondary ml-2 px-3 py-2" onClick={load}>
+          {t("重新加载")}
+        </button>
+      </AlertBanner>
+    );
+  }
   if (loading || !group || !policy) return <Skeleton kind="form" />;
+
+  const dirty = savedDraft !== JSON.stringify([
+    policy, allowUsersText, customReportEnabled && groupReportPrefs,
+  ]);
 
   const granted = group.backends ?? [];
   const grantedOptions = groupBackendOptions(
@@ -373,6 +394,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
       (!o.state || o.state === "offline")
   );
 
+  const inherited = !policy.private_details && policy.direct_image === undefined;
   const effectiveDirectImage =
     !policy.private_details &&
     (policy.direct_image !== undefined
@@ -556,7 +578,8 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
         </AlertBanner>
       )}
 
-      <form onSubmit={save} className="space-y-5">
+      <form onSubmit={save}>
+        <fieldset disabled={saving} className="min-w-0 space-y-5">
         {/* Card 1: Core Switches, Result Visibility & Whitelist */}
         <Card
           title={t("群内测试策略与默认配置")}
@@ -599,9 +622,14 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                 <span className="text-xs font-semibold text-[var(--ink)]">
                   {t("群内结果可见性与推送策略")}
                 </span>
-                <span className="text-[11px] text-[var(--muted)]">
-                  {t("互斥三选一")}
-                </span>
+                <button
+                  type="button"
+                  disabled={inherited}
+                  onClick={() => setPolicy({ ...policy, direct_image: undefined, private_details: false })}
+                  className="py-2 text-xs text-[var(--brand-ink)]"
+                >
+                  {inherited ? t("继承实例默认") : t("恢复继承")}
+                </button>
               </div>
               <div
                 role="radiogroup"
@@ -650,6 +678,27 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                     </button>
                   );
                 })}
+              </div>
+              <div aria-live="polite" className="space-y-1 text-xs leading-relaxed text-[var(--ink-2)]">
+                <p className="font-semibold">{t("普通成员视角")}</p>
+                <p>
+                  {!group.enabled || !policy.enabled
+                    ? t("本群额度已停用。")
+                    : policy.listed_only
+                      ? t("仅白名单成员可使用本群额度。白名单不影响发图。")
+                      : t("群成员可使用本群额度。")}
+                </p>
+                <p>
+                  {visibilityMode === "private"
+                    ? t("仅发起人与管理员可见详情")
+                    : inherited
+                      ? effectiveDirectImage
+                        ? t("群额度自动发图到群内，个人额度私聊看图。")
+                        : t("群额度仅发摘要，可按需在群内发图。个人额度私聊看图。")
+                      : effectiveDirectImage
+                        ? t("群额度和个人额度均自动发图到群内，所有群成员可见。")
+                        : t("群额度仅发摘要，可按需在群内发图。个人额度私聊看图。")}
+                </p>
               </div>
             </div>
 
@@ -1299,10 +1348,14 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
               }
             />
 
-            <div className="flex items-center justify-end border-t border-[var(--line)] pt-4">
+            {saveError && <p role="alert" className="text-sm text-[var(--bad)]">{saveError}</p>}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--line)] pt-4">
+              <span role="status" className="text-xs text-[var(--ink-2)]">
+                {saving ? t("保存中…") : dirty ? t("有未保存的修改") : t("已生效")}
+              </span>
               <button
                 type="submit"
-                disabled={saving || hasInvalidAllowlist}
+                disabled={saving || !dirty || hasInvalidAllowlist}
                 className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-5 py-2.5 text-xs font-semibold"
               >
                 {saving ? (
@@ -1315,6 +1368,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
             </div>
           </div>
         </Card>
+        </fieldset>
       </form>
 
       {/* Group Audit Section */}

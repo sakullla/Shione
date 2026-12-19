@@ -35,6 +35,7 @@ export function TaskShareModal({
   const [error, setError] = useState("");
   const [shares, setShares] = useState<TaskShare[]>([]);
   const [ttl, setTtl] = useState<ShareTTL>("7d");
+  const [manualLink, setManualLink] = useState("");
   const [creating, setCreating] = useState(false);
   const [revokingId, setRevokingId] = useState("");
 
@@ -55,6 +56,7 @@ export function TaskShareModal({
   }, [taskId]);
 
   useEffect(() => {
+    setManualLink("");
     if (open) {
       void loadShares();
     }
@@ -66,7 +68,7 @@ export function TaskShareModal({
   };
 
   async function createShare() {
-    if (!taskId || creating) return;
+    if (!taskId || creating || loading) return;
     setCreating(true);
     setError("");
     try {
@@ -77,6 +79,7 @@ export function TaskShareModal({
       setShares((prev) => [created, ...prev]);
       const fullUrl = buildShareUrl(created);
       const copied = await copyText(fullUrl);
+      setManualLink(copied ? "" : fullUrl);
       toast(
         copied
           ? t("已创建只读分享链接并复制到剪贴板。")
@@ -95,7 +98,7 @@ export function TaskShareModal({
   async function revokeShare(share: TaskShare) {
     const ok = await confirm({
       title: t("撤销此分享链接"),
-      message: t("撤销后，外部访问者将立即无法通过该链接查看此报告。"),
+      message: t("撤销后链接立即失效，已下载的副本仍会保留。"),
       confirmText: t("确认撤销"),
       danger: true,
     });
@@ -105,6 +108,8 @@ export function TaskShareModal({
       await apiDel(
         `/v1/tasks/${encodeURIComponent(taskId)}/shares/${encodeURIComponent(share.id)}`
       );
+      setManualLink("");
+      setShares(prev => prev.filter(item => item.id !== share.id));
       toast(t("已撤销分享链接。"), "ok");
       await loadShares();
     } catch (e) {
@@ -152,7 +157,7 @@ export function TaskShareModal({
           </div>
           <button
             type="button"
-            disabled={creating}
+            disabled={creating || loading}
             onClick={createShare}
             className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
           >
@@ -166,6 +171,13 @@ export function TaskShareModal({
         </div>
 
         {error && <AlertBanner tone="bad">{error}</AlertBanner>}
+
+        {manualLink && (
+          <label className="block space-y-2 text-xs text-[var(--ink)]">
+            <span>{t("自动复制失败，请手动复制现有链接。")}</span>
+            <input className="field-input" readOnly value={manualLink} onFocus={e => e.target.select()} />
+          </label>
+        )}
 
         {/* Existing Shares List */}
         <div className="space-y-2">
@@ -221,6 +233,7 @@ export function TaskShareModal({
                               type="button"
                               onClick={async () => {
                                 const ok = await copyText(fullUrl);
+                                setManualLink(ok ? "" : fullUrl);
                                 toast(
                                   ok ? t("已复制分享链接。") : t("复制失败"),
                                   ok ? "ok" : "error"

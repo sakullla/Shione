@@ -418,9 +418,13 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     if (!taskId || !isActive) return;
     let stopped = false;
 
+    let awaitingSnapshot = true;
+    const buffered: Measurement[] = [];
     const applyResult = (freshResult: TaskResult | null) => {
       if (stopped || !freshResult || freshResult.task_id !== taskId) return;
-      setResult(freshResult);
+      setResult(mergeTaskMeasurements(freshResult, buffered));
+      awaitingSnapshot = false;
+      buffered.length = 0;
       setResultError("");
       if (freshResult.backends?.length) {
         setActiveBackendTab((prev) =>
@@ -433,7 +437,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
 
     // Fetch initial result skeleton once so incremental SSE measurements have node_order/names
     api<TaskResult>(`/v1/tasks/${encodeURIComponent(taskId)}/result`)
-      .then((res) => applyResult(res))
+      .then((res) => { if (awaitingSnapshot) applyResult(res); })
       .catch(() => {});
 
     const handle = subscribeTaskStream<TaskStatus, Measurement>({
@@ -447,12 +451,14 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       },
       onMeasurements: (payload) => {
         if (stopped || payload.task_id !== taskId) return;
+        if (awaitingSnapshot) buffered.push(...payload.measurements);
         setResult((prev) =>
           prev ? mergeTaskMeasurements(prev, payload.measurements) : prev
         );
       },
       onDone: (finalStatus) => {
         if (stopped) return;
+        stopped = true;
         setStatus(finalStatus);
       },
       pollFn: async () => {
@@ -812,6 +818,10 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     debouncedPngInputs,
   ]);
 
+  const editingPng = pngTitle.trim() !== debouncedPngInputs.title ||
+    pngBrand.trim() !== debouncedPngInputs.brand || pngFooter.trim() !== debouncedPngInputs.footer ||
+    pngWatermarkText.trim() !== debouncedPngInputs.watermarkText ||
+    pngWatermarkOpacity !== debouncedPngInputs.watermarkOpacity;
   const pngPreview = usePngPreview({
     pngUrl,
     enabled: viewMode === "png" && isTerminal && Boolean(pngUrl),
@@ -823,6 +833,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     onClampPage: setPngPage,
   });
 
+  const pendingPng = editingPng || (viewMode === "png" && (pngPreview.loading || pngPreview.error));
   const totalPngPages = pngPreview.totalPages;
   const effectivePngPage = Math.max(1, Math.min(pngPage, totalPngPages));
 
@@ -831,7 +842,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   }, [totalPngPages]);
 
   async function copyPngImage() {
-    if (!pngUrl || copyingPng) return;
+    if (!pngUrl || copyingPng || pendingPng) return;
     if (
       !navigator.clipboard?.write ||
       typeof ClipboardItem === "undefined"
@@ -1168,7 +1179,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
 
               {viewMode !== "png" && (
                 <a
-                  href={pngUrl}
+                  aria-disabled={pendingPng} href={pendingPng ? undefined : pngUrl}
                   download={`shione-report-${reportNumber || taskId}.png`}
                   className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
                 >
@@ -1222,6 +1233,17 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
 
       {/* Shared Luminous Bento KPI Strip */}
       <ReportKpiStrip
+        scopeLabel={t("全部节点 · {0}", result?.backend_names?.[activeBackend] || activeBackend || t("测速后端"))}
+        onShowIssues={() => {
+          setSearch("");
+          setRowFilter("issues");
+          setViewMode("table");
+          requestAnimationFrame(() => {
+            const table = document.getElementById("node-results");
+            table?.focus({ preventScroll: true });
+            table?.scrollIntoView({ block: "start" });
+          });
+        }}
         kpis={kpis}
         rows={rows}
         isActive={isActive}
@@ -1419,7 +1441,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           previewSrc={pngPreview.previewSrc}
           title={titleText}
           downloadName={`shione-report-${reportNumber || taskId}${totalPngPages > 1 ? `-p${effectivePngPage}` : ""}.png`}
-          pngLoading={pngPreview.loading}
+          pngLoading={editingPng || pngPreview.loading}
           pngError={pngPreview.error}
           onRetryPng={() => setPngRetryTick((n) => n + 1)}
           copyingPng={copyingPng}
@@ -1655,7 +1677,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
 
       {/* Shared Fullscreen PNG Lightbox */}
       <PngLightbox
-        open={lightboxOpen && Boolean(pngPreview.previewSrc || pngUrl)}
+        open={lightboxOpen && !pendingPng && Boolean(pngPreview.previewSrc)}
         src={pngPreview.previewSrc || pngUrl}
         alt={titleText}
         title={titleText}

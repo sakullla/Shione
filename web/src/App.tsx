@@ -1,4 +1,4 @@
-import React, { Suspense, useEffect, useState } from "react";
+import React, { Suspense, useEffect, useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { t } from "@/i18n";
 import { AppProvider, useApp } from "@/context/AppContext";
@@ -10,7 +10,7 @@ import { Skeleton } from "@/components/ui";
 import { LoginPage } from "@/pages/LoginPage";
 import { SetupPage } from "@/pages/SetupPage";
 import { WorkbenchPage } from "@/pages/WorkbenchPage";
-import { HistoryPage } from "@/pages/HistoryPage";
+import { HistoryPage, type HistoryBookmark } from "@/pages/HistoryPage";
 import { TaskDetailPage } from "@/pages/TaskDetailPage";
 import { ComparePage } from "@/pages/ComparePage";
 import { SharePage } from "@/pages/SharePage";
@@ -22,7 +22,11 @@ const AdminPage = React.lazy(() =>
 );
 
 function WorkspaceRouter() {
-  const { stage, setupInfo, miniError } = useApp();
+  const { stage, setupInfo, miniError, activeGroup, account } = useApp();
+  // Lifetime is limited to this signed-in workspace. Never write searches to storage.
+  const historyBookmark = useMemo<{ current: HistoryBookmark | null }>(
+    () => ({ current: null }), [stage, activeGroup, account?.id]
+  );
   const [route, setRoute] = useState<ParsedRoute>(() => parseLocation());
   const [allowInviteLogin, setAllowInviteLogin] = useState(false);
 
@@ -48,24 +52,16 @@ function WorkspaceRouter() {
         resetKey={`share/${route.shareToken || route.id}`}
         onHome={() => navigateTo("home")}
       >
-        <SharePage token={route.shareToken || route.id} />
+        <SharePage key={route.shareToken || route.id} token={route.shareToken || route.id} />
       </ErrorBoundary>
     );
   }
 
   if (stage === "loading") {
     return (
-      <div className="tide-backdrop flex min-h-screen items-center justify-center bg-[var(--bg)] p-6 text-sm text-[var(--muted)]">
-        <div className="card-surface hud-frame flex flex-col items-center gap-3.5 rounded-3xl px-8 py-7 text-center">
+      <div className="flex min-h-screen items-center justify-center bg-[var(--bg)] p-6 text-sm text-[var(--muted)]">
+        <div className="card-surface flex flex-col items-center gap-3.5 rounded-3xl px-8 py-7 text-center">
           <div className="relative">
-            <div
-              aria-hidden="true"
-              className="absolute -inset-2 rounded-2xl opacity-55 blur-lg"
-              style={{
-                background:
-                  "linear-gradient(135deg, var(--brand), var(--brand-2))",
-              }}
-            />
             <img
               src="/assets/mark.svg"
               alt=""
@@ -129,7 +125,7 @@ function WorkspaceRouter() {
   if (route.rawPage === "invite") {
     return (
       <ErrorBoundary resetKey={routeKey} onHome={goHome}>
-        <InvitePage inviteId={route.id} />
+        <InvitePage key={route.id} inviteId={route.id} />
       </ErrorBoundary>
     );
   }
@@ -150,9 +146,9 @@ function WorkspaceRouter() {
               taskBId={route.compareB || ""}
             />
           ) : route.rawPage === "task" && route.id ? (
-            <TaskDetailPage taskKey={route.id} />
+            <TaskDetailPage key={route.id} taskKey={route.id} />
           ) : (
-            <HistoryPage />
+            <HistoryPage key={activeGroup} bookmark={historyBookmark} />
           ))}
         {route.page === "account" && (
           <AccountPage initialTab={route.accountTab || "profile"} />

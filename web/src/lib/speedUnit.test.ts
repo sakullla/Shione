@@ -121,7 +121,7 @@ describe("extractPeakSpeedMbps & extractAvgSpeedMbps", () => {
         has_value: true,
         value: 12_500_000,
       }),
-      100
+      null
     );
     assert.equal(
       extractPeakSpeedMbps({
@@ -184,7 +184,7 @@ describe("normalizeSpeedSparkData 0/1/N and failure degradation", () => {
     assert.equal(res.peakMbps, 0);
   });
 
-  it("degrades 0-sample and 1-sample positive records to flat color ribbon", () => {
+  it("does not fabricate samples for average-only measurements", () => {
     const zeroSamples = normalizeSpeedSparkData({
       status: "success",
       unit: "Mbps",
@@ -192,9 +192,9 @@ describe("normalizeSpeedSparkData 0/1/N and failure degradation", () => {
       value: 120,
       samples: [],
     });
-    assert.equal(zeroSamples.kind, "flat");
-    assert.equal(zeroSamples.points.length, 1);
-    assert.equal(zeroSamples.points[0].mbps, 120);
+    assert.equal(zeroSamples.kind, "empty");
+    assert.equal(zeroSamples.points.length, 0);
+    assert.equal(zeroSamples.avgMbps, 120);
 
     const oneSample = normalizeSpeedSparkData({
       status: "success",
@@ -203,7 +203,7 @@ describe("normalizeSpeedSparkData 0/1/N and failure degradation", () => {
       value: 95,
       samples: [{ offset: 1_000_000_000, value: 110 }],
     });
-    assert.equal(oneSample.kind, "flat");
+    assert.equal(oneSample.kind, "single");
     assert.equal(oneSample.points.length, 1);
     assert.equal(oneSample.points[0].mbps, 110);
     assert.equal(oneSample.peakMbps, 110);

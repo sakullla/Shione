@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useMemo, useState } from "react";
 import {
   Activity,
   CheckSquare,
@@ -114,22 +114,52 @@ function statusDotClass(state?: string): string {
   }
 }
 
-export function HistoryPage() {
+export interface HistoryBookmark {
+  query: string;
+  filter: HistoryFilter;
+  selected: string[];
+  offset: number;
+  page: number;
+}
+
+export function HistoryPage({ bookmark }: {
+  bookmark: React.MutableRefObject<HistoryBookmark | null>;
+}) {
+  const initialBookmark = useRef(bookmark.current);
+  const page = useRef(initialBookmark.current?.page ?? 0);
+  const sequence = useRef(0);
   const { activeGroup, lang } = useApp();
   const { toast, confirm } = useToast();
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [tasks, setTasks] = useState<TaskStatus[]>([]);
-  const [query, setQuery] = useState("");
-  const [stateFilter, setStateFilter] = useState<HistoryFilter>("all");
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [query, setQuery] = useState(initialBookmark.current?.query ?? "");
+  const [stateFilter, setStateFilter] = useState<HistoryFilter>(initialBookmark.current?.filter ?? "all");
+  const [selected, setSelected] = useState<Set<string>>(() => new Set(initialBookmark.current?.selected));
   const [busyId, setBusyId] = useState<string>("");
   const [batchBusy, setBatchBusy] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
+  const latest = useRef({ query, stateFilter, selected });
+  latest.current = { query, stateFilter, selected };
+  useLayoutEffect(() => () => {
+    const current = latest.current;
+    bookmark.current = {
+      query: current.query, filter: current.stateFilter,
+      selected: Array.from(current.selected), page: page.current, offset: window.scrollY,
+    };
+  }, [bookmark]);
+
+  useLayoutEffect(() => {
+    if (loading || error || !initialBookmark.current) return;
+    window.scrollTo({ top: initialBookmark.current.offset, behavior: "instant" });
+    initialBookmark.current = null;
+  }, [loading, error]);
+
   const loadTasks = useCallback(
     async (opts?: { silent?: boolean }) => {
+      const request = ++sequence.current;
       if (!opts?.silent) {
         setLoading(true);
         setError("");
@@ -139,16 +169,17 @@ export function HistoryPage() {
           ? `?group_id=${encodeURIComponent(activeGroup)}`
           : "";
         const res = await api<{ tasks: TaskStatus[] }>(`/v1/tasks${qs}`);
-        setTasks(res.tasks || []);
-        if (!opts?.silent) {
-          setSelected(new Set());
-        }
+        if (request !== sequence.current) return;
+        const items = res.tasks || [];
+        setTasks(items);
+        const allowed = new Set(items.filter(task => isTerminalState(task.state)).map(task => task.task_id));
+        setSelected(previous => new Set(Array.from(previous).filter(id => allowed.has(id))));
       } catch (e) {
-        if (!opts?.silent) {
+        if (request === sequence.current && !opts?.silent) {
           setError(e instanceof Error ? e.message : t("加载任务历史失败。"));
         }
       } finally {
-        if (!opts?.silent) {
+        if (request === sequence.current && !opts?.silent) {
           setLoading(false);
         }
       }
@@ -265,9 +296,10 @@ export function HistoryPage() {
       deletableVisible.length > 0 &&
       deletableVisible.every((x) => selected.has(x.task_id))
     ) {
-      setSelected(new Set());
+      const visible = new Set(deletableVisible.map(t => t.task_id));
+      setSelected(new Set(Array.from(selected).filter(id => !visible.has(id))));
     } else {
-      setSelected(new Set(deletableVisible.map((x) => x.task_id)));
+      setSelected(new Set([...selected, ...deletableVisible.map((x) => x.task_id)]));
     }
   }
 
@@ -320,12 +352,14 @@ export function HistoryPage() {
   async function batchDelete() {
     const ids = Array.from(selected);
     if (!ids.length) return;
+    const visible = new Set(deletableVisible.map(item => item.task_id));
+    const hiddenCount = ids.filter(id => !visible.has(id)).length;
     const ok = await confirm({
       title: t("批量删除"),
       message: t(
         "确定删除已选中的 {0} 条任务记录？删除后不可恢复。",
         ids.length
-      ),
+      ) + (hiddenCount ? t("含 {0} 条当前筛选之外的记录。", hiddenCount) : ""),
       confirmText: t("批量删除"),
       danger: true,
     });
@@ -335,7 +369,7 @@ export function HistoryPage() {
       const res = await apiPost<{ deleted: number }>("/v1/tasks/batch-delete", {
         task_ids: ids,
       });
-      toast(t("已删除 {0} 条记录。", res.deleted || ids.length), "ok");
+      toast(t("已删除 {0} 条记录。", res.deleted), res.deleted === ids.length ? "ok" : "warn");
       await loadTasks();
     } catch (e) {
       toast(e instanceof Error ? e.message : t("批量删除失败"), "error");
@@ -488,7 +522,7 @@ export function HistoryPage() {
         <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
           <SearchInput
             value={query}
-            onChange={setQuery}
+            onChange={value => { page.current = 0; setQuery(value); }}
             size="sm"
             placeholder={t("搜索名称、项目或日期…")}
             containerClassName="w-full min-w-0 sm:w-56 md:w-64"
@@ -499,7 +533,7 @@ export function HistoryPage() {
               ariaLabel={t("任务状态筛选")}
               size="sm"
               value={stateFilter}
-              onChange={setStateFilter}
+              onChange={value => { page.current = 0; setStateFilter(value); }}
               options={[
                 { value: "all", label: t("全部"), badge: statusCounts.all },
                 {
@@ -613,6 +647,8 @@ export function HistoryPage() {
           <div className="flex items-center justify-between border-b border-[var(--line)] bg-[var(--surface-2)]/45 px-4 py-2 text-xs text-[var(--muted)] sm:px-5">
             <button
               type="button"
+              disabled={!deletableVisible.length}
+              aria-pressed={deletableVisible.length > 0 && deletableVisible.every(item => selected.has(item.task_id))}
               onClick={toggleSelectAll}
               className="inline-flex min-h-[32px] items-center gap-2 rounded-lg px-1.5 py-1 font-medium transition-colors hover:bg-[var(--surface)] hover:text-[var(--ink)]"
             >
@@ -623,7 +659,7 @@ export function HistoryPage() {
                 <Square className="h-3.5 w-3.5" />
               )}
               <span className="tabular-nums">
-                {t("共 {0} 条记录", filtered.length)}
+                {t("全选匹配的已结束任务（{0}）", deletableVisible.length)}
               </span>
             </button>
             {selected.size > 0 && (
@@ -637,6 +673,8 @@ export function HistoryPage() {
             key={JSON.stringify([activeGroup, query, stateFilter])}
             items={filtered}
             pageSize={25}
+            initialPage={page.current}
+            onPageChange={index => { page.current = index; window.scrollTo({ top: 0 }); }}
           >
             {(page) => (
               <div className="divide-y divide-[var(--line)]">

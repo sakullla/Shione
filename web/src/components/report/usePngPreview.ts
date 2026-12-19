@@ -42,6 +42,7 @@ export function usePngPreview({
   onClampPage,
 }: UsePngPreviewOptions): UsePngPreviewResult {
   const [previewSrc, setPreviewSrc] = useState("");
+  const [loadedUrl, setLoadedUrl] = useState("");
   const [blob, setBlob] = useState<Blob | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
@@ -74,6 +75,7 @@ export function usePngPreview({
       setServerTotalPages(null);
       setResolvedPageSize(pageSize);
       setBlob(null);
+      setLoadedUrl("");
       if (objectUrlRef.current) {
         URL.revokeObjectURL(objectUrlRef.current);
         objectUrlRef.current = "";
@@ -103,6 +105,13 @@ export function usePngPreview({
         if (cancelled) return;
 
         if (!resp.ok) {
+          if ([401, 403, 404, 410].includes(resp.status)) {
+            if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
+            objectUrlRef.current = "";
+            setLoadedUrl("");
+            setPreviewSrc("");
+            setBlob(null);
+          }
           const errText = await resp.text().catch(() => "");
           if (cancelled) return;
           if (shouldClampPageToFirst(resp.status, page, errText)) {
@@ -130,6 +139,7 @@ export function usePngPreview({
         objectUrlRef.current = nextUrl;
 
         setPreviewSrc(nextUrl);
+        setLoadedUrl(pngUrl);
         setBlob(nextBlob);
         setServerTotalPages(meta.hasServerMeta ? meta.totalPages : null);
         setResolvedPageSize(meta.pageSize);
@@ -160,11 +170,11 @@ export function usePngPreview({
 
   return {
     previewSrc,
-    loading,
+    loading: loading || (enabled && !error && loadedUrl !== pngUrl),
     error,
     totalPages: effectiveTotalPages,
     resolvedPageSize,
     hasServerMeta: serverTotalPages !== null,
-    blob,
+    blob: loadedUrl === pngUrl ? blob : null,
   };
 }

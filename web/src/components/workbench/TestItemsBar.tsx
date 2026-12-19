@@ -273,7 +273,7 @@ export function TestItemsBar({
                 onClick={() => onSelectPreset(preset.id)}
                 className={`group relative flex flex-col items-start gap-2 overflow-hidden rounded-2xl border p-3.5 text-left transition-all duration-150 ${
                   active
-                    ? "border-[var(--brand)] bg-[var(--brand-soft)] shadow-[0_6px_18px_-8px_var(--brand-glow)] ring-1 ring-inset ring-[var(--brand-line)]"
+                    ? "border-[var(--brand)] bg-[var(--brand-soft)] ring-1 ring-inset ring-[var(--brand-line)]"
                     : "border-[var(--line)] bg-[var(--surface-2)]/38 hover:-translate-y-0.5 hover:border-[var(--brand-line)] hover:bg-[var(--surface)] hover:shadow-[var(--shadow-sm)]"
                 }`}
               >
@@ -289,7 +289,7 @@ export function TestItemsBar({
                   <span
                     className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition-all ${
                       active
-                        ? `bg-gradient-to-br ${accent.iconBg} text-white shadow-[0_3px_10px_-3px_var(--brand-glow)]`
+                        ? `bg-gradient-to-br ${accent.iconBg} text-white`
                         : "border border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] shadow-[var(--shadow-xs)] group-hover:text-[var(--brand)]"
                     }`}
                   >

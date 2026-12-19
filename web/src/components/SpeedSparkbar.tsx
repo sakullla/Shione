@@ -214,79 +214,17 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
     : baseBotOpacity;
 
   // Flat 0- or 1-sample -> proportional smooth horizon waveform.
-  if (data.kind === "flat") {
+  if (data.kind === "empty") {
+    return <span className="text-xs text-[var(--muted)]">{t("无采样")}</span>;
+  }
+  if (data.kind === "single") {
     const pt = data.points[0];
-    const flatCell = getSpeedCell(scales, pt.mbps);
-    const barColor = flatCell.bar;
-    const topColor = flatCell.barTop;
-    const hFrac = speedHeightFrac(pt.mbps, refMax);
-    const lineY = Math.max(topPad, bottomY - plotH * hFrac);
-    const isHovered = interactive && activeIdx !== null;
-    const singleLabel =
-      Array.isArray(measurement?.samples) && measurement.samples.length === 1
-        ? `${pt.sec}s · ${formatSpeed(pt.mbps, speedUnit)}`
-        : `${t("平均")} ${formatSpeed(data.avgMbps, speedUnit)}`;
-    const fillId = `sp-flat-${uid}`;
-
-    const tooltipPosClass =
-      tooltipPlacement === "bottom" ? "top-full mt-1.5" : "bottom-full mb-1.5";
-
     return (
-      <div
-        className={`relative inline-flex select-none items-center rounded-lg border border-[var(--line)]/80 bg-[var(--surface-2)]/45 ${
-          compact ? "h-[30px] w-full" : "h-[28px] w-[124px]"
-        } ${interactive ? "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]" : ""} ${className}`}
-        tabIndex={interactive ? 0 : undefined}
-        role={interactive ? "group" : undefined}
-        aria-label={singleLabel}
-        title={interactive ? undefined : singleLabel}
-        onMouseEnter={interactive ? () => setActiveIdx(0) : undefined}
-        onMouseLeave={interactive ? () => setActiveIdx(null) : undefined}
-        onFocus={interactive ? () => setActiveIdx(0) : undefined}
-        onBlur={interactive ? () => setActiveIdx(null) : undefined}
-      >
-        <svg
-          viewBox={`0 0 ${svgW} ${svgH}`}
-          preserveAspectRatio="none"
-          className="h-full w-full overflow-hidden rounded-[7px]"
-          aria-hidden="true"
-        >
-          <defs>
-            <linearGradient id={fillId} x1="0" y1="0" x2="0" y2="1">
-              <stop
-                offset="0%"
-                stopColor={barColor}
-                stopOpacity={isHovered ? Math.min(0.75, fillTopOpacity + 0.12) : fillTopOpacity}
-              />
-              <stop offset="100%" stopColor={barColor} stopOpacity={fillBotOpacity} />
-            </linearGradient>
-          </defs>
-          <rect
-            x={0}
-            y={lineY}
-            width={svgW}
-            height={Math.max(1, bottomY - lineY)}
-            fill={`url(#${fillId})`}
-          />
-          <line
-            x1={0}
-            y1={lineY}
-            x2={svgW}
-            y2={lineY}
-            stroke={topColor}
-            strokeWidth={1.75}
-            vectorEffect="non-scaling-stroke"
-          />
-        </svg>
-
-        {isHovered && (
-          <div
-            className={`pointer-events-none absolute left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-lg border border-[var(--line-strong)] bg-[var(--surface-elevated)] px-2 py-1 text-[11px] font-medium text-[var(--ink)] shadow-[var(--shadow-md)] tabular-nums ${tooltipPosClass}`}
-          >
-            {singleLabel}
-          </div>
-        )}
-      </div>
+      <span className="inline-flex items-center gap-2 text-xs tabular-nums text-[var(--ink)]">
+        <span aria-hidden="true" className="h-2 w-2 rounded-full"
+          style={{ backgroundColor: getSpeedCell(scales, pt.mbps).barTop }} />
+        {t("单次采样")} · {formatSpeedCompact(pt.mbps, speedUnit)}
+      </span>
     );
   }
 
@@ -294,7 +232,8 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
   const bars = data.points;
   const n = bars.length;
   const plotPts: PlotPoint[] = bars.map((pt, i) => {
-    const x = n > 1 ? (i / (n - 1)) * svgW : 0;
+    const duration = bars[n - 1].sec - bars[0].sec;
+    const x = (duration > 0 ? (pt.sec - bars[0].sec) / duration : i / (n - 1)) * svgW;
     const hFrac = speedHeightFrac(pt.mbps, refMax);
     const y =
       pt.mbps <= 0 ? bottomY - 1 : Math.max(topPad, bottomY - plotH * hFrac);
@@ -303,7 +242,14 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
     return { x, y, pt, tier, cell };
   });
 
-  const { linePath, areaPath } = buildSmoothPaths(plotPts, bottomY);
+  const segments: PlotPoint[][] = [];
+  for (const pt of plotPts) {
+    if (!segments.length || pt.pt.breakBefore) segments.push([]);
+    segments[segments.length - 1].push(pt);
+  }
+  const paths = segments.map(segment => buildSmoothPaths(segment, bottomY));
+  const linePath = paths.map(p => p.linePath).join(" ");
+  const areaPath = paths.map(p => p.areaPath).join(" ");
   const clampedActiveIdx =
     activeIdx !== null && activeIdx >= 0 && activeIdx < n ? activeIdx : null;
   const activePlot =
@@ -323,7 +269,8 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
   const handlePointer = (clientX: number, rect: DOMRect) => {
     if (rect.width <= 0 || n === 0) return;
     const rel = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    const idx = Math.round(rel * (n - 1));
+    const idx = plotPts.reduce((best, pt, i) =>
+      Math.abs(pt.x - rel * svgW) < Math.abs(plotPts[best].x - rel * svgW) ? i : best, 0);
     setActiveIdx(Math.max(0, Math.min(n - 1, idx)));
   };
 

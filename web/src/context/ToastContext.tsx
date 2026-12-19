@@ -196,7 +196,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
               className={
                 confirmState.opts.danger
                   ? "h-[2.5px] w-full bg-[var(--bad)]"
-                  : "prism-ribbon"
+                  : "bg-[var(--brand)]"
               }
             />
             <div className="p-5 sm:p-6">

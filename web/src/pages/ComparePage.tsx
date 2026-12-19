@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowLeftRight,
@@ -113,8 +113,13 @@ export function ComparePage({
       .catch(() => setHistoryTasks([]));
   }, [activeGroup]);
 
+  const pairRequest = useRef(0);
   const loadPair = useCallback(async () => {
+    const request = ++pairRequest.current;
+    setResultA(null);
+    setResultB(null);
     if (!taskAId || !taskBId) {
+      setLoading(false);
       setStatusA(null);
       setStatusB(null);
       setResultA(null);
@@ -131,6 +136,7 @@ export function ComparePage({
         api<TaskStatus>(`/v1/tasks/${encodeURIComponent(taskBId)}`),
         api<TaskResult>(`/v1/tasks/${encodeURIComponent(taskBId)}/result`),
       ]);
+      if (request !== pairRequest.current) return;
       setStatusA(sA);
       setResultA(rA);
       setStatusB(sB);
@@ -138,9 +144,9 @@ export function ComparePage({
       setBackendA(rA.backends?.[0] || "");
       setBackendB(rB.backends?.[0] || "");
     } catch (e) {
-      setError(e instanceof Error ? e.message : t("加载对比任务数据失败。"));
+      if (request === pairRequest.current) setError(e instanceof Error ? e.message : t("加载对比任务数据失败。"));
     } finally {
-      setLoading(false);
+      if (request === pairRequest.current) setLoading(false);
     }
   }, [taskAId, taskBId]);
 
@@ -576,7 +582,7 @@ export function ComparePage({
                                 </span>
                               )}
                             </td>
-                            <td className="px-3 py-2.5">{diffBadge(row.diffKind)}</td>
+                            <td className="px-3 py-2.5">{row.ambiguous ? <Badge tone="warn">{t("同名未匹配")}</Badge> : diffBadge(row.diffKind)}</td>
                             <td className="px-3 py-2.5 tabular-nums">
                               <div className="text-[var(--ink-2)]">
                                 {row.a?.latencyMs !== null && row.a?.latencyMs !== undefined

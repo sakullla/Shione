@@ -161,7 +161,7 @@ export function SpeedChart({
     keyPrefix: string
   ) => {
     const n = series.points.length;
-    if (n === 0) return null;
+    if (n <= 1) return null;
     const baselineY = PLOT.y + PLOT.height;
     const baseSlotW =
       n === 1 ? Math.min(48, PLOT.width * 0.25) : PLOT.width / Math.max(n, 2);
@@ -443,6 +443,13 @@ export function SpeedChart({
                   strokeLinejoin="round"
                 />
               )}
+              {dlGeom.coords.map((point, i, coords) =>
+                coords.length > 1 &&
+                (!i || point.sec - coords[i - 1].sec > 1.5) &&
+                (i === coords.length - 1 || coords[i + 1].sec - point.sec > 1.5)
+                  ? <circle key={i} cx={point.x} cy={point.y} r="3" fill="var(--brand)" />
+                  : null
+              )}
               {dlPeakPt && (
                 <circle
                   cx={
@@ -485,6 +492,13 @@ export function SpeedChart({
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
+              )}
+              {ulGeom.coords.map((point, i, coords) =>
+                coords.length > 1 &&
+                (!i || point.sec - coords[i - 1].sec > 1.5) &&
+                (i === coords.length - 1 || coords[i + 1].sec - point.sec > 1.5)
+                  ? <circle key={i} cx={point.x} cy={point.y} r="3" fill="var(--ok)" />
+                  : null
               )}
               {ulPeakPt && (
                 <circle

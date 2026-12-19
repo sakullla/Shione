@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -51,7 +51,6 @@ import { BackendSelectorBar } from "@/components/workbench/BackendSelectorBar";
 import { TestItemsBar } from "@/components/workbench/TestItemsBar";
 import { AdvancedDrawer } from "@/components/workbench/AdvancedDrawer";
 import { RecentTasksBar } from "@/components/workbench/RecentTasksBar";
-import { StarGlint } from "@/components/AnimeVisuals";
 import { FlagText } from "@/components/FlagText";
 import type {
   BackendDispatchMode,
@@ -102,6 +101,7 @@ export function WorkbenchPage({
 }) {
   const {
     account,
+    groups,
     activeGroup,
     canManageGroup,
     continuationId,
@@ -277,7 +277,16 @@ export function WorkbenchPage({
     setEphemeral(false);
   }, []);
 
+  const workspaceRequest = useRef(0);
+  const previewRequest = useRef(0);
+  const launchLock = useRef(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+
   const loadData = useCallback(async () => {
+    const request = ++workspaceRequest.current;
+    previewRequest.current++;
+    setPreviewing(false);
+    setUnconfirmed(false);
     setLoading(true);
     setLoadError("");
     setLoadedDraft(null);
@@ -302,6 +311,7 @@ export function WorkbenchPage({
           tasks: [],
         })),
       ]);
+      if (request !== workspaceRequest.current) return;
       setCatalog(cat);
       setRecentTasks((tasksRes.tasks || []).slice(0, 5));
 
@@ -316,12 +326,14 @@ export function WorkbenchPage({
         const resolved = await api<{ resource: PreviewResponse }>(
           `/v1/workspace/draft/${encodeURIComponent(draftKey)}`
         );
+        if (request !== workspaceRequest.current) return;
         setLoadedDraft(resolved.resource);
       } else if (ruleKey) {
         resetFilterAndParamOverrides();
         const resolved = await api<{ resource: Rule }>(
           `/v1/workspace/rule/${encodeURIComponent(ruleKey)}`
         );
+        if (request !== workspaceRequest.current) return;
         applyRuleToState(resolved.resource, cat);
       } else if (initial.activeRuleId) {
         const matchedRule = (cat.rules || []).find(
@@ -348,16 +360,21 @@ export function WorkbenchPage({
         setSortBy(initial.sortBy);
       }
     } catch (err) {
+      if (request !== workspaceRequest.current) return;
       setLoadError(
         err instanceof Error ? err.message : t("无法加载测速工作台数据。")
       );
     } finally {
-      setLoading(false);
+      if (request === workspaceRequest.current) setLoading(false);
     }
   }, [activeGroup, applyRuleToState, draftKey, resetFilterAndParamOverrides, ruleKey]);
 
   useEffect(() => {
     loadData();
+    return () => {
+      workspaceRequest.current++;
+      previewRequest.current++;
+    };
   }, [loadData]);
 
   // Derived states
@@ -519,6 +536,13 @@ export function WorkbenchPage({
     ]
   );
 
+  useEffect(() => {
+    if (!launchError) return;
+    document.getElementById("workbench-feedback")?.scrollIntoView({ block: "nearest" });
+  }, [launchError]);
+
+  const latestConfigKey = useRef(currentConfigKey);
+  latestConfigKey.current = currentConfigKey;
   const previewStale = Boolean(preview && previewConfigKey !== currentConfigKey);
 
   const previewProtocols = useMemo(() => {
@@ -768,6 +792,8 @@ export function WorkbenchPage({
   }
 
   function clearPreview() {
+    previewRequest.current++;
+    setPreviewing(false);
     setPreview(null);
     setPreviewConfigKey("");
     setPreviewSearch("");
@@ -807,12 +833,14 @@ export function WorkbenchPage({
   async function fetchSubInfo() {
     const raw = inputText.trim();
     if (!raw || !inputSummary.isHTTPURL) return;
+    const request = workspaceRequest.current;
     setSubInfoLoading(true);
     try {
       const res = await apiPost<SubInfoResponse>("/v1/subinfo", {
         url: raw,
         group_id: activeGroup || undefined,
       });
+      if (request !== workspaceRequest.current || latestConfigKey.current !== currentConfigKey) return;
       if (res.available && res.subscription_info) {
         setSubInfo(res.subscription_info);
         setSubInfoSource(res.source || "");
@@ -833,6 +861,8 @@ export function WorkbenchPage({
   }
 
   async function runPreview() {
+    if (previewing || launchLock.current) return;
+    const request = ++previewRequest.current;
     const err = validateBeforeRequest();
     if (err) {
       setLaunchError(err);
@@ -852,6 +882,7 @@ export function WorkbenchPage({
         params: currentParams,
         per_node_limit: currentPerNodeLimit,
       });
+      if (request !== previewRequest.current || latestConfigKey.current !== currentConfigKey) return;
       setPreview(res);
       setPreviewConfigKey(currentConfigKey);
       if (res.subscription_info) {
@@ -879,6 +910,7 @@ export function WorkbenchPage({
         toast(t("预览完成：匹配 {0} 个节点。", res.filtered), "ok");
       }
     } catch (e) {
+      if (request !== previewRequest.current || latestConfigKey.current !== currentConfigKey) return;
       if (e instanceof ApiError && e.code === "item_not_available") {
         const unavailIds = extractUnavailableItems(e.data);
         setLaunchError(formatUnavailableItemsMessage(unavailIds, itemLabelsById));
@@ -891,11 +923,27 @@ export function WorkbenchPage({
         );
       }
     } finally {
-      setPreviewing(false);
+      if (request === previewRequest.current) setPreviewing(false);
     }
   }
 
   async function startTest() {
+    if (launchLock.current) return;
+    launchLock.current = true;
+    try {
+      if (unconfirmed && !await confirm({
+        title: t("上次提交结果未知"),
+        message: t("请先检查任务历史。重复提交会创建新任务并再次消耗额度。"),
+        confirmText: t("重新提交"),
+      })) return;
+      await submitTest();
+    } finally {
+      launchLock.current = false;
+    }
+  }
+
+  async function submitTest() {
+    const request = workspaceRequest.current;
     const err = validateBeforeRequest();
     if (err) {
       setLaunchError(err);
@@ -949,6 +997,9 @@ export function WorkbenchPage({
 
     setLaunchError("");
     setDiagnostics(null);
+    if (latestConfigKey.current !== currentConfigKey) return;
+    previewRequest.current++;
+    setPreviewing(false);
     setSubmitting(true);
     try {
       const payload: Record<string, unknown> = {
@@ -974,11 +1025,21 @@ export function WorkbenchPage({
         "/v1/tasks",
         payload
       );
+      if (request !== workspaceRequest.current) return;
       clearContinuation();
       toast(t("测试任务已启动。"), "ok");
       navigateTo(`task/${encodeURIComponent(created.task_id)}`);
     } catch (e) {
+      if (request !== workspaceRequest.current) return;
       if (e instanceof ApiError) {
+        if (e.status === 0 || e.status === 504) {
+          setUnconfirmed(true);
+          setLaunchError(t("上次提交结果未知"));
+          const query = activeGroup ? "?group_id=" + encodeURIComponent(activeGroup) : "";
+          const latest = await api<{ tasks: TaskStatus[] }>("/v1/tasks" + query).catch(() => null);
+          if (latest && request === workspaceRequest.current) setRecentTasks((latest.tasks || []).slice(0, 5));
+          return;
+        }
         if (e.code === "item_not_available") {
           const unavailIds = extractUnavailableItems(e.data);
           setLaunchError(
@@ -1382,11 +1443,10 @@ export function WorkbenchPage({
           />
         </div>
       ) : (
-        /* Modern Anime Asymmetric Dual-Column Command Deck */
+        /* Configuration and launch summary */
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_336px] lg:items-start xl:grid-cols-[minmax(0,1fr)_364px]">
           {/* Left Primary Configuration Deck */}
           <div className="card-surface relative overflow-hidden rounded-2xl">
-            <div aria-hidden="true" className="prism-ribbon opacity-90" />
 
             {/* Step 01: High-focus Proxy Node Source Input */}
             <div id="wb-step-source">
@@ -1492,7 +1552,7 @@ export function WorkbenchPage({
 
           {/* Optional Diagnostics / Non-Blocking Preview / Advanced Drawer */}
           {(launchError || preview || advancedOpen) && (
-            <div className="space-y-4 border-t border-[var(--line)] bg-[var(--surface-2)]/28 p-5 sm:p-6">
+            <div id="workbench-feedback" className="scroll-mt-24 space-y-4 border-t border-[var(--line)] bg-[var(--surface-2)]/28 p-5 sm:p-6">
               {/* Inline Launch Error & Structured Diagnostics */}
               {launchError && (() => {
                 const diagUnavailable = Array.isArray(diagnostics?.unavailable)
@@ -1958,32 +2018,32 @@ export function WorkbenchPage({
 
           {/* Right Sticky Mission Launch Console & Live Recent Tasks */}
           <aside className="space-y-4 lg:sticky lg:top-20">
-            <div className="card-surface hud-frame overflow-hidden rounded-2xl">
-              <div aria-hidden="true" className="prism-ribbon opacity-95" />
+            <div className="card-surface overflow-hidden rounded-2xl">
               <div className="p-4 sm:p-5">
                 {/* Console Header */}
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="inline-flex items-center gap-1 rounded-md border border-[var(--brand-line)] bg-[var(--brand-soft)] px-2 py-0.5 font-mono text-[10px] font-bold tracking-wider text-[var(--brand-ink)]">
-                      <StarGlint className="h-2.5 w-2.5" />
-                      LAUNCH DECK
-                    </span>
-                    <span className="text-sm font-bold tracking-tight text-[var(--ink)]">
-                      {t("任务发射台")}
-                    </span>
+                    <h2 className="text-base font-semibold text-[var(--ink)]">
+                      {t("本次测试")}
+                    </h2>
                   </div>
                   <Badge dot tone={missionReady ? "ok" : needsBackendPick ? "warn" : "neutral"}>
                     {missionReady ? t("就绪") : t("待配置")}
                   </Badge>
                 </div>
 
-                {/* Interactive Pre-Flight Telemetry Checklist */}
+                <div className="mt-2 flex min-w-0 items-start justify-between gap-2 text-xs text-[var(--muted)]">
+                  <span>{t("资源空间")}</span>
+                  <strong className="min-w-0 break-words text-right text-[var(--ink)]">
+                    {activeGroup ? (groups.find(g => g.id === activeGroup)?.name || t("群共享空间")) : t("个人空间")}
+                  </strong>
+                </div>
                 <div className="mt-4 divide-y divide-[var(--line)]/60 rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/42 px-2 py-1 text-xs">
                   <button
                     type="button"
                     onClick={() => {
                       const el = document.getElementById("wb-step-source");
-                      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+                      el?.scrollIntoView({ block: "center" });
                       el?.querySelector("textarea")?.focus();
                     }}
                     className="flex w-full items-center justify-between gap-2 rounded-xl px-2 py-2 text-left transition-colors hover:bg-[var(--surface)]/65"
@@ -2019,7 +2079,7 @@ export function WorkbenchPage({
                     onClick={() => {
                       document
                         .getElementById("wb-step-backend")
-                        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                        ?.scrollIntoView({ block: "center" });
                     }}
                     className="flex w-full items-center justify-between gap-2 rounded-xl px-2 py-2 text-left transition-colors hover:bg-[var(--surface)]/65"
                   >
@@ -2049,7 +2109,7 @@ export function WorkbenchPage({
                     onClick={() => {
                       document
                         .getElementById("wb-step-items")
-                        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                        ?.scrollIntoView({ block: "center" });
                     }}
                     className="flex w-full items-center justify-between gap-2 rounded-xl px-2 py-2 text-left transition-colors hover:bg-[var(--surface)]/65"
                   >
@@ -2092,6 +2152,12 @@ export function WorkbenchPage({
                   )}
                 </div>
 
+                {unconfirmed && (
+                  <div role="alert" className="mt-3 space-y-1 rounded-lg bg-[var(--warn-soft)] p-3 text-xs text-[var(--warn)]">
+                    <p>{t("请先检查任务历史。重复提交会创建新任务并再次消耗额度。")}</p>
+                    <a className="font-semibold underline underline-offset-2" href="#history">{t("任务历史")}</a>
+                  </div>
+                )}
                 {/* Primary Launch & Preview Actions */}
                 <div className="mt-4 space-y-2.5">
                   <button
@@ -2107,7 +2173,7 @@ export function WorkbenchPage({
                       <Play className="h-4 w-4 fill-current" />
                     )}
                     <span>
-                      {needsBackendPick ? t("请先选择测速后端") : t("开始测试")}
+                      {submitting ? t("正在提交…") : needsBackendPick ? t("请先选择测速后端") : unconfirmed ? t("重新提交") : t("开始测试")}
                     </span>
                     {!needsBackendPick && !submitting && (
                       <kbd

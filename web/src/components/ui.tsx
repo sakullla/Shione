@@ -20,7 +20,6 @@ import {
   X,
 } from "lucide-react";
 import { t } from "@/i18n";
-import { StarGlint } from "@/components/AnimeVisuals";
 import { formatBytes, GiB, MiB, type Tone } from "@/lib/format";
 import type { GroupLimits } from "@/types/api";
 
@@ -250,7 +249,7 @@ export function Toggle({
         onClick={() => !disabled && onChange(!checked)}
         className={`relative mt-0.5 inline-flex h-5.5 w-10 shrink-0 items-center rounded-full border transition-all duration-200 ${
           checked
-            ? "border-transparent bg-[var(--brand)] shadow-[0_2px_8px_-2px_var(--brand-glow)]"
+            ? "border-transparent bg-[var(--brand)]"
             : "border-[var(--line-strong)] bg-[var(--surface-3)]"
         }`}
       >
@@ -350,6 +349,25 @@ export function useOverlayLayer({
       overlayEscapeListenerBound = true;
     }
 
+    // The uppermost dialog owns keyboard navigation until it closes.
+    const trapTab = (event: KeyboardEvent) => {
+      if (event.key !== "Tab" || event.defaultPrevented ||
+          overlayEscapeStack.at(-1)?.id !== entryId) return;
+      const panel = containerRef?.current;
+      if (!panel) return;
+      const targets = Array.from(panel.querySelectorAll<HTMLElement>(
+        'button, a[href], input, select, textarea, [tabindex]'
+      )).filter(el => el.tabIndex >= 0 && !el.matches(":disabled, [inert] *") &&
+        el.getClientRects().length && getComputedStyle(el).visibility !== "hidden");
+      const active = document.activeElement;
+      const outside = !active || active === panel || !panel.contains(active);
+      if (!targets.length || outside ||
+          (event.shiftKey ? active === targets[0] : active === targets.at(-1))) {
+        event.preventDefault();
+        ((event.shiftKey ? targets.at(-1) : targets[0]) || panel).focus();
+      }
+    };
+    window.addEventListener("keydown", trapTab);
     let focusRaf = 0;
     if (autoFocusContainer) {
       focusRaf = window.requestAnimationFrame(() => {
@@ -363,6 +381,7 @@ export function useOverlayLayer({
     }
 
     return () => {
+      window.removeEventListener("keydown", trapTab);
       if (focusRaf) window.cancelAnimationFrame(focusRaf);
       const idx = overlayEscapeStack.findIndex((e) => e.id === entryId);
       if (idx >= 0) overlayEscapeStack.splice(idx, 1);
@@ -429,10 +448,9 @@ export function Modal({
         aria-modal="true"
         aria-label={title}
         tabIndex={-1}
-        className={`panel-elevated modal-enter flex max-h-[90vh] w-full flex-col overflow-hidden rounded-2xl focus:outline-none ${widthClass}`}
+        className={`panel-elevated modal-enter flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-2xl focus:outline-none ${widthClass}`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div aria-hidden="true" className="prism-ribbon shrink-0 opacity-90" />
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--line)] px-5 py-4 sm:px-6">
           <div className="min-w-0">
             <h2 className="break-words text-base font-semibold tracking-tight text-[var(--ink)]">
@@ -535,7 +553,6 @@ export function Drawer({
         } border-y-0 ${widthClass} ${className}`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div aria-hidden="true" className="prism-ribbon shrink-0 opacity-90" />
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--line)] px-5 py-4 sm:px-6">
           <div className="min-w-0 flex-1">
             <div className="break-words text-base font-semibold tracking-tight text-[var(--ink)]">
@@ -1236,7 +1253,7 @@ export function MetricStat({
     tone === "brand" || tone === "info"
       ? {
           width: `${clampedProgress}%`,
-          background: "linear-gradient(90deg, var(--brand), var(--brand-2))",
+          background: "var(--brand)",
         }
       : { width: `${clampedProgress}%` };
 
@@ -1248,7 +1265,7 @@ export function MetricStat({
         : tone === "bad"
           ? "bg-[var(--bad)]"
           : tone === "brand" || tone === "info"
-            ? "prism-ribbon"
+            ? "bg-[var(--brand)]"
             : "bg-[var(--line-strong)]";
 
   return (
@@ -1328,11 +1345,10 @@ export function EmptyState({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="card-surface anime-grid-bg hud-frame flex flex-col items-center justify-center rounded-2xl border-dashed border-[var(--line-strong)] px-6 py-12 text-center shadow-none">
+    <div className="card-surface flex flex-col items-center justify-center rounded-2xl border-dashed border-[var(--line-strong)] px-6 py-12 text-center shadow-none">
       {icon && (
-        <div className="relative mb-4 flex h-13 w-13 items-center justify-center rounded-2xl border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand)] shadow-[0_4px_16px_-6px_var(--brand-glow)]">
+        <div className="relative mb-4 flex h-13 w-13 items-center justify-center rounded-2xl border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand)]">
           {icon}
-          <StarGlint className="absolute -right-1.5 -top-1.5 h-3.5 w-3.5 text-[var(--brand-2)]" />
         </div>
       )}
       <h3 className="text-[15px] font-bold tracking-tight text-[var(--ink)]">

@@ -1,5 +1,5 @@
 // Pure dual-task historical comparison engine (Task A baseline vs Task B target).
-// Zero app imports so `node --test src/lib/*.test.ts` runs it directly.
+import { extractPeakSpeedMbps } from "./speedUnit.ts";
 
 export interface CompareMeasurementLike {
   node_id: string;
@@ -11,7 +11,10 @@ export interface CompareMeasurementLike {
   has_value: boolean;
   value: number;
   service_region?: string;
+  samples?: { offset: number; value: number }[];
   stats?: {
+    peak?: number;
+    max?: number;
     loss_percent?: number;
   } | null;
 }
@@ -53,7 +56,9 @@ export interface NodeSnapshotMetrics {
   healthy: boolean;
   latencyMs: number | null;
   downloadMbps: number | null;
+  downloadPeakMbps: number | null;
   uploadMbps: number | null;
+  uploadPeakMbps: number | null;
   lossPercent: number | null;
   unlocks: string[];
   unlockRegions: Record<string, string>;
@@ -61,6 +66,7 @@ export interface NodeSnapshotMetrics {
 
 export interface TaskCompareRow {
   matchKey: string;
+  ambiguous?: boolean;
   orderIdx: number;
   name: string;
   protocol: string;
@@ -184,7 +190,9 @@ function extractNodeMetrics<M extends CompareMeasurementLike>(
     let latencyPriority = 99;
     let lossPriority = 99;
     let downloadMbps: number | null = null;
+    let downloadPeakMbps: number | null = null;
     let uploadMbps: number | null = null;
+    let uploadPeakMbps: number | null = null;
     let lossPercent: number | null = null;
     const unlocks: string[] = [];
     const unlockRegions: Record<string, string> = {};
@@ -243,11 +251,13 @@ function extractNodeMetrics<M extends CompareMeasurementLike>(
           (m.kind === "bandwidth" && m.item_id.includes("download"))
         ) {
           downloadMbps = toMbps(m.value, m.unit);
+          downloadPeakMbps = extractPeakSpeedMbps(m);
         } else if (
           m.item_id === "bandwidth.upload" ||
           (m.kind === "bandwidth" && m.item_id.includes("upload"))
         ) {
           uploadMbps = toMbps(m.value, m.unit);
+          uploadPeakMbps = extractPeakSpeedMbps(m);
         }
       }
 
@@ -274,7 +284,9 @@ function extractNodeMetrics<M extends CompareMeasurementLike>(
         healthy,
         latencyMs,
         downloadMbps,
+        downloadPeakMbps,
         uploadMbps,
+        uploadPeakMbps,
         lossPercent,
         unlocks,
         unlockRegions,
@@ -355,6 +367,15 @@ export function buildTaskComparison<M extends CompareMeasurementLike>(
   const listA = rekey(snapA.ordered);
   const listB = rekey(snapB.ordered);
 
+  // Name-only duplicates cannot be matched by occurrence order after a reorder.
+  const ambiguousKeys = new Set<string>();
+  for (const list of [listA, listB]) {
+    const seen = new Set<string>();
+    for (const { baseKey } of list) {
+      if (seen.has(baseKey)) ambiguousKeys.add(baseKey);
+      seen.add(baseKey);
+    }
+  }
   const mapB = new Map<string, NodeSnapshotMetrics>();
   for (const entry of listB) {
     mapB.set(entry.uniqueKey, entry.metrics);
@@ -436,12 +457,20 @@ export function buildTaskComparison<M extends CompareMeasurementLike>(
   };
 
   for (const entryA of listA) {
+    if (ambiguousKeys.has(entryA.baseKey)) {
+      rows.push({ ...buildRow("a:" + entryA.uniqueKey, entryA.metrics, null), ambiguous: true });
+      continue;
+    }
     const matchB = mapB.get(entryA.uniqueKey) || null;
     if (matchB) consumedB.add(entryA.uniqueKey);
     rows.push(buildRow(entryA.uniqueKey, entryA.metrics, matchB));
   }
 
   for (const entryB of listB) {
+    if (ambiguousKeys.has(entryB.baseKey)) {
+      rows.push({ ...buildRow("b:" + entryB.uniqueKey, null, entryB.metrics), ambiguous: true });
+      continue;
+    }
     if (consumedB.has(entryB.uniqueKey)) continue;
     rows.push(buildRow(entryB.uniqueKey, null, entryB.metrics));
   }
@@ -481,6 +510,7 @@ export function buildTaskComparison<M extends CompareMeasurementLike>(
   let changedCount = 0;
   let unchangedCount = 0;
   for (const r of rows) {
+    if (r.ambiguous) continue;
     if (r.a && r.b) matchedCount++;
     if (r.diffKind === "added") addedCount++;
     else if (r.diffKind === "removed") removedCount++;
@@ -492,12 +522,12 @@ export function buildTaskComparison<M extends CompareMeasurementLike>(
   const avgLatencyB = roundNum(avg(latB), 1);
   const avgDownA = roundNum(avg(downA), 2);
   const avgDownB = roundNum(avg(downB), 2);
-  const peakDownA = roundNum(peak(downA), 2);
-  const peakDownB = roundNum(peak(downB), 2);
+  const peakDownA = roundNum(peak(listA.flatMap(({ metrics }) => metrics.downloadPeakMbps ?? [])), 2);
+  const peakDownB = roundNum(peak(listB.flatMap(({ metrics }) => metrics.downloadPeakMbps ?? [])), 2);
   const avgUpA = roundNum(avg(upA), 2);
   const avgUpB = roundNum(avg(upB), 2);
-  const peakUpA = roundNum(peak(upA), 2);
-  const peakUpB = roundNum(peak(upB), 2);
+  const peakUpA = roundNum(peak(listA.flatMap(({ metrics }) => metrics.uploadPeakMbps ?? [])), 2);
+  const peakUpB = roundNum(peak(listB.flatMap(({ metrics }) => metrics.uploadPeakMbps ?? [])), 2);
 
   return {
     backendA,

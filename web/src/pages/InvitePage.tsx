@@ -1262,6 +1262,9 @@ export function InvitePage({
           claimExpiresAt: claimExp,
         });
         setInvite(null);
+      } else if (err instanceof ApiError && (err.status === 0 || err.status === 504)) {
+        setPreviewError(t("上次提交结果未知，正在核对邀请状态。"));
+        await loadInvite({ silent: true });
       } else if (err instanceof ApiError) {
         const embeddedPreview =
           extractPreviewFromSubmitError<InvitePreviewResponse>(err.data);
@@ -1510,6 +1513,11 @@ export function InvitePage({
       : invite.preset?.items || [];
 
   const bottomActionBar = (
+    <div className="min-w-0">
+      <p className="mb-2 break-words text-xs text-[var(--muted)]">
+        {invite.group_title || t("群共享空间")} · {invite.quota_label}
+        {invite.require_confirm && <> · {t("等待发起人确认后开测")}</>}
+      </p>
     <div className="flex items-center gap-2.5">
       <button
         type="button"
@@ -1540,6 +1548,7 @@ export function InvitePage({
         )}
         <span className="truncate">{primaryLabel}</span>
       </button>
+    </div>
     </div>
   );
 

@@ -90,11 +90,12 @@ export interface SpeedSampleMeasurementLike {
 }
 
 export interface SpeedSamplePoint {
+  breakBefore?: boolean;
   sec: number;
   mbps: number;
 }
 
-export type SpeedSparkKind = "status" | "zero" | "flat" | "bars";
+export type SpeedSparkKind = "status" | "zero" | "empty" | "single" | "bars";
 
 export interface NormalizedSpeedSparkData {
   kind: SpeedSparkKind;
@@ -272,7 +273,7 @@ export function extractAvgSpeedMbps(
 /**
  * extractPeakSpeedMbps extracts the peak bandwidth speed (in internal Mbps)
  * following the canonical priority matching internal/report/speed_series.go:
- * Stats.Peak (>0) -> Stats.Max (>0) -> max(Samples) (>0) -> Value.
+ * Stats.Peak (>0) -> Stats.Max (>0) -> max(valid Samples), including a measured zero. An average alone has no peak.
  */
 export function extractPeakSpeedMbps(
   m?: SpeedSampleMeasurementLike | null
@@ -294,24 +295,12 @@ export function extractPeakSpeedMbps(
       return rawValueToMbps(m.stats.max, m.unit);
     }
   }
-  let samplePeak = 0;
-  if (Array.isArray(m.samples)) {
-    for (const s of m.samples) {
-      if (!s || typeof s.value !== "number" || !Number.isFinite(s.value)) {
-        continue;
-      }
-      const mbps = rawValueToMbps(s.value, m.unit);
-      if (mbps > samplePeak) samplePeak = mbps;
-    }
+  let samplePeak: number | null = null;
+  for (const sample of m.samples ?? []) {
+    if (!sample || !Number.isFinite(sample.value) || sample.value < 0) continue;
+    samplePeak = Math.max(samplePeak ?? 0, rawValueToMbps(sample.value, m.unit));
   }
-  if (samplePeak > 0) return samplePeak;
-  if (m.has_value && typeof m.value === "number" && Number.isFinite(m.value)) {
-    return rawValueToMbps(m.value, m.unit);
-  }
-  if (Array.isArray(m.samples) && m.samples.length > 0) {
-    return 0;
-  }
-  return null;
+  return samplePeak;
 }
 
 function sampleOffsetToSec(offset: number, fallbackIdx: number): number {
@@ -388,7 +377,7 @@ export function normalizeSpeedSparkData(
   if (Array.isArray(m.samples)) {
     for (let i = 0; i < m.samples.length; i++) {
       const s = m.samples[i];
-      if (!s || typeof s.value !== "number" || !Number.isFinite(s.value)) {
+      if (!s || typeof s.value !== "number" || !Number.isFinite(s.value) || s.value < 0) {
         continue;
       }
       rawPoints.push({
@@ -406,45 +395,31 @@ export function normalizeSpeedSparkData(
   for (const p of rawPoints) {
     if (p.mbps > samplePeak) samplePeak = p.mbps;
   }
-  const peakMbps = extractPeakSpeedMbps(m) ?? Math.max(samplePeak, avgMbps);
-
-  // Edge Case 1: All-zero speed (0 avg and all 0 samples) -> quiet zero baseline.
-  if (avgMbps <= 0 && samplePeak <= 0 && peakMbps <= 0) {
+  const peakMbps = extractPeakSpeedMbps(m) ?? 0;
+  if (rawPoints.length <= 1 || samplePeak === 0) {
     return {
-      kind: "zero",
+      kind: !rawPoints.length ? "empty" : rawPoints.length === 1 ? "single" : "zero",
       status: "success",
       points: rawPoints,
-      avgMbps: 0,
-      peakMbps: 0,
-      scaleMaxMbps: 0,
-    };
-  }
-
-  // Edge Case 2: 0 or 1 sample with positive speed -> full-width smooth color ribbon.
-  if (rawPoints.length <= 1) {
-    const eff =
-      rawPoints.length === 1 && rawPoints[0].mbps > 0
-        ? rawPoints[0].mbps
-        : avgMbps > 0
-          ? avgMbps
-          : peakMbps;
-    const flatPoint: SpeedSamplePoint =
-      rawPoints.length === 1
-        ? { sec: rawPoints[0].sec, mbps: eff }
-        : { sec: 1, mbps: eff };
-    const effectivePeak = Math.max(peakMbps, eff);
-    return {
-      kind: "flat",
-      status: "success",
-      points: [flatPoint],
-      avgMbps: avgMbps > 0 ? avgMbps : eff,
-      peakMbps: effectivePeak,
-      scaleMaxMbps: Math.max(effectivePeak, 1e-6),
+      avgMbps,
+      peakMbps,
+      scaleMaxMbps: Math.max(samplePeak, avgMbps),
     };
   }
 
   // Multi-sample heatmap bar series (N >= 2).
+  // Retain actual sample times at discontinuities before reducing dense data.
   const bars = downsampleSpeedPoints(rawPoints, maxBars);
+  for (let i = 1; i < bars.length; i++) {
+    const start = Math.floor((i - 1) * rawPoints.length / bars.length);
+    const end = Math.min(rawPoints.length, Math.floor((i + 1) * rawPoints.length / bars.length));
+    for (let j = start + 1; j < end; j++) {
+      if (rawPoints[j].sec - rawPoints[j - 1].sec > 1.5) {
+        bars[i] = { ...bars[i], breakBefore: true };
+        break;
+      }
+    }
+  }
   const scaleMaxMbps = Math.max(samplePeak, avgMbps, 1e-6);
   return {
     kind: "bars",

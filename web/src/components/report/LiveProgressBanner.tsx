@@ -30,7 +30,7 @@ export function LiveProgressBanner({
       : 0;
 
   const isQueued =
-    status.state === "pending" && Number(status.queue_position || 0) > 0;
+    status.state === "pending";
   const queuePos = Number(status.queue_position || 0);
   const queueLen = Math.max(queuePos, Number(status.queue_length || 0));
 
@@ -55,14 +55,13 @@ export function LiveProgressBanner({
 
   return (
     <section
-      className={`card-surface hud-frame relative overflow-hidden rounded-2xl p-4.5 sm:p-5 ${className}`}
+      className={`card-surface relative overflow-hidden rounded-2xl p-4.5 sm:p-5 ${className}`}
       aria-live="polite"
     >
-      <div aria-hidden="true" className="prism-ribbon absolute inset-x-0 top-0" />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3.5">
           <div
-            className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border shadow-[0_4px_16px_-6px_var(--brand-glow)] ${
+            className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border ${
               isQueued
                 ? "border-[var(--warn-line)] bg-gradient-to-br from-[var(--warn-soft)] to-transparent text-[var(--warn)]"
                 : "border-[var(--brand-line)] bg-gradient-to-br from-[var(--brand-soft)] to-transparent text-[var(--brand)]"
@@ -76,9 +75,9 @@ export function LiveProgressBanner({
           </div>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 tabular-nums">
-              {isQueued ? (
+              {status.state === "canceling" ? <span className="font-semibold">{t("正在停止…")}</span> : isQueued ? (
                 <span className="text-lg font-bold tracking-tight text-[var(--ink)] sm:text-xl">
-                  {t("排队等待中 · 第 {0} / {1} 位", queuePos, queueLen)}
+                  {queuePos > 0 ? t("排队等待中 · 第 {0} / {1} 位", queuePos, queueLen) : t("排队中")}
                 </span>
               ) : (
                 <span className="text-2xl font-bold tracking-tight text-[var(--ink)]">
@@ -103,14 +102,19 @@ export function LiveProgressBanner({
                 {formatElapsed(status.progress?.started_at || status.created_at)}
               </span>
               {streamBadge}
+              {streamMode && streamMode !== "sse" && Number.isFinite(Date.parse(status.updated_at)) && (
+                <span className="text-xs text-[var(--muted)]">
+                  {t("上次更新 {0}", new Date(status.updated_at).toLocaleTimeString())}
+                </span>
+              )}
             </div>
             <p className="mt-1 text-xs text-[var(--muted)]">
               {isQueued
                 ? t(
-                    "当前正在等待并发槽位或同后端带宽测速释放，就绪后将按 FIFO 顺序自动开始。"
+                    "正在等待空闲的测速后端，轮到后会自动开始。"
                   )
                 : subtitle ||
-                  t("已完成的节点将实时流式展示在下方表格中，无需等待全部完成。")}
+                  t("已完成的节点会陆续显示，可随时查看。")}
             </p>
           </div>
         </div>
@@ -130,7 +134,7 @@ export function LiveProgressBanner({
           <div
             className="tide-progress-bar h-full rounded-full transition-[width] duration-300"
             style={{
-              width: `${Math.max(4, progressPct)}%`,
+              width: `${progressPct}%`,
             }}
           />
         )}

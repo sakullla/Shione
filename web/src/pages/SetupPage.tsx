@@ -220,7 +220,7 @@ export function SetupPage({ info }: { info: SetupStatus }) {
     .map((p) => p.name);
 
   return (
-    <div className="tide-backdrop min-h-screen bg-[var(--bg)] px-4 py-8 sm:py-12">
+    <div className="min-h-screen bg-[var(--bg)] px-4 py-8 sm:py-12">
       <div className="mx-auto max-w-2xl">
         {/* Top brand & utility header */}
         <div className="mb-6 flex items-center justify-between gap-3">
@@ -270,10 +270,6 @@ export function SetupPage({ info }: { info: SetupStatus }) {
           aria-label={t("初始化步骤")}
           className="card-surface relative mb-6 grid grid-cols-2 gap-1.5 overflow-hidden rounded-2xl p-1.5 sm:flex sm:items-center"
         >
-          <div
-            aria-hidden="true"
-            className="prism-ribbon absolute inset-x-0 top-0 opacity-85"
-          />
           {steps.map((st, idx) => {
             const active = idx === stepIdx;
             const passed = idx < stepIdx && st.done;

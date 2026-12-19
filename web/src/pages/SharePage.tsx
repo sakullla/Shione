@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Clock,
@@ -192,10 +192,12 @@ export function SharePage({ token }: { token: string }) {
     return () => window.clearTimeout(timer);
   }, [pngTitle, pngBrand, pngFooter]);
 
+  const shareRequest = useRef(0);
   const loadShare = useCallback(
     async (
       opts?: { silent?: boolean }
     ): Promise<{ data: SharedTaskView | null; fatal: boolean }> => {
+      const request = ++shareRequest.current;
       if (!cleanToken) {
         setShareMeta(null);
         setStatus(null);
@@ -212,6 +214,7 @@ export function SharePage({ token }: { token: string }) {
         const data = await api<SharedTaskView>(
           `/v1/shares/${encodeURIComponent(cleanToken)}`
         );
+        if (request !== shareRequest.current) return { data: null, fatal: false };
         setShareMeta(data.share);
         setStatus(data.status);
         setResult(data.result);
@@ -259,9 +262,10 @@ export function SharePage({ token }: { token: string }) {
         }
         return { data, fatal: false };
       } catch (e) {
+        if (request !== shareRequest.current) return { data: null, fatal: false };
         const isFatal =
           e instanceof ApiError &&
-          (e.status === 404 || e.status === 403 || e.status === 410);
+          [401, 403, 404, 410].includes(e.status);
         if (!opts?.silent || isFatal) {
           if (isFatal) {
             setShareMeta(null);
@@ -317,6 +321,35 @@ export function SharePage({ token }: { token: string }) {
 
   const isTerminal = Boolean(status && isTerminalState(status.state));
   const isActive = Boolean(status && !isTerminal);
+
+  useEffect(() => {
+    if (!shareMeta) return;
+    const expiry = Date.parse(shareMeta.expires_at ?? "");
+    let timer: number | undefined;
+    const checkExpiry = () => {
+      if (!Number.isFinite(expiry)) return;
+      const remaining = expiry - Date.now();
+      if (remaining > 0) {
+        timer = window.setTimeout(checkExpiry, Math.min(remaining, 2_147_483_647));
+        return;
+      }
+      ++shareRequest.current;
+      setShareMeta(null);
+      setStatus(null);
+      setResult(null);
+      setLightboxOpen(false);
+      setError(t("分享链接无效或已过期。"));
+    };
+    const refresh = () => {
+      if (!document.hidden && isTerminal) void loadShare({ silent: true });
+    };
+    checkExpiry();
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [shareMeta, isTerminal, loadShare]);
 
   // SSE incremental stream while shared task is active, with exponential backoff + 1.5s polling fallback
   useEffect(() => {
@@ -486,7 +519,7 @@ export function SharePage({ token }: { token: string }) {
   ]);
 
   const pngUrl = useMemo(() => {
-    if (!cleanToken) return "";
+    if (!cleanToken || !result || !status) return "";
     return buildPngReportUrl(
       `/v1/shares/${encodeURIComponent(cleanToken)}/report.png`,
       {
@@ -515,6 +548,8 @@ export function SharePage({ token }: { token: string }) {
     );
   }, [
     cleanToken,
+    status,
+    result,
     pngTheme,
     pngOverrides,
     pngStyle,
@@ -534,6 +569,8 @@ export function SharePage({ token }: { token: string }) {
     debouncedPngText,
   ]);
 
+  const editingPng = pngTitle.trim() !== debouncedPngText.title ||
+    pngBrand.trim() !== debouncedPngText.brand || pngFooter.trim() !== debouncedPngText.footer;
   const pngPreview = usePngPreview({
     pngUrl,
     enabled: viewMode === "png" && isTerminal && Boolean(pngUrl),
@@ -545,6 +582,7 @@ export function SharePage({ token }: { token: string }) {
     onClampPage: setPngPage,
   });
 
+  const pendingPng = editingPng || (viewMode === "png" && (pngPreview.loading || pngPreview.error));
   const totalPngPages = pngPreview.totalPages;
   const effectivePngPage = Math.max(1, Math.min(pngPage, totalPngPages));
 
@@ -553,7 +591,7 @@ export function SharePage({ token }: { token: string }) {
   }, [totalPngPages]);
 
   async function copyPngImage() {
-    if (!pngUrl || copyingPng) return;
+    if (!pngUrl || copyingPng || pendingPng) return;
     if (
       !navigator.clipboard?.write ||
       typeof ClipboardItem === "undefined"
@@ -563,19 +601,13 @@ export function SharePage({ token }: { token: string }) {
     }
     setCopyingPng(true);
     try {
-      let blob: Blob;
-      if (
-        viewMode === "png" &&
-        !pngPreview.loading &&
-        !pngPreview.error &&
-        pngPreview.blob
-      ) {
-        blob = pngPreview.blob;
-      } else {
-        const resp = await fetch(pngUrl, { cache: "no-store" });
-        if (!resp.ok) throw new Error(t("获取报告图片失败。"));
-        blob = await resp.blob();
+      // Validate share access again before copying, even if the preview is cached.
+      const resp = await fetch(pngUrl, { cache: "no-store" });
+      if (!resp.ok) {
+        if ([401, 403, 404, 410].includes(resp.status)) void loadShare({ silent: true });
+        throw new Error(t("获取报告图片失败。"));
       }
+      const blob = await resp.blob();
       await navigator.clipboard.write([
         new ClipboardItem({ "image/png": blob }),
       ]);
@@ -648,7 +680,7 @@ export function SharePage({ token }: { token: string }) {
   ];
 
   return (
-    <div className="tide-backdrop min-h-screen bg-[var(--bg)] text-[var(--ink)]">
+    <div className="min-h-screen bg-[var(--bg)] text-[var(--ink)]">
       {/* Standalone Anonymous Share Chrome */}
       <header className="sticky top-0 z-30 border-b border-[var(--line)] bg-[var(--surface)]/90 backdrop-blur-md">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
@@ -796,7 +828,7 @@ export function SharePage({ token }: { token: string }) {
                   )}
                   {viewMode !== "png" && (
                     <a
-                      href={pngUrl}
+                      aria-disabled={pendingPng} href={pendingPng ? undefined : pngUrl}
                       download={`shione-share-${cleanToken.slice(0, 8)}.png`}
                       className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
                     >
@@ -819,6 +851,17 @@ export function SharePage({ token }: { token: string }) {
             </AlertBanner>
 
             <ReportKpiStrip
+        scopeLabel={t("全部节点 · {0}", result?.backend_names?.[activeBackend] || activeBackend || t("测速后端"))}
+        onShowIssues={() => {
+          setSearch("");
+          setRowFilter("issues");
+          setViewMode("table");
+          requestAnimationFrame(() => {
+            const table = document.getElementById("node-results");
+            table?.focus({ preventScroll: true });
+            table?.scrollIntoView({ block: "start" });
+          });
+        }}
               kpis={kpis}
               rows={rows}
               isActive={isActive}
@@ -953,7 +996,7 @@ export function SharePage({ token }: { token: string }) {
                 previewSrc={pngPreview.previewSrc}
                 title={titleText}
                 downloadName={`shione-share-${cleanToken.slice(0, 8)}${totalPngPages > 1 ? `-p${effectivePngPage}` : ""}.png`}
-                pngLoading={pngPreview.loading}
+                pngLoading={editingPng || pngPreview.loading}
                 pngError={pngPreview.error}
                 onRetryPng={() => setPngRetryTick((n) => n + 1)}
                 copyingPng={copyingPng}
@@ -1092,7 +1135,7 @@ export function SharePage({ token }: { token: string }) {
             />
 
             <PngLightbox
-              open={lightboxOpen && Boolean(pngPreview.previewSrc || pngUrl)}
+              open={lightboxOpen && !pendingPng && Boolean(pngPreview.previewSrc)}
               src={pngPreview.previewSrc || pngUrl}
               alt={titleText}
               title={titleText}

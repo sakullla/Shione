@@ -360,3 +360,23 @@ describe("buildTopologyFlow", () => {
     assert.equal(direct.exits[0].region, "Los Angeles");
   });
 });
+
+it("distinguishes the highest node mean, sampled peak and missing values", () => {
+  const metrics = (pairs: [number, number?][]) => {
+    const measurements = pairs.map(([value, peak], i) => ({
+      node_id: String(i), backend_id: "b", item_id: "bandwidth.download",
+      kind: "bandwidth", status: "success", has_value: true, unit: "Mbps", value,
+      samples: peak === undefined ? [] : [{ offset: 1e9, value: peak }],
+    }));
+    return computeReportKpis(normalizeReportRows({
+      node_order: measurements.map(m => m.node_id), measurements,
+    }, "b", false), false);
+  };
+  const mixed = metrics([[80, 240], [160, 200]]);
+  assert.equal(mixed.peakMbps, 160);
+  assert.equal(mixed.peakDownloadBurstMbps, 240);
+  assert.equal(metrics([[0]]).hasDownload, true);
+  assert.equal(metrics([[0]]).hasDownloadPeak, false);
+  assert.equal(metrics([[0, 0]]).hasDownloadPeak, true);
+  assert.equal(metrics([]).hasDownload, false);
+});
