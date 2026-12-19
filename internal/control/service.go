@@ -1624,7 +1624,8 @@ func (c *Controller) Status(ctx context.Context, actorID, taskID string) (model.
 // omitted for finalized zero-retention tasks, which keep no persisted runs.
 type TaskStatusView struct {
 	model.TaskStatus
-	BackendRuns []BackendRun `json:"backend_runs,omitempty"`
+	DiagnosticMode string       `json:"diagnostic_mode,omitempty"`
+	BackendRuns    []BackendRun `json:"backend_runs,omitempty"`
 	// Estimate is the sum of every backend's quota estimate frozen at
 	// confirmation (read-only). It is omitted when the task has no budget.
 	Estimate *GroupLimits `json:"estimate,omitempty"`
@@ -1658,6 +1659,7 @@ func (c *Controller) StatusView(ctx context.Context, actorID, taskID string) (Ta
 	if rec == nil {
 		return view, nil
 	}
+	view.DiagnosticMode = rec.Params.Diagnostic
 	view.CanExportNodes = c.canExportNodes(ctx, actorID, rec, status.Ephemeral)
 	if view.BackendRuns, err = c.backendRuns(rec); err != nil {
 		return TaskStatusView{}, err
@@ -2029,6 +2031,11 @@ func (c *Controller) RetestWithOptions(ctx context.Context, actorID, taskID stri
 		return model.TaskStatus{}, err
 	}
 	params := rec.Params
+	// A diagnostic may cover only one node of the original subscription.
+	// Never let a quick rerun expand it or silently adopt a new offer.
+	if params.Diagnostic != "" && (req.Diagnostic == "" || req.DiagnosticVersions == nil) {
+		return model.TaskStatus{}, diagnosticReviewRequired()
+	}
 	if req.Diagnostic != "" {
 		if req.FailedOnly || len(rec.Nodes) == 0 {
 			return model.TaskStatus{}, requestError(CodeInvalid, "diagnostic needs a retained node snapshot")

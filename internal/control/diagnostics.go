@@ -118,6 +118,10 @@ func diagnosticOffer(id string, p diagnostics.Policy, caps diagnostics.Capabilit
 	return o
 }
 
+func diagnosticReviewRequired() error {
+	return requestError(CodeConflict, "review diagnostic settings in node details before retesting")
+}
+
 func diagnosticChanged() error {
 	return requestError(CodeConflict, "diagnostic settings changed; refresh and confirm again")
 }

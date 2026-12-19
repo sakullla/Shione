@@ -860,8 +860,9 @@ func (s *Store) updateTask(rec *taskRecord, at time.Time) error {
 	return tx.Commit()
 }
 
-func (s *Store) listTaskStatuses(userID string, admin bool, group string) ([]model.TaskStatus, error) {
-	query := `SELECT id, state, progress_json, failure_json, updated_at, user_id,created_at,group_id,selection_json,filtered,(SELECT number FROM tasks_links WHERE resource=tasks.id) FROM tasks WHERE group_id=?`
+func (s *Store) listTaskStatuses(userID string, admin bool, group string) ([]TaskStatusView, error) {
+	query := `SELECT id, state, progress_json, failure_json, updated_at, user_id,created_at,group_id,selection_json,filtered,(SELECT number FROM tasks_links WHERE resource=tasks.id),
+		coalesce(json_extract(params_json,'$.diagnostic'),'') FROM tasks WHERE group_id=?`
 	args := []any{group}
 	if !admin {
 		query += ` AND user_id = ?`
@@ -873,10 +874,10 @@ func (s *Store) listTaskStatuses(userID string, admin bool, group string) ([]mod
 		return nil, err
 	}
 	defer rows.Close()
-	var out []model.TaskStatus
+	var out []TaskStatusView
 	for rows.Next() {
 		var (
-			status    model.TaskStatus
+			status    TaskStatusView
 			state     string
 			progress  string
 			failure   string
@@ -885,7 +886,7 @@ func (s *Store) listTaskStatuses(userID string, admin bool, group string) ([]mod
 			selection string
 			filtered  int
 		)
-		if err := rows.Scan(&status.TaskID, &state, &progress, &failure, &updatedAt, &status.ActorID, &createdAt, &status.GroupID, &selection, &filtered, &status.ReportNumber); err != nil {
+		if err := rows.Scan(&status.TaskID, &state, &progress, &failure, &updatedAt, &status.ActorID, &createdAt, &status.GroupID, &selection, &filtered, &status.ReportNumber, &status.DiagnosticMode); err != nil {
 			return nil, err
 		}
 		status.CreatedAt = time.Unix(0, createdAt)

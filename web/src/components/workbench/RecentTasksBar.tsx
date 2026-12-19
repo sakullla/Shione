@@ -17,12 +17,14 @@ import {
   statusLabel,
   statusTone,
 } from "@/lib/format";
+import { diagnosticReviewLink } from "@/lib/diagnostics";
 import type { TaskStatus } from "@/types/api";
 
 export function RecentTasksBar({
   tasks,
   onlineBackendsCount,
   totalBackendsCount,
+  actorId,
   onRetest,
   retestingTaskId,
   compact = false,
@@ -30,6 +32,7 @@ export function RecentTasksBar({
   tasks: TaskStatus[];
   onlineBackendsCount: number;
   totalBackendsCount: number;
+  actorId?: string;
   onRetest?: (taskId: string) => void;
   retestingTaskId?: string | null;
   compact?: boolean;
@@ -94,6 +97,7 @@ export function RecentTasksBar({
       {expanded && tasks.length > 0 && (
         <div className="divide-y divide-[var(--line)] border-t border-[var(--line)] bg-[var(--surface-2)]/28">
           {tasks.map((task) => {
+            const reviewLink = diagnosticReviewLink(task, actorId);
             const terminal = isTerminalState(task.state);
             const isRetesting = retestingTaskId === task.task_id;
             return (
@@ -162,7 +166,13 @@ export function RecentTasksBar({
                 </a>
 
                 <div className="flex shrink-0 items-center gap-0.5">
-                  {terminal && !task.ephemeral && onRetest && (
+                  {terminal && reviewLink && (
+                    <a href={reviewLink} aria-label={t("重新诊断")}
+                      className="btn-ghost rounded-lg px-1.5 py-2 text-xs font-semibold text-[var(--brand-ink)]">
+                      {t("重新诊断")}
+                    </a>
+                  )}
+                  {terminal && !task.diagnostic_mode && !task.ephemeral && onRetest && (
                     <button
                       type="button"
                       disabled={Boolean(retestingTaskId)}

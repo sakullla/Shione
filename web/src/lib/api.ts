@@ -262,6 +262,9 @@ export function friendlyMessage(
   if (message === "no removable binding") {
     return t("当前没有可解绑的 Telegram 绑定。");
   }
+  if (message === "review diagnostic settings in node details before retesting") {
+    return t("请在节点详情中核对当前分段、目标和开销，再开始诊断。");
+  }
   if (message === "no failed nodes to retest") {
     return t("本次任务没有可复测的失败节点。");
   }

@@ -805,6 +805,7 @@ export function NodeResultsTable({
 
         <div className="flex flex-wrap items-center justify-between gap-1.5 sm:justify-end sm:gap-2">
           <SegmentedControl<ReportRowFilter>
+            className="max-w-full overflow-x-auto"
             size="sm"
             ariaLabel={t("节点状态筛选")}
             value={rowFilter}

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import {
-  diagnosticBlock, diagnosticItems, changedHops, groupHops, diagnosticExport, diagnosticBackends, diagnosticVersions, diagnosticBudget,
+  diagnosticReviewLink, diagnosticBlock, diagnosticItems, changedHops, groupHops, diagnosticExport, diagnosticBackends, diagnosticVersions, diagnosticBudget,
   sameConditions, routeSummary, type Offer, type Segment,
 } from "./diagnostics.ts";
 import { buildTaskComparison, filterAndSortTaskCompareRows } from "./taskCompare.ts";
@@ -27,6 +27,15 @@ it("requires every selected backend and an explicit transfer direction", () => {
   assert.deepEqual(diagnosticItems("stability", ["bandwidth.download"]), ["latency.tcp"]);
   assert.deepEqual(diagnosticItems("mtr_entry", ["bandwidth.download"]), ["diagnostics.route"]);
   assert.deepEqual(diagnosticItems("http_timing", []), ["connectivity.http"]);
+});
+
+it("links retained diagnostic tasks to their owner's report for confirmation", () => {
+  const task = { task_id: "q/1", actor_id: "alice", diagnostic_mode: "stability" as const };
+  assert.equal(diagnosticReviewLink(task, "alice"), "#task/q%2F1?review=diagnostic");
+  assert.equal(diagnosticReviewLink({ ...task, diagnostic_mode: "mtr_both" }, "alice"), "#task/q%2F1?review=diagnostic");
+  assert.equal(diagnosticReviewLink(task, "bob"), "");
+  assert.equal(diagnosticReviewLink({ ...task, ephemeral: true }, "alice"), "");
+  assert.equal(diagnosticReviewLink({ ...task, diagnostic_mode: undefined }, "alice"), "");
 });
 
 const route: Segment = {

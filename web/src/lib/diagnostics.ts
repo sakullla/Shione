@@ -112,6 +112,13 @@ export function diagnosticReason(code?: string) {
   return t(code && Object.hasOwn(reasons, code) ? reasons[code] : "当前不可用");
 }
 
+export function diagnosticReviewLink(
+  task: { task_id: string; diagnostic_mode?: DiagnosticMode; actor_id: string; ephemeral?: boolean }, actor?: string
+) {
+  if (!task.diagnostic_mode || task.ephemeral || !actor || actor !== task.actor_id) return "";
+  return `#task/${encodeURIComponent(task.task_id)}?review=diagnostic`;
+}
+
 export function routeSides(mode: DiagnosticMode): Segment["side"][] {
   if (mode.endsWith("_both")) return ["entry", "exit"];
   if (mode.endsWith("_entry")) return ["entry"];

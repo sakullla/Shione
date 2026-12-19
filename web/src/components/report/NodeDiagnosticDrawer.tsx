@@ -49,6 +49,7 @@ import type { Measurement, NetworkInfo } from "@/types/api";
 
 export interface NodeDiagnosticDrawerProps {
   diagnosticAction?: React.ReactNode;
+  reviewDiagnostic?: boolean;
   privateView?: boolean;
   open: boolean;
   onClose: () => void;
@@ -72,6 +73,7 @@ export interface NodeDiagnosticDrawerProps {
 
 export function NodeDiagnosticDrawer({
   diagnosticAction,
+  reviewDiagnostic,
   privateView = false,
   open,
   onClose,
@@ -326,9 +328,10 @@ export function NodeDiagnosticDrawer({
             </div>
           )}
 
+          {reviewDiagnostic && diagnosticAction}
           <DiagnosticReport measurements={Array.from(row.measurements.values())}
             privateView={privateView} backend={backendNames?.[activeBackend] || activeBackend} />
-          {diagnosticAction}
+          {!reviewDiagnostic && diagnosticAction}
           {/* Entry -> Exit Network Attribution Card */}
           {(row.entrances.length > 0 || row.exitNetwork) && (
             <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-4">

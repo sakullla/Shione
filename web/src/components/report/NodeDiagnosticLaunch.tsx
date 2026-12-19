@@ -3,13 +3,14 @@ import { DiagnosticPicker } from "@/components/DiagnosticPicker";
 import { t } from "@/i18n";
 import { ApiError, apiPost } from "@/lib/api";
 import { navigateTo } from "@/lib/router";
-import { diagnosticVersions, type DiagnosticBudget, diagnosticBlock, type DiagnosticBackend, type DiagnosticMode } from "@/lib/diagnostics";
+import { modes, diagnosticVersions, type DiagnosticBudget, diagnosticBlock, type DiagnosticBackend, type DiagnosticMode } from "@/lib/diagnostics";
 
-export function NodeDiagnosticLaunch({ task, node, items, backends, group, params, refresh }: {
+export function NodeDiagnosticLaunch({ task, node, items, backends, group, params, refresh, initialMode }: {
+  initialMode?: DiagnosticMode;
   params?: DiagnosticBudget; refresh: () => Promise<void>;
   task: string; node: string; items: string[]; backends: DiagnosticBackend[]; group: boolean;
 }) {
-  const [mode, setMode] = useState<DiagnosticMode>("");
+  const [mode, setMode] = useState<DiagnosticMode>(initialMode && modes.some(value => value === initialMode) ? initialMode : "");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
@@ -37,6 +38,7 @@ export function NodeDiagnosticLaunch({ task, node, items, backends, group, param
   }
   return (
     <div>
+      {initialMode && <p className="px-4 pb-2 text-xs text-[var(--ink-2)]">{t("将使用原报告中的节点快照。请核对当前分段、目标和开销。")}</p>}
       <DiagnosticPicker backends={backends} mode={mode} count={1} params={params} items={items} disabled={busy}
         onChange={value => { setMode(value); setError(""); }} />
       {mode && (

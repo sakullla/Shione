@@ -9,8 +9,20 @@ import (
 )
 
 func (c *Controller) ScopedTasks(ctx context.Context, actor, group string) ([]model.TaskStatus, error) {
+	views, err := c.scopedTaskViews(ctx, actor, group)
+	if err != nil {
+		return nil, err
+	}
+	list := make([]model.TaskStatus, len(views))
+	for i := range views {
+		list[i] = views[i].TaskStatus
+	}
+	return list, nil
+}
+
+func (c *Controller) scopedTaskViews(ctx context.Context, actor, group string) ([]TaskStatusView, error) {
 	var (
-		list []model.TaskStatus
+		list []TaskStatusView
 		err  error
 	)
 	if group == "" {
@@ -121,6 +133,17 @@ func (c *Controller) RetestPreview(ctx context.Context, actor, task string, cont
 	r, err := c.actionTask(ctx, actor, task, false)
 	if err != nil {
 		return Preview{}, err
+	}
+	if r.Params.Diagnostic != "" {
+		if launch := optionalContinuation(continuation); launch != "" {
+			// Telegram inspects the mode to direct the user to Advanced tests.
+			// Close its unused launch and return only a non-submittable hint.
+			if err := c.DiscardContinuation(ctx, actor, launch); err != nil {
+				return Preview{}, err
+			}
+			return Preview{Params: Params{Diagnostic: r.Params.Diagnostic}}, nil
+		}
+		return Preview{}, diagnosticReviewRequired()
 	}
 	return c.savePreview(ctx, actor, PreviewRequest{PerNodeLimit: r.PerNodeLimit, ContinuationID: optionalContinuation(continuation), Input: r.Input, Filter: r.Task.Filter, Items: r.Task.Selection.Selected, Backends: r.Task.Backends, GroupID: r.GroupID, Params: &r.Params}, r.RuleID, r.Task.ID)
 }

@@ -37,6 +37,7 @@ import {
   SegmentedControl,
   Skeleton,
 } from "@/components/ui";
+import { diagnosticReviewLink } from "@/lib/diagnostics";
 import type { TaskStatus } from "@/types/api";
 
 type HistoryFilter = "all" | "running" | "completed" | "issues";
@@ -129,7 +130,7 @@ export function HistoryPage({ bookmark }: {
   const page = useRef(initialBookmark.current?.page ?? 0);
   const sequence = useRef(0);
   const foreground = useRef(false);
-  const { activeGroup, lang } = useApp();
+  const { account, activeGroup, lang } = useApp();
   const { toast, confirm } = useToast();
 
   const [loading, setLoading] = useState(true);
@@ -684,6 +685,7 @@ export function HistoryPage({ bookmark }: {
             {(page) => (
               <div className="divide-y divide-[var(--line)]">
                 {page.map((task, idx) => {
+                  const reviewLink = diagnosticReviewLink(task, account?.id);
                   const terminal = isTerminalState(task.state);
                   const checked = selected.has(task.task_id);
                   const dayLabel = formatTimelineDay(task.created_at);
@@ -721,7 +723,7 @@ export function HistoryPage({ bookmark }: {
                         </div>
                       )}
                       <div
-                        className={`group flex items-start gap-2 px-3.5 py-3 transition-colors sm:items-center sm:gap-3 sm:px-5 ${
+                        className={`group grid grid-cols-[auto_minmax(0,1fr)] items-start gap-2 px-3.5 py-3 transition-colors sm:flex sm:items-center sm:gap-3 sm:px-5 ${
                           checked
                             ? "bg-[var(--brand-soft)]/35"
                             : "hover:bg-[var(--surface-2)]/45"
@@ -887,8 +889,14 @@ export function HistoryPage({ bookmark }: {
                           </div>
                         </a>
 
-                        <div className="flex shrink-0 items-center gap-1 self-center">
-                          {terminal && !task.ephemeral && (
+                        <div className="col-start-2 flex shrink-0 items-center justify-end gap-1 self-center">
+                          {terminal && reviewLink && (
+                            <a href={reviewLink} aria-label={t("重新诊断")}
+                              className="btn-ghost rounded-lg px-1.5 py-2 text-xs font-semibold text-[var(--brand-ink)]">
+                              {t("重新诊断")}
+                            </a>
+                          )}
+                          {terminal && !task.diagnostic_mode && !task.ephemeral && (
                             <button
                               type="button"
                               disabled={busyId === task.task_id}

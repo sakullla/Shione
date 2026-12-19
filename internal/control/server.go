@@ -242,7 +242,7 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, &RequestError{Code: CodeUnauthorized, Message: "authentication required"})
 		return
 	}
-	tasks, err := s.ctrl.ScopedTasks(r.Context(), actor, r.URL.Query().Get("group_id"))
+	tasks, err := s.ctrl.scopedTaskViews(r.Context(), actor, r.URL.Query().Get("group_id"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -287,7 +287,13 @@ func (s *Server) workspaceLink(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		switch kind {
 		case "task":
-			resource, err = s.ctrl.Status(ctx, actor, id)
+			status, rec, statusErr := s.ctrl.status(ctx, actor, id)
+			err = statusErr
+			view := TaskStatusView{TaskStatus: status}
+			if rec != nil {
+				view.DiagnosticMode = rec.Params.Diagnostic
+			}
+			resource = view
 		case "draft":
 			resource, err = s.ctrl.Draft(ctx, actor, id)
 		case "rule":

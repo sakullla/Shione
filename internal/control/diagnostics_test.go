@@ -64,7 +64,11 @@ func TestDiagnosticOptInAndRevocation(t *testing.T) {
 	if exec.calls() != 1 {
 		t.Fatal(exec.calls())
 	}
-	ret, e := env.ctrl.RetestWithOptions(ctx, "alice", id, RetestRequest{Diagnostic: diagnostics.Exit, NodeID: "yaml-0001"})
+	cat, err := env.ctrl.Catalog(ctx, "alice", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ret, e := env.ctrl.RetestWithOptions(ctx, "alice", id, RetestRequest{Diagnostic: diagnostics.Exit, NodeID: "yaml-0001", DiagnosticVersions: map[string]string{"b1": cat.Backends[0].Diagnostics.Version}})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -434,5 +438,114 @@ func TestDiagnosticPartialRouteReceipt(t *testing.T) {
 		if classifyBackendState([]model.Measurement{{Status: model.StatusPartial, ItemID: item}}, nil) != RunFailed {
 			t.Fatal("empty partial accepted", item)
 		}
+	}
+}
+
+func TestDiagnosticRetestRequiresSnapshotReview(t *testing.T) {
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	ctx := context.Background()
+	exec := &changingDiagnosticExecutor{probeVersion: "v1", targetVersion: "v1"}
+	env.executors["b1"] = exec
+	env.registerBackend("b1", model.BackendOnline)
+	c := env.ctrl
+	policy := diagnostics.Policy{Enabled: true, Entries: []string{"192.0.2.7"}, Probe: "west", Target: "test", Family: 4, Protocol: "icmp", Rounds: 4, Hops: 8, MaxNodes: 5, Parallel: 1, Timeout: 6}
+	save := func() {
+		t.Helper()
+		if err := c.saveSettingJSON(ctx, "root", "diagnostic:b1", "settings.diagnostics", policy); err != nil {
+			t.Fatal(err)
+		}
+	}
+	versions := func() map[string]string {
+		t.Helper()
+		cat, err := c.Catalog(ctx, "alice", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return map[string]string{"b1": cat.Backends[0].Diagnostics.Version}
+	}
+	save()
+	in := yamlInput()
+	in.Value = strings.ReplaceAll(in.Value, "127.0.0.1", "192.0.2.7")
+	original, err := c.DirectSubmit(ctx, "alice", SubmitRequest{Input: in, Items: []string{engine.ItemTCPPing}, Backends: []string{"b1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.DispatchTask(ctx, original.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	req := RetestRequest{NodeID: "yaml-0002", Diagnostic: diagnostics.Both, DiagnosticVersions: versions()}
+	one, err := c.RetestWithOptions(ctx, "alice", original.TaskID, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec.runFn = func(req worker.ExecRequest) (worker.ExecResult, error) {
+		return worker.ExecResult{}, errors.New("diagnostic failed")
+	}
+	if err := c.DispatchTask(ctx, one.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	list, err := c.scopedTaskViews(ctx, "alice", "")
+	if err != nil || len(list) != 2 || list[0].DiagnosticMode != diagnostics.Both || list[0].Progress.NodesTotal != 1 || list[1].DiagnosticMode != "" || list[1].Progress.NodesTotal != 4 {
+		t.Fatalf("incorrect history %+v: %v", list, err)
+	}
+	status, err := c.StatusView(ctx, "alice", one.TaskID)
+	if err != nil || status.DiagnosticMode != diagnostics.Both || !status.CanExportNodes || status.State != model.TaskFailed {
+		t.Fatalf("status %+v: %v", status, err)
+	}
+	type effects struct {
+		used, reserved      GroupLimits
+		tasks, drafts, runs int
+	}
+	snapshot := func() effects {
+		t.Helper()
+		usage, err := c.Usage(ctx, "alice", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := effects{used: usage.Used, reserved: usage.Reserved, runs: exec.calls()}
+		if err := c.store.db.QueryRow("SELECT (SELECT count(*) FROM tasks),(SELECT count(*) FROM drafts)").Scan(&state.tasks, &state.drafts); err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	before := snapshot()
+	if _, err := c.Retest(ctx, "alice", one.TaskID); !IsCode(err, CodeConflict) {
+		t.Fatalf("implicit rerun: %v", err)
+	}
+	policy.Rounds++
+	policy.Target = "other"
+	save()
+	for _, r := range []RetestRequest{{}, {FailedOnly: true}, {Diagnostic: req.Diagnostic, NodeID: req.NodeID}, req} {
+		if _, err := c.RetestWithOptions(ctx, "alice", one.TaskID, r); !IsCode(err, CodeConflict) {
+			t.Fatalf("unconfirmed rerun %+v: %v", r, err)
+		}
+	}
+	if p, err := c.RetestPreview(ctx, "alice", one.TaskID); !IsCode(err, CodeConflict) || p.DraftID != "" {
+		t.Fatalf("implicit draft %q: %v", p.DraftID, err)
+	}
+	var discarded string
+	c.SetContinuationDiscarder(func(ctx context.Context, tx *sql.Tx, actor, launch string) error {
+		discarded = actor + "/" + launch
+		return nil
+	})
+	hint, err := c.RetestPreview(ctx, "alice", one.TaskID, "tg")
+	if err != nil || hint.DraftID != "" || hint.Params.Diagnostic != diagnostics.Both || len(hint.Nodes) != 0 || discarded != "alice/tg" {
+		t.Fatalf("Telegram preview %+v: %v", hint, err)
+	}
+	if after := snapshot(); after != before {
+		t.Fatalf("side effects before review %+v -> %+v", before, after)
+	}
+	req.DiagnosticVersions = versions()
+	fresh, err := c.RetestWithOptions(ctx, "alice", one.TaskID, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := c.store.loadTask(fresh.TaskID)
+	if err != nil || len(rec.Nodes) != 1 || rec.Nodes[0].InstanceID != req.NodeID {
+		t.Fatalf("lost selected snapshot: %v", err)
+	}
+	if after := snapshot(); after.tasks != before.tasks+1 || after.used.Tasks+after.reserved.Tasks != before.used.Tasks+before.reserved.Tasks+1 {
+		t.Fatalf("wrong confirmed cost %+v -> %+v", before, after)
 	}
 }

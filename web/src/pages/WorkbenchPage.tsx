@@ -2344,6 +2344,7 @@ export function WorkbenchPage({
               tasks={recentTasks}
               onlineBackendsCount={onlineBackends.length}
               totalBackendsCount={(catalog?.backends || []).length}
+              actorId={account?.id}
               onRetest={retestRecent}
               retestingTaskId={retestingTaskId}
             />

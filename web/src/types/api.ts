@@ -537,6 +537,7 @@ export interface TaskProgress {
 }
 
 export interface TaskStatus {
+  diagnostic_mode?: DiagnosticMode;
   task_id: string;
   title?: string;
   report_number?: number;

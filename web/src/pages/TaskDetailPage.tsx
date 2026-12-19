@@ -125,7 +125,10 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [diagnosticHosts, setDiagnosticHosts] = useState<DiagnosticBackend[]>([]);
-  const fromTask = new URLSearchParams(window.location.hash.split("?")[1]).get("from");
+  const taskQuery = new URLSearchParams(window.location.hash.split("?")[1]);
+  const fromTask = taskQuery.get("from");
+  const reviewRequested = taskQuery.get("review") === "diagnostic";
+  const reviewedTask = useRef("");
   const [taskId, setTaskId] = useState("");
   const [reportNumber, setReportNumber] = useState<number>(0);
   const [status, setStatus] = useState<TaskStatus | null>(null);
@@ -260,6 +263,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     setResultLoading(false);
     setActiveBackendTab("");
     setDrawerNodeId(null);
+    reviewedTask.current = "";
     setViewMode("table");
     setPngPage(1);
     setPngViewMode("matrix");
@@ -549,7 +553,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       const updated = await apiPost<TaskStatus>(
         `/v1/tasks/${encodeURIComponent(taskId)}/cancel`
       );
-      setStatus(updated);
+      setStatus({ ...updated, diagnostic_mode: status?.diagnostic_mode });
       toast(t("已发送取消请求。"), "info");
     } catch (e) {
       toast(e instanceof Error ? e.message : t("取消失败"), "error");
@@ -559,7 +563,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   }
 
   async function retest(failedOnly: boolean) {
-    if (!taskId) return;
+    if (!taskId || status?.diagnostic_mode) return;
     setRetesting(true);
     try {
       const created = await apiPost<{ task_id: string }>(
@@ -659,6 +663,29 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   );
 
   const kpis = useMemo(() => computeReportKpis(rows, isActive), [rows, isActive]);
+
+  const canReviewDiagnostic = Boolean(
+    status?.diagnostic_mode && !status.ephemeral && canExportNodes && rows.length
+  );
+  const reviewDiagnostic = useCallback(() => {
+    if (rows.length === 1) {
+      setDrawerNodeId(rows[0].nodeId);
+      return;
+    }
+    setViewMode("table");
+    setSearch("");
+    setRowFilter("all");
+    requestAnimationFrame(() => {
+      const table = document.getElementById("node-results");
+      table?.focus({ preventScroll: true });
+      table?.scrollIntoView({ block: "start" });
+    });
+  }, [rows]);
+  useEffect(() => {
+    if (!reviewRequested || !canReviewDiagnostic || loading || reviewedTask.current === taskId) return;
+    reviewedTask.current = taskId;
+    reviewDiagnostic();
+  }, [reviewRequested, canReviewDiagnostic, loading, taskId, reviewDiagnostic]);
 
   const displayedRows = useMemo(
     () => filterAndSortReportRows(rows, { search, rowFilter, sortCol, sortDir }),
@@ -1047,7 +1074,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           },
         ]
       : []),
-    ...(!status.ephemeral
+    ...(!status.ephemeral && !status.diagnostic_mode
       ? [
           {
             id: "retest-all",
@@ -1225,6 +1252,15 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
             "此报告未写入数据库，仅在内存中临时保留，且未留存原始节点快照（不支持导出节点配置）。建议及时下载 PNG 或导出 CSV。"
           )}
         </AlertBanner>
+      )}
+
+      {canReviewDiagnostic && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--surface-2)] px-4 py-3 text-sm">
+          <span className="min-w-0 flex-1 basis-56">{t("请在节点详情中核对当前分段、目标和开销，再开始诊断。")}</span>
+          <button type="button" onClick={reviewDiagnostic} className="btn-ghost rounded-lg px-3 py-2 font-semibold text-[var(--brand-ink)]">
+            {rows.length === 1 ? t("重新诊断") : t("选择节点")}
+          </button>
+        </div>
       )}
 
       {backendNotices.length > 0 && (
@@ -1581,9 +1617,11 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
 
       {/* Wide Shared Single-Node Diagnostic Drawer */}
       <NodeDiagnosticDrawer
+        reviewDiagnostic={canReviewDiagnostic}
         privateView={canExportNodes && !pngMaskIP}
         diagnosticAction={canExportNodes && !status.ephemeral && drawerRow && result ? (
           <NodeDiagnosticLaunch key={drawerRow.nodeId} task={taskId} node={drawerRow.nodeId}
+            initialMode={status.diagnostic_mode}
             group={Boolean(status.group_id)} items={result.selected_items ?? []}
             params={result.diagnostic_params}
             refresh={async () => {
