@@ -202,6 +202,20 @@ type BackendView struct {
 	ConsecutiveFailures int        `json:"consecutive_failures,omitempty"`
 }
 
+// AdminDiagnosticSummary is a read-only metadata summary of a backend's
+// persisted diagnostic policy for admin backend listings. It never exposes
+// probe tokens, internal URLs, or authorized entry addresses.
+type AdminDiagnosticSummary struct {
+	Enabled    bool   `json:"enabled"`
+	EntryCount int    `json:"entry_count"`
+	Probe      string `json:"probe,omitempty"`
+	Target     string `json:"target,omitempty"`
+	Family     int    `json:"family,omitempty"`
+	Protocol   string `json:"protocol,omitempty"`
+	Port       int    `json:"port,omitempty"`
+	MaxNodes   int    `json:"max_nodes,omitempty"`
+}
+
 // Script is a versioned detection script plus its restricted source. Source is
 // never included in user-facing responses.
 type Script struct {
@@ -294,6 +308,7 @@ type PreviewRequest struct {
 	Params             *Params             `json:"params,omitempty"`
 	Input              InputRequest        `json:"input"`
 	Filter             model.Filter        `json:"filter"`
+	SelectedNodeIDs    []string            `json:"selected_node_ids,omitempty"`
 	Items              []string            `json:"items,omitempty"`
 	RequiredItems      []string            `json:"required_items,omitempty"`
 	Backends           []string            `json:"backends,omitempty"`
@@ -357,6 +372,7 @@ type SubmitRequest struct {
 	PerNodeLimit       *model.PayloadBytes `json:"per_node_limit,omitempty"`
 	Input              InputRequest        `json:"input"`
 	Filter             model.Filter        `json:"filter"`
+	SelectedNodeIDs    []string            `json:"selected_node_ids,omitempty"`
 	Items              []string            `json:"items,omitempty"`
 	RequiredItems      []string            `json:"required_items,omitempty"`
 	Backends           []string            `json:"backends"`

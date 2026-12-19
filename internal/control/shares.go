@@ -368,6 +368,9 @@ func (c *Controller) buildSharedStatusView(ctx context.Context, rec *taskRecord)
 		TaskStatus:  st,
 		BackendRuns: runs,
 	}
+	if rec != nil {
+		view.DiagnosticMode = rec.Params.Diagnostic
+	}
 	sanitizeStatusForShare(&view)
 	return view, nil
 }

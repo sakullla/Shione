@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -547,5 +548,245 @@ func TestDiagnosticRetestRequiresSnapshotReview(t *testing.T) {
 	}
 	if after := snapshot(); after.tasks != before.tasks+1 || after.used.Tasks+after.reserved.Tasks != before.used.Tasks+before.reserved.Tasks+1 {
 		t.Fatalf("wrong confirmed cost %+v -> %+v", before, after)
+	}
+}
+
+func TestSelectedNodeIDsPreviewAndSubmit(t *testing.T) {
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	ctx := context.Background()
+	exec := &diagExecutor{}
+	env.executors["b1"] = exec
+	env.registerBackend("b1", model.BackendOnline)
+
+	c := env.ctrl
+	policy := diagnostics.Policy{
+		Enabled:  true,
+		Entries:  []string{"192.0.2.7", "192.0.2.8"},
+		Probe:    "west",
+		Target:   "test",
+		Family:   4,
+		Protocol: "icmp",
+		Rounds:   4,
+		Hops:     8,
+		MaxNodes: 2,
+		Parallel: 1,
+		Timeout:  6,
+	}
+	savePolicy := func() {
+		t.Helper()
+		if err := c.saveSettingJSON(ctx, "root", "diagnostic:b1", "settings.diagnostics", policy); err != nil {
+			t.Fatal(err)
+		}
+	}
+	savePolicy()
+
+	cat, err := c.Catalog(ctx, "alice", "", nil)
+	if err != nil || len(cat.Backends) != 1 || cat.Backends[0].Diagnostics == nil {
+		t.Fatalf("catalog: %+v err=%v", cat.Backends, err)
+	}
+	versions := map[string]string{"b1": cat.Backends[0].Diagnostics.Version}
+
+	multiInput := InputRequest{
+		Kind: model.InputNativeYAML,
+		Value: `proxies:
+  - name: "US Node 1"
+    type: socks5
+    server: 192.0.2.7
+    port: 1080
+  - name: "Unapproved Node"
+    type: socks5
+    server: 198.51.100.9
+    port: 1081
+  - name: "JP Node"
+    type: socks5
+    server: 192.0.2.8
+    port: 1082
+  - name: "Excluded Node"
+    type: socks5
+    server: 192.0.2.7
+    port: 1083
+`,
+	}
+	baseFilter := model.Filter{Exclude: []string{"Excluded"}}
+
+	// 1. Omitting selected_node_ids preserves existing behavior.
+	plainPreview, err := c.Preview(ctx, "alice", PreviewRequest{
+		Input:    multiInput,
+		Filter:   baseFilter,
+		Backends: []string{"b1"},
+	})
+	if err != nil {
+		t.Fatalf("plain preview: %v", err)
+	}
+	if plainPreview.Filtered != 3 || len(plainPreview.Nodes) != 3 || len(plainPreview.Candidates) != 4 {
+		t.Fatalf("unexpected plain preview counts: filtered=%d nodes=%d candidates=%d", plainPreview.Filtered, len(plainPreview.Nodes), len(plainPreview.Candidates))
+	}
+
+	// 2. Preview with selected_node_ids deduplicates, preserves original order,
+	//    and enters validateDiagnostic/freezeDiagnostic with only matched nodes.
+	diagParams := &Params{Diagnostic: diagnostics.Both}
+	diagPreview, err := c.Preview(ctx, "alice", PreviewRequest{
+		Input:              multiInput,
+		Filter:             baseFilter,
+		SelectedNodeIDs:    []string{"yaml-0003", "yaml-0001", "yaml-0003"},
+		Backends:           []string{"b1"},
+		Params:             diagParams,
+		DiagnosticVersions: versions,
+	})
+	if err != nil {
+		t.Fatalf("selected diagnostic preview: %v", err)
+	}
+	if diagPreview.Filtered != 2 || len(diagPreview.Nodes) != 2 {
+		t.Fatalf("selected preview counts: filtered=%d nodes=%+v", diagPreview.Filtered, diagPreview.Nodes)
+	}
+	if diagPreview.Nodes[0].InstanceID != "yaml-0001" || diagPreview.Nodes[1].InstanceID != "yaml-0003" {
+		t.Fatalf("selected preview order not preserved: %+v", diagPreview.Nodes)
+	}
+	draftTask, err := c.Submit(ctx, "alice", SubmitRequest{
+		DraftID:            diagPreview.DraftID,
+		Revision:           diagPreview.Revision,
+		DiagnosticVersions: versions,
+	})
+	if err != nil {
+		t.Fatalf("confirm selected draft: %v", err)
+	}
+	draftRec, err := c.store.loadTask(draftTask.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(draftRec.Nodes) != 2 || draftRec.Nodes[0].InstanceID != "yaml-0001" || draftRec.Nodes[1].InstanceID != "yaml-0003" {
+		t.Fatalf("confirmed task nodes = %+v", draftRec.Nodes)
+	}
+	if err := c.DispatchTask(ctx, draftTask.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	req0, ok := exec.lastRequest()
+	if !ok || len(req0.Nodes) != 2 || req0.Nodes[0].InstanceID != "yaml-0001" || req0.Nodes[1].InstanceID != "yaml-0003" {
+		t.Fatalf("dispatched draft nodes = %+v", req0.Nodes)
+	}
+	if req0.DiagnosticPolicy == nil || req0.DiagnosticPolicy.Frozen == nil ||
+		req0.DiagnosticPolicy.Frozen.Entries["yaml-0001"] != "192.0.2.7" ||
+		req0.DiagnosticPolicy.Frozen.Entries["yaml-0003"] != "192.0.2.8" ||
+		len(req0.DiagnosticPolicy.Frozen.Entries) != 2 {
+		t.Fatalf("frozen entries mismatch: %+v", req0.DiagnosticPolicy)
+	}
+
+	// 3. Direct submit (Direct=false and Direct=true) with selected_node_ids.
+	for _, directFlag := range []bool{false, true} {
+		st, err := c.DirectSubmit(ctx, "alice", SubmitRequest{
+			Input:              multiInput,
+			Filter:             baseFilter,
+			SelectedNodeIDs:    []string{"yaml-0003", "yaml-0001", "yaml-0003"},
+			Backends:           []string{"b1"},
+			Params:             diagParams,
+			DiagnosticVersions: versions,
+			Direct:             directFlag,
+		})
+		if err != nil {
+			t.Fatalf("direct submit (Direct=%v): %v", directFlag, err)
+		}
+		rec, err := c.store.loadTask(st.TaskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rec.Nodes) != 2 || rec.Nodes[0].InstanceID != "yaml-0001" || rec.Nodes[1].InstanceID != "yaml-0003" || rec.Task.FilteredNodes != 2 {
+			t.Fatalf("direct submit (Direct=%v) nodes=%+v filtered=%d", directFlag, rec.Nodes, rec.Task.FilteredNodes)
+		}
+	}
+
+	// 4. Counterexample: selected_node_ids targets a node excluded by model.Filter -> 400 invalid_request.
+	if _, err := c.Preview(ctx, "alice", PreviewRequest{
+		Input:           multiInput,
+		Filter:          baseFilter,
+		SelectedNodeIDs: []string{"yaml-0004"},
+		Backends:        []string{"b1"},
+	}); !IsCode(err, CodeInvalid) {
+		t.Fatalf("preview excluded node id: got %v, want CodeInvalid", err)
+	}
+	if _, err := c.DirectSubmit(ctx, "alice", SubmitRequest{
+		Input:           multiInput,
+		Filter:          baseFilter,
+		SelectedNodeIDs: []string{"yaml-0004"},
+		Backends:        []string{"b1"},
+		Direct:          true,
+	}); !IsCode(err, CodeInvalid) {
+		t.Fatalf("submit excluded node id: got %v, want CodeInvalid", err)
+	}
+
+	// 5. Counterexample: empty match / blank IDs return HTTP 400 invalid_request.
+	api := httptest.NewServer(NewServer(c, HeaderAuthenticator()).Handler())
+	defer api.Close()
+	for _, ids := range [][]string{{"does-not-exist"}, {"   "}} {
+		for _, path := range []string{"/v1/preview", "/v1/tasks"} {
+			status, body := apiDo(t, api.URL, "POST", path, "alice", map[string]any{
+				"input":             multiInput,
+				"filter":            baseFilter,
+				"selected_node_ids": ids,
+				"backends":          []string{"b1"},
+				"direct":            true,
+			})
+			if status != 400 {
+				t.Fatalf("POST %s with %v: status=%d body=%s", path, ids, status, body)
+			}
+			var errResp struct {
+				Code  string `json:"code"`
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(body, &errResp); err != nil || errResp.Code != CodeInvalid {
+				t.Fatalf("POST %s error payload=%s err=%v", path, body, err)
+			}
+		}
+	}
+
+	// 6. Counterexample: selected node fails diagnostic entry whitelist -> CodeForbidden.
+	if _, err := c.Preview(ctx, "alice", PreviewRequest{
+		Input:              multiInput,
+		Filter:             baseFilter,
+		SelectedNodeIDs:    []string{"yaml-0002"},
+		Backends:           []string{"b1"},
+		Params:             diagParams,
+		DiagnosticVersions: versions,
+	}); !IsCode(err, CodeForbidden) {
+		t.Fatalf("preview unapproved selected node: got %v, want CodeForbidden", err)
+	}
+	if _, err := c.DirectSubmit(ctx, "alice", SubmitRequest{
+		Input:              multiInput,
+		Filter:             baseFilter,
+		SelectedNodeIDs:    []string{"yaml-0002"},
+		Backends:           []string{"b1"},
+		Params:             diagParams,
+		DiagnosticVersions: versions,
+	}); !IsCode(err, CodeForbidden) {
+		t.Fatalf("submit unapproved selected node: got %v, want CodeForbidden", err)
+	}
+
+	// 7. Counterexample: selected subset exceeds policy.MaxNodes -> CodeInvalid.
+	policy.MaxNodes = 1
+	savePolicy()
+	cat, err = c.Catalog(ctx, "alice", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions = map[string]string{"b1": cat.Backends[0].Diagnostics.Version}
+	if _, err := c.Preview(ctx, "alice", PreviewRequest{
+		Input:              multiInput,
+		Filter:             baseFilter,
+		SelectedNodeIDs:    []string{"yaml-0001", "yaml-0003"},
+		Backends:           []string{"b1"},
+		Params:             diagParams,
+		DiagnosticVersions: versions,
+	}); !IsCode(err, CodeInvalid) {
+		t.Fatalf("preview over max_nodes: got %v, want CodeInvalid", err)
+	}
+	if _, err := c.DirectSubmit(ctx, "alice", SubmitRequest{
+		Input:              multiInput,
+		Filter:             baseFilter,
+		SelectedNodeIDs:    []string{"yaml-0001", "yaml-0003"},
+		Backends:           []string{"b1"},
+		Params:             diagParams,
+		DiagnosticVersions: versions,
+	}); !IsCode(err, CodeInvalid) {
+		t.Fatalf("submit over max_nodes: got %v, want CodeInvalid", err)
 	}
 }

@@ -113,10 +113,18 @@ func (c *Controller) savePreview(ctx context.Context, actor string, r PreviewReq
 		return Preview{}, requestError(CodeInvalid, "invalid filter: %s", err.Error())
 	}
 	report, candidates := c.runImportWithCandidates(ctx, r.Input, r.Filter)
-	d := draftSnapshot{Request: r, Nodes: report.Nodes, Resolver: report.Resolver, ImportWarnings: slices.Clone(report.Warnings), RuleID: rule, RetryOf: retry}
-	d.Preview = Preview{Input: redactedInput(r.Input, model.InputKind(report.Kind)), Recognized: report.Recognized, Valid: report.Valid, Filtered: report.Filtered,
+	nodes, err := filterSelectedNodes(report.Nodes, r.SelectedNodeIDs)
+	if err != nil {
+		return Preview{}, err
+	}
+	filtered := report.Filtered
+	if len(r.SelectedNodeIDs) > 0 {
+		filtered = len(nodes)
+	}
+	d := draftSnapshot{Request: r, Nodes: nodes, Resolver: report.Resolver, ImportWarnings: slices.Clone(report.Warnings), RuleID: rule, RetryOf: retry}
+	d.Preview = Preview{Input: redactedInput(r.Input, model.InputKind(report.Kind)), Recognized: report.Recognized, Valid: report.Valid, Filtered: filtered,
 		Failures: report.Failures, Invalid: report.Invalid, Warnings: report.Warnings, Duplicates: report.Duplicates, GroupID: r.GroupID, Filter: r.Filter, SelectedBackends: r.Backends, PerNodeLimit: r.PerNodeLimit, SubscriptionInfo: report.SubInfo}
-	for _, node := range report.Nodes {
+	for _, node := range nodes {
 		d.Preview.Nodes = append(d.Preview.Nodes, NodeInfo{InstanceID: node.InstanceID, Name: node.Name, Protocol: node.Protocol, Source: node.Source})
 	}
 	d.Preview.Candidates = candidates
@@ -767,13 +775,17 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 		Params:             req.Params,
 		Input:              req.Input,
 		Filter:             req.Filter,
+		SelectedNodeIDs:    req.SelectedNodeIDs,
 		Items:              req.Items,
 		RequiredItems:      req.RequiredItems,
 		Backends:           req.Backends,
 	}
 	var d draftSnapshot
 	if len(snapshotNodes) > 0 {
-		nodes := slices.Clone(snapshotNodes)
+		nodes, err := filterSelectedNodes(slices.Clone(snapshotNodes), req.SelectedNodeIDs)
+		if err != nil {
+			return none, err
+		}
 		inRef := redactedInput(req.Input, req.Input.Kind)
 		if snapshotInput != nil {
 			inRef = *snapshotInput
@@ -787,8 +799,8 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 		}
 		d.Preview = Preview{
 			Input:            inRef,
-			Recognized:       len(nodes),
-			Valid:            len(nodes),
+			Recognized:       len(snapshotNodes),
+			Valid:            len(snapshotNodes),
 			Filtered:         len(nodes),
 			GroupID:          req.GroupID,
 			Filter:           req.Filter,
@@ -802,9 +814,17 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 		}
 	} else {
 		importReport := c.runImport(ctx, req.Input, req.Filter)
+		nodes, err := filterSelectedNodes(importReport.Nodes, req.SelectedNodeIDs)
+		if err != nil {
+			return none, err
+		}
+		filtered := importReport.Filtered
+		if len(req.SelectedNodeIDs) > 0 {
+			filtered = len(nodes)
+		}
 		d = draftSnapshot{
 			Request:        previewReq,
-			Nodes:          importReport.Nodes,
+			Nodes:          nodes,
 			Resolver:       importReport.Resolver,
 			ImportWarnings: slices.Clone(importReport.Warnings),
 			RuleID:         req.RuleID,
@@ -814,7 +834,7 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 			Input:            redactedInput(req.Input, model.InputKind(importReport.Kind)),
 			Recognized:       importReport.Recognized,
 			Valid:            importReport.Valid,
-			Filtered:         importReport.Filtered,
+			Filtered:         filtered,
 			Failures:         importReport.Failures,
 			Invalid:          importReport.Invalid,
 			Warnings:         importReport.Warnings,
@@ -825,7 +845,7 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 			PerNodeLimit:     req.PerNodeLimit,
 			SubscriptionInfo: importReport.SubInfo,
 		}
-		for _, node := range importReport.Nodes {
+		for _, node := range nodes {
 			d.Preview.Nodes = append(d.Preview.Nodes, NodeInfo{
 				InstanceID: node.InstanceID, Name: node.Name, Protocol: node.Protocol, Source: node.Source,
 			})
@@ -1209,6 +1229,37 @@ func recheckScope(ctx context.Context, tx *sql.Tx, actor string, g Group) (Group
 		return GroupLimits{}, requestError(CodeForbidden, "personal authorization revoked")
 	}
 	return personalLimits(ctx, tx, actor)
+}
+
+func filterSelectedNodes(nodes []model.ProxyNode, selectedIDs []string) ([]model.ProxyNode, error) {
+	if len(selectedIDs) == 0 {
+		return nodes, nil
+	}
+	want := make(map[string]struct{}, len(selectedIDs))
+	for _, raw := range selectedIDs {
+		if id := strings.TrimSpace(raw); id != "" {
+			want[id] = struct{}{}
+		}
+	}
+	if len(want) == 0 {
+		return nil, requestError(CodeInvalid, "selected_node_ids matched no nodes")
+	}
+	out := make([]model.ProxyNode, 0, min(len(nodes), len(want)))
+	seen := make(map[string]struct{}, len(want))
+	for _, node := range nodes {
+		if _, ok := want[node.InstanceID]; !ok {
+			continue
+		}
+		if _, dup := seen[node.InstanceID]; dup {
+			continue
+		}
+		seen[node.InstanceID] = struct{}{}
+		out = append(out, node)
+	}
+	if len(out) == 0 {
+		return nil, requestError(CodeInvalid, "selected_node_ids matched no nodes")
+	}
+	return out, nil
 }
 
 func missingRequiredItems(required, selected []string) []string {

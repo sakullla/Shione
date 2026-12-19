@@ -1337,6 +1337,9 @@ type AdminBackendDetail struct {
 	Migration *AgentCommands `json:"migration,omitempty"`
 	// Koipy carries sanitized MiaoSpeed slave settings for BackendMiaoSpeed rows.
 	Koipy *KoipySlaveView `json:"koipy,omitempty"`
+	// DiagnosticSummary carries read-only metadata from the backend's persisted
+	// diagnostic policy when enabled.
+	DiagnosticSummary *AdminDiagnosticSummary `json:"diagnostic_summary,omitempty"`
 }
 
 // AdminBackends returns full backend definitions for the admin UI.
@@ -1401,6 +1404,19 @@ func (c *Controller) adminBackends(ctx context.Context, actor, server string) ([
 			cmds := AgentMigrationCommands(server, buildinfo.Version)
 			migration = &cmds
 		}
+		var diagSummary *AdminDiagnosticSummary
+		if p, ok := c.diagnosticPolicy(ctx, b.ID); ok {
+			diagSummary = &AdminDiagnosticSummary{
+				Enabled:    p.Enabled,
+				EntryCount: len(p.Entries),
+				Probe:      p.Probe,
+				Target:     p.Target,
+				Family:     p.Family,
+				Protocol:   p.Protocol,
+				Port:       p.Port,
+				MaxNodes:   p.MaxNodes,
+			}
+		}
 		out = append(out, AdminBackendDetail{
 			Migration:          migration,
 			BackendView:        backendView(b),
@@ -1415,6 +1431,7 @@ func (c *Controller) adminBackends(ctx context.Context, actor, server string) ([
 			SpeedLimits:        b.SpeedLimits,
 			SpeedConfigurable:  speedConfigurable(b.Kind),
 			Koipy:              koipyView,
+			DiagnosticSummary:  diagSummary,
 		})
 	}
 	return out, nil
