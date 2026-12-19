@@ -1,3 +1,4 @@
+import { inviteQuotaLabel } from "@/lib/inviteSync";
 import { diagnosticLabels } from "@/lib/diagnostics";
 import React, { useEffect } from "react";
 import {
@@ -331,9 +332,7 @@ export function InviteContextHero({
               · {t("由 {0} 邀请", invite.sponsor_name || t("群成员"))}
             </span>
             <Badge tone={invite.quota_scope === "personal" ? "info" : "neutral"}>
-              {invite.quota_scope === "personal"
-                ? t("个人额度赞助")
-                : t("本群额度")}
+              {inviteQuotaLabel(invite.quota_scope)}
             </Badge>
             {invite.require_confirm && (
               <Badge tone="warn">{t("需发起人确认")}</Badge>
@@ -428,9 +427,7 @@ export function InviteContextHero({
 
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
           <Badge tone={invite.quota_scope === "personal" ? "info" : "neutral"}>
-            {invite.quota_scope === "personal"
-              ? t("个人额度赞助")
-              : t("本群额度")}
+            {inviteQuotaLabel(invite.quota_scope)}
           </Badge>
           <Badge tone={invite.require_confirm ? "warn" : "ok"}>
             {invite.require_confirm ? t("需发起人确认") : t("一键直接开测")}

@@ -38,6 +38,7 @@ import {
 } from "@/lib/format";
 import { allowedThreadPresets } from "@/lib/speedEffective";
 import {
+  inviteQuotaLabel,
   buildInvitePreviewBody,
   buildInviteSubmitBody,
   canSelectInviteBackends,
@@ -1647,7 +1648,7 @@ function InviteSession({
   const bottomActionBar = (
     <div className="min-w-0">
       <p className="mb-2 break-words text-xs text-[var(--muted)]">
-        {invite.group_title || t("群共享空间")} · {invite.quota_label}
+        {invite.group_title || t("群共享空间")} · {inviteQuotaLabel(invite.quota_scope)}
         {effectiveMode && <> · {t(diagnosticLabels[effectiveMode])}</>}
         {invite.require_confirm && <> · {t("等待发起人确认后开测")}</>}
       </p>

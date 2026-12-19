@@ -6,6 +6,10 @@ import { t } from "../i18n/index.ts";
 // server InviteContext payloads and handling mid-flight sponsor lock / backend
 // drift without deadlocking (R10).
 
+export function inviteQuotaLabel(scope: InviteContext["quota_scope"]) {
+  return scope === "personal" ? t("个人额度赞助") : t("本群额度");
+}
+
 export interface InviteSyncItemLike {
   id: string;
   enabled: boolean;

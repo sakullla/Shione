@@ -1,7 +1,9 @@
+import { getLang, setLang } from "../i18n/index.ts";
 import type { InviteContext } from "../types/api.ts";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  inviteQuotaLabel,
   buildInvitePreviewBody,
   buildInviteSubmitBody,
   canSelectInviteBackends,
@@ -498,4 +500,18 @@ describe("resume a saved invite without re-importing the source", () => {
     assert.ok(restoredDraftBlock({...invite,backends:[{...backend,diagnostics:{...backend.diagnostics,version:"changed"}}]},d,0));
     assert.equal(restoredDraftBlock(invite,{...d,restrictions:["quota"]},0),"quota");
   });
+});
+
+it("localizes both invitation quota scopes with the active language", () => {
+  const previous = getLang();
+  try {
+    setLang("zh");
+    assert.equal(inviteQuotaLabel("group"), "本群额度");
+    assert.equal(inviteQuotaLabel("personal"), "个人额度赞助");
+    setLang("en");
+    assert.equal(inviteQuotaLabel("group"), "Group quota");
+    assert.equal(inviteQuotaLabel("personal"), "Personal quota sponsor");
+  } finally {
+    setLang(previous);
+  }
 });
