@@ -131,6 +131,14 @@ while read id cmd key arg; do echo "$id feature-support support ok"; done
 			t.Fatal(e)
 		}
 		script = bytes.ReplaceAll(script, []byte("192.0.2.7) ms=11"), []byte("203.0.113.11) ms=43"))
+		if name == "mtr" {
+			script = append(script, []byte(`
+if [ -f slow ]; then
+ echo started > ready
+ exec /bin/sleep 6
+fi
+`)...)
+		}
 		if e = os.WriteFile(filepath.Join(workerDir, name), script, 0700); e != nil {
 			t.Fatal(e)
 		}
@@ -181,6 +189,33 @@ while read id cmd key arg; do echo "$id feature-support support ok"; done
 		t.Fatal("protocol mismatch")
 	}
 	result := Run(context.Background(), p, Both, p.Entries[0], nil)
+	if e := os.WriteFile(filepath.Join(workerDir, "slow"), nil, 0600); e != nil {
+		t.Fatal(e)
+	}
+	p.Timeout = 1
+	timeoutResult := Run(context.Background(), p, Exit, p.Entries[0], nil).Segments[0]
+	if timeoutResult.State != "timeout" || timeoutResult.Destination == nil {
+		t.Fatal(timeoutResult)
+	}
+	if e := os.Remove(filepath.Join(workerDir, "ready")); e != nil {
+		t.Fatal(e)
+	}
+	p.Timeout = 4
+	interrupt, stop := context.WithCancel(ctx)
+	defer stop()
+	go func() {
+		for interrupt.Err() == nil {
+			if _, e := os.Stat(filepath.Join(workerDir, "ready")); e == nil {
+				stop()
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	partial := Run(interrupt, p, Exit, p.Entries[0], nil).Segments[0]
+	if partial.State != "canceled" || partial.Destination == nil {
+		t.Fatal(partial)
+	}
 	p.Frozen.TargetVersion = "changed"
 	changed := Run(context.Background(), p, Both, p.Entries[0], nil)
 	if changed.Segments[0].State != "reached" || changed.Segments[1].State != "probe_unavailable" {

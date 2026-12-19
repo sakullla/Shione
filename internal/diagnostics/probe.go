@@ -3,6 +3,7 @@ package diagnostics
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
@@ -19,6 +20,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -95,6 +97,8 @@ func localCapabilities(ctx context.Context) Capability {
 }
 
 type remoteRequest struct {
+	ID       string `json:"id,omitempty"`
+	Cancel   bool   `json:"cancel,omitempty"`
 	Version  string `json:"version"`
 	Target   string `json:"target"`
 	Rounds   int    `json:"rounds"`
@@ -174,24 +178,58 @@ func Capabilities(ctx context.Context) Capability {
 }
 
 func remote(ctx context.Context, p Policy, s Segment) Segment {
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(p.Timeout)*time.Second)
+	// Leave time for TLS setup and for the interrupted tool to flush its report.
+	transport, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Duration(p.Timeout+3)*time.Second)
 	defer cancel()
 	b := bindings()[p.Probe]
 	if p.Frozen == nil || p.Frozen.ProbeVersion != fingerprint(p.Probe, b.URL, b.CAFile) || p.Frozen.TargetVersion == "" {
 		s.State = "probe_unavailable"
 		return s
 	}
-	in := remoteRequest{p.Frozen.TargetVersion, p.Target, p.Rounds, p.Hops, p.Timeout, p.Protocol, p.Family, p.Port}
+	in := remoteRequest{ID: rand.Text(), Version: p.Frozen.TargetVersion, Target: p.Target, Rounds: p.Rounds, Hops: p.Hops, Timeout: p.Timeout, Protocol: p.Protocol, Family: p.Family, Port: p.Port}
 	var result Segment
-	if query(ctx, b, &in, &result) != nil {
-		s.State = "probe_unavailable"
-		if ctx.Err() != nil {
-			s.State = "timeout"
+	if ctx.Err() != nil {
+		s.State = "canceled"
+		return s
+	}
+	done := make(chan error, 1)
+	go func() { done <- query(transport, b, &in, &result) }()
+	var err error
+	var stopped string
+	select {
+	case err = <-done:
+	case <-ctx.Done():
+		// Cancel over the authenticated control channel while the result stream
+		// remains open. Closing the stream is the fallback if no ack arrives.
+		stopped = "canceled"
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			stopped = "timeout"
+		}
+		ack, stop := context.WithTimeout(transport, 500*time.Millisecond)
+		var ok bool
+		if query(ack, b, &remoteRequest{ID: in.ID, Cancel: true}, &ok) != nil || !ok {
+			cancel()
+		}
+		stop()
+		timer := time.AfterFunc(1500*time.Millisecond, cancel)
+		err = <-done
+		timer.Stop()
+		s.State = stopped
+	}
+	if err != nil {
+		if stopped == "" {
+			s.State = "probe_unavailable"
+			if transport.Err() != nil {
+				s.State = "timeout"
+			}
 		}
 		return s
 	}
 	if result.Side != "exit" || result.Family != p.Family || result.Protocol != p.Protocol || result.Target != p.Target || result.Port != p.Port || result.Requested != p.Rounds || !result.consistent(p.Hops) || len(result.Hops) > p.Hops*8 {
 		return s
+	}
+	if stopped != "" {
+		result.State = stopped
 	}
 	result.Address = ""
 	result.Condition = fingerprint(p.Frozen.ProbeVersion, p.Frozen.TargetVersion, p.Revision)
@@ -222,6 +260,7 @@ func Handler(token string, targets map[string]Endpoint) (http.Handler, error) {
 		}
 	}
 	slots := make(chan struct{}, 2)
+	var running sync.Map
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
 			w.WriteHeader(403)
@@ -257,6 +296,14 @@ func Handler(token string, targets map[string]Endpoint) (http.Handler, error) {
 			w.WriteHeader(400)
 			return
 		}
+		if q.Cancel {
+			stop, found := running.Load(q.ID)
+			if found {
+				stop.(context.CancelFunc)()
+			}
+			json.NewEncoder(w).Encode(found)
+			return
+		}
 		p := Policy{Enabled: true, MaxNodes: 1, Parallel: 1, Family: q.Family, Protocol: q.Protocol, Port: q.Port, Timeout: q.Timeout, Rounds: q.Rounds, Hops: q.Hops}
 		t, ok := targets[q.Target]
 		ip, err := netip.ParseAddr(t.Address)
@@ -271,7 +318,16 @@ func Handler(token string, targets map[string]Endpoint) (http.Handler, error) {
 			w.WriteHeader(429)
 			return
 		}
-		result := measure(r.Context(), p, ip, base(p, "exit", "probe", q.Target))
+		job, stop := context.WithCancel(r.Context())
+		defer stop()
+		if q.ID != "" {
+			if _, loaded := running.LoadOrStore(q.ID, stop); loaded {
+				w.WriteHeader(409)
+				return
+			}
+			defer running.Delete(q.ID)
+		}
+		result := measure(job, p, ip, base(p, "exit", "probe", q.Target))
 		json.NewEncoder(w).Encode(result)
 	}), nil
 }

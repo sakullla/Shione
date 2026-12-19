@@ -195,6 +195,9 @@ func (c *Controller) sanitizeEventMeasurements(raw []model.Measurement) []model.
 	copy(out, raw)
 	for i := range out {
 		m := &out[i]
+		if m.Diagnostic != nil {
+			m.Diagnostic = m.Diagnostic.Public()
+		}
 		m.Network = nil
 		m.Entries = nil
 		m.NetworkNote, m.NetworkNoteEN = "", ""

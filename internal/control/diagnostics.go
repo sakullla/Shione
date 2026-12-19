@@ -236,3 +236,23 @@ func (c *Controller) permitDiagnostic(ctx context.Context, rec *taskRecord, req 
 	req.DiagnosticPolicy = &policy
 	return true
 }
+
+// Results can be shared by a whole group or served from a zero-retention
+// cache. Never mutate an observation another reader may still be using.
+func diagnosticProjection(result TaskResult, canExport bool) TaskResult {
+	if canExport {
+		return result
+	}
+	cloned := false
+	for i, m := range result.Measurements {
+		if m.Diagnostic == nil {
+			continue
+		}
+		if !cloned {
+			result.Measurements = slices.Clone(result.Measurements)
+			cloned = true
+		}
+		result.Measurements[i].Diagnostic = m.Diagnostic.Public()
+	}
+	return result
+}

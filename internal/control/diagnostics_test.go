@@ -153,9 +153,49 @@ while read id cmd key arg; do echo "$id feature-support support ok"; done
 			t.Fatalf("measurement %+v", m)
 		}
 	}
+	events := env.ctrl.sanitizeEventMeasurements(res.Measurements)
+	if events[0].Diagnostic.Segments[0].Address != "" || events[0].Diagnostic.Segments[0].Condition != "" {
+		t.Fatal("event contains private route")
+	}
+	if res.Measurements[0].Diagnostic.Segments[0].Address != "192.0.2.7" {
+		t.Fatal("initiator lost actual candidate")
+	}
 	masked := maskMeasurementsStrict(res.Measurements)
 	if masked[0].Diagnostic.Segments[0].Target != "destination" || res.Measurements[0].Diagnostic.Segments[0].Target != "entry_1" {
 		t.Fatal("unsafe or mutating share projection")
+	}
+	c := env.ctrl
+	c.SetGroupMemberVerifier(func(_ context.Context, _ string, tg string) (GroupMembership, error) {
+		return GroupMembership{Member: tg == "101" || tg == "102" || tg == "103", Admin: tg == "103"}, nil
+	})
+	const gid = "-4201"
+	if _, err := c.AllocateGroup(ctx, "root", GroupAllocation{ID: gid, Name: "ExportGroup", Enabled: true, Backends: []string{"b1"}, Limits: GroupLimits{-1, -1, -1}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ConfigureGroup(ctx, "103", gid, GroupPolicy{Enabled: true, Backends: []string{"b1"}, Limits: GroupLimits{-1, -1, -1}}); err != nil {
+		t.Fatal(err)
+	}
+
+	req.GroupID = gid
+	for _, ephemeral := range []bool{false, true} {
+		req.Ephemeral = ephemeral
+		groupTask, err := c.DirectSubmit(ctx, "101", req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.DispatchTask(ctx, groupTask.TaskID); err != nil {
+			t.Fatal(err)
+		}
+		for _, actor := range []string{"102", "101", "103"} {
+			got, err := c.Result(ctx, actor, groupTask.TaskID)
+			if err != nil || len(got.Measurements) == 0 {
+				t.Fatal(actor, err)
+			}
+			segment := got.Measurements[0].Diagnostic.Segments[0]
+			if (segment.Address != "") != (actor == "101" && !ephemeral) {
+				t.Fatal(actor, ephemeral, segment)
+			}
+		}
 	}
 }
 

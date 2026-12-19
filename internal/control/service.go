@@ -1763,7 +1763,7 @@ func (c *Controller) Result(ctx context.Context, actorID, taskID string) (TaskRe
 		return TaskResult{}, err
 	}
 	if entry != nil {
-		return entry.Result, nil
+		return diagnosticProjection(entry.Result, false), nil
 	}
 	measurements, err := c.store.loadMeasurements(taskID)
 	if err != nil {
@@ -1812,7 +1812,7 @@ func (c *Controller) Result(ctx context.Context, actorID, taskID string) (TaskRe
 	}
 	result.CanExportNodes = c.canExportNodes(ctx, actorID, rec, result.Ephemeral)
 	c.publicResult(&result, rec.Nodes)
-	return result, nil
+	return diagnosticProjection(result, result.CanExportNodes), nil
 }
 
 func sortMeasurements(list []model.Measurement, nodes []model.ProxyNode, selection model.ItemSelection, backends []string) {
