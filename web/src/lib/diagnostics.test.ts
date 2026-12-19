@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import {
-  diagnosticBlock, diagnosticItems, changedHops, groupHops, diagnosticExport,
+  diagnosticBlock, diagnosticItems, changedHops, groupHops, diagnosticExport, diagnosticBackends, diagnosticVersions, diagnosticBudget,
   sameConditions, routeSummary, type Offer, type Segment,
 } from "./diagnostics.ts";
 import { buildTaskComparison, filterAndSortTaskCompareRows } from "./taskCompare.ts";
@@ -11,7 +11,7 @@ import { nodeHealth } from "./reportMetrics.ts";
 import { buildCSV, buildTextSummary } from "./format.ts";
 import type { TaskResult } from "../types/api.ts";
 
-const offer: Offer = { entry: true, exit: false, exit_reason: "no_probe",
+const offer: Offer = { version: "v1", entry: true, exit: false, exit_reason: "no_probe",
   max_nodes: 2, family: 4, protocol: "icmp", rounds: 10, timeout_seconds: 20, hops: 24 };
 const backend = { id: "a", state: "online", diagnostics: offer };
 
@@ -109,4 +109,45 @@ it("separates partial route observations from destination non-response and app a
   for (const [overrides, expected] of [[{state:"probe_unavailable"},false],[{rounds:3},false],[{state:"no_destination_reply"},true]] as const) {
     assert.equal(nodeHealth([{...observation, diagnostic:{mode:"mtr_entry", segments:[{...route,...overrides}]}}]).healthy, expected);
   }
+});
+
+it("binds each displayed backend and checks required application probes before preview", () => {
+  const hosts = diagnosticBackends(["a"], [backend], [{id:"latency.tcp",enabled:true},{id:"connectivity.http",enabled:false}]);
+  assert.deepEqual(diagnosticVersions(hosts), {a:"v1"});
+  assert.ok(diagnosticBlock("http_timing", hosts, []));
+  assert.ok(diagnosticBlock("loaded", hosts, ["bandwidth.download"]));
+  assert.equal(diagnosticBlock("stability", hosts, []), "");
+  assert.ok(diagnosticBlock("stability", diagnosticBackends(["a"], [backend], undefined,
+    {a:{"latency.tcp":"unavailable"}}), []));
+  assert.ok(diagnosticBlock("mtr_entry", [{...backend, diagnostics:{...offer, version:undefined}}], []));
+  assert.deepEqual(diagnosticBudget({...offer, defaults:{latency_samples:10, timeout_seconds:90, single_timeout_seconds:5,
+    download_seconds:6, upload_seconds:10}}, {latency_samples:3, single_timeout_seconds:2,download_seconds:14}),
+    {samples:3, single:2, timeout:90, download:14, upload:10});
+});
+
+it("shows distribution changes even with identical average and response counts", () => {
+  const base = {hop:1,sent:10,received:10,avg_ms:30,best_ms:30,worst_ms:30,last_ms:30,stddev_ms:0,loss_pct:0};
+  const before = {...route,hops:[base]};
+  for (const change of [{best_ms:20},{worst_ms:40},{last_ms:40},{stddev_ms:10},{loss_pct:3}]) {
+    const after = {...route,hops:[{...base,...change}]};
+    assert.deepEqual(changedHops(before,after),[1]);
+    const comparison = buildTaskComparison(result(before),result(after));
+    assert.equal(filterAndSortTaskCompareRows(comparison.rows,{onlyDiff:true}).length,1);
+  }
+});
+
+it("exports idle data even after a cancelled transfer, and the HTTP reuse reason", () => {
+  const r = result(route);
+  const idle = {count:3,median_ms:30,p95_ms:42,failed:0,timeouts:0};
+  const m = r.measurements[0];
+  r.selected_items = ["latency.tcp","bandwidth.download","connectivity.http"];
+  r.measurements = [
+    {...m,item_id:"latency.tcp",diagnostic:{mode:"loaded",idle}},
+    {...m,item_id:"bandwidth.download",status:"failed",diagnostic:undefined},
+    {...m,item_id:"connectivity.http",diagnostic:{mode:"http_timing",reused:true}},
+  ];
+  const csv = buildCSV(r);
+  assert.match(csv,/30 ms/);
+  assert.match(csv,/窗口不足/);
+  assert.match(csv,/已复用连接/);
 });

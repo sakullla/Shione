@@ -116,20 +116,32 @@ type Capability struct {
 	Probes    map[string][]string           `json:"probes,omitempty"`
 }
 
+// ApplicationBudget is limited to user-visible sampling and duration settings.
+type ApplicationBudget struct {
+	LatencySamples       int `json:"latency_samples"`
+	TimeoutSeconds       int `json:"timeout_seconds"`
+	SingleTimeoutSeconds int `json:"single_timeout_seconds"`
+	DownloadSeconds      int `json:"download_seconds,omitempty"`
+	UploadSeconds        int `json:"upload_seconds,omitempty"`
+}
+
 type Offer struct {
-	Unavailable string `json:"unavailable,omitempty"`
-	Entry       bool   `json:"entry"`
-	Exit        bool   `json:"exit"`
-	Target      string `json:"target,omitempty"`
-	Family      int    `json:"family"`
-	Protocol    string `json:"protocol"`
-	Port        int    `json:"port,omitempty"`
-	Rounds      int    `json:"rounds"`
-	Hops        int    `json:"hops"`
-	Timeout     int    `json:"timeout_seconds"`
-	MaxNodes    int    `json:"max_nodes"`
-	EntryReason string `json:"entry_reason,omitempty"`
-	ExitReason  string `json:"exit_reason,omitempty"`
+	Defaults         *ApplicationBudget `json:"defaults,omitempty"`
+	UnavailableItems []string           `json:"unavailable_items,omitempty"`
+	Version          string             `json:"version,omitempty"`
+	Unavailable      string             `json:"unavailable,omitempty"`
+	Entry            bool               `json:"entry"`
+	Exit             bool               `json:"exit"`
+	Target           string             `json:"target,omitempty"`
+	Family           int                `json:"family"`
+	Protocol         string             `json:"protocol"`
+	Port             int                `json:"port,omitempty"`
+	Rounds           int                `json:"rounds"`
+	Hops             int                `json:"hops"`
+	Timeout          int                `json:"timeout_seconds"`
+	MaxNodes         int                `json:"max_nodes"`
+	EntryReason      string             `json:"entry_reason,omitempty"`
+	ExitReason       string             `json:"exit_reason,omitempty"`
 }
 
 func (p Policy) Offer(c Capability) Offer {

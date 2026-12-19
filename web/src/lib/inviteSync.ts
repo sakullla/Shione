@@ -214,6 +214,7 @@ export interface BuildInvitePayloadArgs {
   selectedPreset: InviteSyncPresetLike | null;
   selectedItems: readonly string[];
   diagnostic?: string;
+  diagnosticVersions?: Record<string, string>;
   selectedBackends?: readonly string[];
   hasDownloadItem: boolean;
   downloadThreads: number;
@@ -246,7 +247,10 @@ export function buildInvitePreviewBody(
     return body;
   }
 
-  if (args.diagnostic) body.diagnostic = args.diagnostic;
+  if (args.diagnostic) {
+    body.diagnostic = args.diagnostic;
+    if (args.diagnosticVersions) body.diagnostic_versions = args.diagnosticVersions;
+  }
   const defaultPresetKey = args.invite.preset?.id
     ? `${args.invite.preset.kind}:${args.invite.preset.id}`
     : "";

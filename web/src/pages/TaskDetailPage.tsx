@@ -303,7 +303,8 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         if (reqId !== loadReqRef.current) return;
         let resolvedCatalog: CatalogView | null =
           catalogRes.status === "fulfilled" ? catalogRes.value : null;
-        setDiagnosticHosts(resolvedCatalog?.backends ?? []);
+        setDiagnosticHosts(diagnosticBackends(resolvedCatalog?.backends.map(b => b.id) ?? [],
+          resolvedCatalog?.backends, resolvedCatalog?.items, resolvedCatalog?.backend_items));
         let groupRp: ReportPreferences | null =
           st.group_id && resolvedCatalog
             ? resolvedCatalog.group_report_prefs || null
@@ -1584,6 +1585,15 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         diagnosticAction={canExportNodes && !status.ephemeral && drawerRow && result ? (
           <NodeDiagnosticLaunch key={drawerRow.nodeId} task={taskId} node={drawerRow.nodeId}
             group={Boolean(status.group_id)} items={result.selected_items ?? []}
+            params={result.diagnostic_params}
+            refresh={async () => {
+              const request = loadReqRef.current;
+              const qs = status.group_id ? "?group_id=" + encodeURIComponent(status.group_id) : "";
+              const cat = await api<CatalogView>("/v1/catalog" + qs);
+              if (request === loadReqRef.current) {
+                setDiagnosticHosts(diagnosticBackends(result.backends, cat.backends, cat.items, cat.backend_items));
+              }
+            }}
             backends={diagnosticBackends(result.backends, diagnosticHosts)} />
         ) : undefined}
         open={Boolean(drawerRow)}

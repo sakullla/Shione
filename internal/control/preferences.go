@@ -925,7 +925,15 @@ func (c *Controller) buildCatalog(ctx context.Context, actor, groupID string, ba
 			if err != nil {
 				caps = diagnostics.Capability{Reason: "worker_unreachable"}
 			}
-			o := policy.Offer(caps)
+			speed, found := speedSummary.Backends[b.ID]
+			if !found && speedConfigurable(b.Kind) {
+				single, err := c.speedSummaryFor(ctx, []BackendView{b}, nil)
+				if err != nil {
+					return CatalogView{}, err
+				}
+				speed = single.Backends[b.ID]
+			}
+			o := diagnosticOffer(b.ID, policy, caps, speed, backendItems[b.ID])
 			visibleBackends[i].Diagnostics = &o
 		}
 	}

@@ -1,5 +1,5 @@
 import { DiagnosticPicker } from "@/components/DiagnosticPicker";
-import { diagnosticBackends, diagnosticBlock, diagnosticItems, diagnosticLabels, type DiagnosticMode } from "@/lib/diagnostics";
+import { diagnosticVersions, diagnosticBackends, diagnosticBlock, diagnosticItems, diagnosticLabels, type DiagnosticMode } from "@/lib/diagnostics";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -168,7 +168,8 @@ export function WorkbenchPage({
 
   // Optional non-blocking preview state
   const [diagnostic, setDiagnostic] = useState<DiagnosticMode>("");
-  const diagnosticHosts = diagnosticBackends(selectedBackends, catalog?.backends);
+  const diagnosticHosts = diagnosticBackends(selectedBackends, catalog?.backends, catalog?.items, catalog?.backend_items);
+  const diagnosticKey = diagnostic ? JSON.stringify(diagnosticVersions(diagnosticHosts)) : "";
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
   const [previewConfigKey, setPreviewConfigKey] = useState<string>("");
   const [previewing, setPreviewing] = useState(false);
@@ -522,7 +523,7 @@ export function WorkbenchPage({
         inputText,
         fileName,
         httpKind,
-        diagnostic,
+        diagnostic, diagnosticKey,
         selectedItems: [...selectedItems].sort(),
         selectedBackends: [...selectedBackends].sort(),
         currentFilter,
@@ -535,7 +536,7 @@ export function WorkbenchPage({
       inputText,
       fileName,
       httpKind,
-      diagnostic,
+      diagnostic, diagnosticKey,
       selectedItems,
       selectedBackends,
       currentFilter,
@@ -821,6 +822,15 @@ export function WorkbenchPage({
     setLaunchError("");
   }
 
+  async function refreshDiagnosticCatalog() {
+    const request = workspaceRequest.current;
+    clearPreview();
+    setLaunchError(t("诊断配置已变化，请重新预览。"));
+    const query = activeGroup ? "?group_id=" + encodeURIComponent(activeGroup) : "";
+    const fresh = await api<CatalogView>("/v1/catalog" + query).catch(() => null);
+    if (fresh && request === workspaceRequest.current) setCatalog(fresh);
+  }
+
   function validateBeforeRequest(): string {
     if (!inputText.trim()) return t("请先粘贴订阅链接、节点文本或拖入配置文件。");
     if (inputTooLarge) return t("输入内容超过 16 MiB 上限，请精简后再试。");
@@ -897,6 +907,7 @@ export function WorkbenchPage({
         continuation_id: continuationId || undefined,
         input: buildInputPayload(),
         filter: currentFilter,
+        diagnostic_versions: diagnostic ? diagnosticVersions(diagnosticHosts) : undefined,
         items: diagnosticItems(diagnostic, selectedItems),
         backends: selectedBackends,
         params: diagnostic ? { ...currentParams, diagnostic } : currentParams,
@@ -931,6 +942,10 @@ export function WorkbenchPage({
       }
     } catch (e) {
       if (request !== previewRequest.current || latestConfigKey.current !== currentConfigKey) return;
+      if (diagnostic && e instanceof ApiError && e.status === 409) {
+        await refreshDiagnosticCatalog();
+        return;
+      }
       if (e instanceof ApiError && e.code === "item_not_available") {
         const unavailIds = extractUnavailableItems(e.data);
         setLaunchError(formatUnavailableItemsMessage(unavailIds, itemLabelsById));
@@ -1042,6 +1057,7 @@ export function WorkbenchPage({
         continuation_id: continuationId || undefined,
         input: buildInputPayload(),
         filter: currentFilter,
+        diagnostic_versions: diagnostic ? diagnosticVersions(diagnosticHosts) : undefined,
         items: diagnosticItems(diagnostic, selectedItems),
         backends: selectedBackends,
         params: diagnostic ? { ...currentParams, diagnostic } : currentParams,
@@ -1067,6 +1083,10 @@ export function WorkbenchPage({
     } catch (e) {
       if (request !== workspaceRequest.current) return;
       if (e instanceof ApiError) {
+        if (diagnostic && e.status === 409) {
+          await refreshDiagnosticCatalog();
+          return;
+        }
         if (e.status === 0 || e.status === 504) {
           setUnconfirmed(true);
           setLaunchError(t("上次提交结果未知"));
@@ -1130,6 +1150,8 @@ export function WorkbenchPage({
     setDraftSubmitting(true);
     try {
       const created = await apiPost<{ task_id: string }>("/v1/tasks", {
+        diagnostic_versions: loadedDraft.params?.diagnostic
+          ? diagnosticVersions(diagnosticBackends(loadedDraft.selected_backends, loadedDraft.backends)) : undefined,
         draft_id: loadedDraft.draft_id,
         revision: loadedDraft.revision,
         group_id: loadedDraft.group_id || undefined,
@@ -1388,8 +1410,8 @@ export function WorkbenchPage({
 
           {loadedDraft.params?.diagnostic && (
             <DiagnosticPicker mode={loadedDraft.params.diagnostic} onChange={() => {}} disabled
-              items={loadedDraft.selection.selected} count={loadedDraft.filtered}
-              backends={diagnosticBackends(loadedDraft.selected_backends, catalog?.backends)} />
+              items={loadedDraft.selection.selected} params={loadedDraft.params} count={loadedDraft.filtered}
+              backends={diagnosticBackends(loadedDraft.selected_backends, loadedDraft.backends)} />
           )}
           {(loadedDraft.warnings || []).length > 0 && (
             <AlertBanner tone="warn" className="mt-4">
@@ -1592,6 +1614,7 @@ export function WorkbenchPage({
 
           <DiagnosticPicker backends={diagnosticHosts} items={selectedItems}
             mode={diagnostic} disabled={submitting}
+            params={(!previewStale && preview?.params) || currentParams}
             count={previewStale ? undefined : preview?.filtered}
             onChange={mode => {
               setDiagnostic(mode);

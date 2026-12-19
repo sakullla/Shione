@@ -192,6 +192,9 @@ while read id cmd key arg; do echo "$id feature-support support ok"; done
 			if err != nil || len(got.Measurements) == 0 {
 				t.Fatal(actor, err)
 			}
+			if (got.DiagnosticParams != nil) != (actor == "101" && !ephemeral) {
+				t.Fatalf("unexpected diagnostic budget for %q, ephemeral %t", actor, ephemeral)
+			}
 			segment := got.Measurements[0].Diagnostic.Segments[0]
 			if (segment.Address != "") != (actor == "101" && !ephemeral) {
 				t.Fatal(actor, ephemeral, segment)
@@ -276,5 +279,160 @@ func TestDiagnosticRetestBindsOnce(t *testing.T) {
 	var wire RetestRequest
 	if err := json.Unmarshal([]byte(`{"diagnostic":"mtr_entry","continuation_id":"original-topic","ContinuationID":"original-topic"}`), &wire); err != nil || wire.ContinuationID != "" {
 		t.Fatal("continuation exposed", err)
+	}
+}
+
+type changingDiagnosticExecutor struct {
+	diagExecutor
+	probeVersion, targetVersion string
+}
+
+func (e *changingDiagnosticExecutor) Capabilities(ctx context.Context) (worker.Capabilities, error) {
+	caps, err := e.diagExecutor.Capabilities(ctx)
+	d := caps.Diagnostics
+	d.Versions["west"] = e.probeVersion
+	for _, alias := range []string{"test", "other"} {
+		d.Services["west"][alias] = diagnostics.Service{Version: e.targetVersion, Family: 4, Protocol: "icmp"}
+	}
+	d.Probes["west"] = []string{"test", "other"}
+	return caps, err
+}
+
+func TestDiagnosticOfferBoundThroughAdmission(t *testing.T) {
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	ctx := context.Background()
+	exec := &changingDiagnosticExecutor{probeVersion: "v1", targetVersion: "v1"}
+	env.executors["b1"] = exec
+	env.registerBackend("b1", model.BackendOnline)
+	c := env.ctrl
+	policy := diagnostics.Policy{Enabled: true, Entries: []string{"192.0.2.7"}, Probe: "west", Target: "test", Family: 4, Protocol: "icmp", Rounds: 4, Hops: 8, MaxNodes: 5, Parallel: 1, Timeout: 6}
+	save := func() {
+		t.Helper()
+		if err := c.saveSettingJSON(ctx, "root", "diagnostic:b1", "settings.diagnostics", policy); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save()
+	cat, err := c.Catalog(ctx, "alice", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offer := cat.Backends[0].Diagnostics
+	if offer == nil || offer.Version == "" || offer.Defaults == nil || offer.Defaults.LatencySamples != engine.DefaultLatencySamples {
+		t.Fatalf("offer %+v", offer)
+	}
+	versions := map[string]string{"b1": offer.Version}
+	in := yamlInput()
+	in.Value = strings.ReplaceAll(in.Value, "127.0.0.1", "192.0.2.7")
+	params := &Params{Diagnostic: diagnostics.Both, LatencySamples: 7, SingleTimeoutSeconds: 4, TimeoutSeconds: 55, Concurrency: 1, SortBy: model.SortOriginal}
+	req := PreviewRequest{Input: in, Backends: []string{"b1"}, Params: params, DiagnosticVersions: versions}
+	preview, err := c.Preview(ctx, "alice", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.Backends[0].Diagnostics.Version != offer.Version {
+		t.Fatal("wrong preview version")
+	}
+	commit := SubmitRequest{DraftID: preview.DraftID, Revision: preview.Revision, DiagnosticVersions: map[string]string{"b1": "other"}}
+	if _, err := c.Submit(ctx, "alice", commit); !IsCode(err, CodeConflict) {
+		t.Fatalf("changed confirmation version: %v", err)
+	}
+	commit.DiagnosticVersions = nil
+	direct := SubmitRequest{Input: in, Backends: req.Backends, Params: params, DiagnosticVersions: versions}
+	original, err := c.DirectSubmit(ctx, "alice", direct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := c.Result(ctx, "alice", original.TaskID)
+	if err != nil || result.DiagnosticParams == nil || *result.DiagnosticParams != (Params{LatencySamples: 7, SingleTimeoutSeconds: 4, TimeoutSeconds: 55}) {
+		t.Fatalf("budget projection %+v: %v", result.DiagnosticParams, err)
+	}
+	sanitizeResultForShare(&result)
+	if result.DiagnosticParams != nil {
+		t.Fatal("budget in public projection")
+	}
+	retest := RetestRequest{NodeID: "yaml-0001", Diagnostic: diagnostics.Both, DiagnosticVersions: versions}
+	reject := func() {
+		t.Helper()
+		if _, err := c.Preview(ctx, "alice", req); !IsCode(err, CodeConflict) {
+			t.Fatalf("preview: %v", err)
+		}
+		if _, err := c.DirectSubmit(ctx, "alice", direct); !IsCode(err, CodeConflict) {
+			t.Fatalf("direct submit: %v", err)
+		}
+		if _, err := c.RetestWithOptions(ctx, "alice", original.TaskID, retest); !IsCode(err, CodeConflict) {
+			t.Fatalf("retest: %v", err)
+		}
+		if _, err := c.Submit(ctx, "alice", commit); !IsCode(err, CodeConflict) {
+			t.Fatalf("draft submit: %v", err)
+		}
+	}
+	policy.Rounds++
+	save()
+	reject()
+	policy.Rounds--
+	policy.Target = "other"
+	save()
+	reject()
+	policy.Target = "test"
+	save()
+	exec.targetVersion = "v2"
+	reject()
+	exec.targetVersion, exec.probeVersion = "v1", "v2"
+	reject()
+	exec.probeVersion = "v1"
+	if _, err := c.Submit(ctx, "alice", commit); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.RetestWithOptions(ctx, "alice", original.TaskID, retest); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDiagnosticPartialRouteReceipt(t *testing.T) {
+	env := newTestEnv(t, false)
+	ctx := context.Background()
+	env.setupUsers("alice")
+	env.executors["b1"] = &diagExecutor{}
+	env.registerBackend("b1", model.BackendOnline)
+	c := env.ctrl
+	policy := diagnostics.Policy{Enabled: true, Entries: []string{"192.0.2.7"}, Probe: "west", Target: "test", Family: 4, Protocol: "icmp", Rounds: 4, Hops: 8, MaxNodes: 5, Parallel: 1, Timeout: 6}
+	if err := c.saveSettingJSON(ctx, "root", "diagnostic:b1", "settings.diagnostics", policy); err != nil {
+		t.Fatal(err)
+	}
+	in := yamlInput()
+	in.Value = strings.ReplaceAll(in.Value, "127.0.0.1", "192.0.2.7")
+	task, err := c.DirectSubmit(ctx, "alice", SubmitRequest{Input: in, Backends: []string{"b1"}, Params: &Params{Diagnostic: diagnostics.Both}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := c.store.loadTask(task.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt := Receipt{TaskID: task.TaskID, BackendID: "b1", Attempt: 1, Final: true}
+	for _, node := range rec.Nodes {
+		receipt.Measurements = append(receipt.Measurements, model.Measurement{
+			TaskID: task.TaskID, BackendID: "b1", NodeID: node.InstanceID, ItemID: engine.ItemDiagnostic, Kind: model.MetricTopology,
+			Attempt: 1, Status: model.StatusPartial, Diagnostic: &diagnostics.Observation{Mode: diagnostics.Both,
+				Segments: []diagnostics.Segment{{Side: "entry", Rounds: 4, Requested: 4, State: "reached"}, {Side: "exit", State: "probe_unavailable"}}},
+		})
+	}
+	if ok, err := c.ApplyReceipt(ctx, receipt); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	runs, err := c.store.loadBackendRuns(task.TaskID)
+	if err != nil || runs["b1"].State != RunPartial {
+		t.Fatal(runs, err)
+	}
+	status, err := c.Status(ctx, "alice", task.TaskID)
+	if err != nil || status.State != model.TaskPartial || status.Failure != nil || status.Progress.Done != len(rec.Nodes) || status.Progress.Failed != 0 {
+		t.Fatal(status, err)
+	}
+	for _, item := range []string{engine.ItemDiagnostic, engine.ItemTCPPing} {
+		if classifyBackendState([]model.Measurement{{Status: model.StatusPartial, ItemID: item}}, nil) != RunFailed {
+			t.Fatal("empty partial accepted", item)
+		}
 	}
 }

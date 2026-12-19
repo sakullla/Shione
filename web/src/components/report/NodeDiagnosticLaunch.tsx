@@ -1,11 +1,12 @@
 import React, { useRef, useState } from "react";
 import { DiagnosticPicker } from "@/components/DiagnosticPicker";
 import { t } from "@/i18n";
-import { apiPost } from "@/lib/api";
+import { ApiError, apiPost } from "@/lib/api";
 import { navigateTo } from "@/lib/router";
-import { diagnosticBlock, type DiagnosticBackend, type DiagnosticMode } from "@/lib/diagnostics";
+import { diagnosticVersions, type DiagnosticBudget, diagnosticBlock, type DiagnosticBackend, type DiagnosticMode } from "@/lib/diagnostics";
 
-export function NodeDiagnosticLaunch({ task, node, items, backends, group }: {
+export function NodeDiagnosticLaunch({ task, node, items, backends, group, params, refresh }: {
+  params?: DiagnosticBudget; refresh: () => Promise<void>;
   task: string; node: string; items: string[]; backends: DiagnosticBackend[]; group: boolean;
 }) {
   const [mode, setMode] = useState<DiagnosticMode>("");
@@ -20,9 +21,14 @@ export function NodeDiagnosticLaunch({ task, node, items, backends, group }: {
     setError("");
     try {
       const response = await apiPost<{task_id: string}>(
-        "/v1/tasks/" + encodeURIComponent(task) + "/retest", { node_id: node, diagnostic: mode });
+        "/v1/tasks/" + encodeURIComponent(task) + "/retest", { node_id: node, diagnostic: mode, diagnostic_versions: diagnosticVersions(backends) });
       navigateTo("task/" + encodeURIComponent(response.task_id) + "?from=" + encodeURIComponent(task));
     } catch (e) {
+      if (e instanceof ApiError && e.status === 409) {
+        await refresh().catch(() => {});
+        setError(t("诊断配置已变化，请核对最新设置后重新确认。"));
+        return;
+      }
       setError(e instanceof Error ? e.message : t("无法开始诊断，请核对权限及后端状态。"));
     } finally {
       lock.current = false;
@@ -31,7 +37,7 @@ export function NodeDiagnosticLaunch({ task, node, items, backends, group }: {
   }
   return (
     <div>
-      <DiagnosticPicker backends={backends} mode={mode} count={1} items={items} disabled={busy}
+      <DiagnosticPicker backends={backends} mode={mode} count={1} params={params} items={items} disabled={busy}
         onChange={value => { setMode(value); setError(""); }} />
       {mode && (
         <div className="space-y-2 px-4 text-xs">

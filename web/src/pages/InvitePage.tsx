@@ -1,5 +1,5 @@
 import { DiagnosticPicker } from "@/components/DiagnosticPicker";
-import { diagnosticBackends, diagnosticBlock, diagnosticLabels, type DiagnosticMode } from "@/lib/diagnostics";
+import { diagnosticVersions, diagnosticBackends, diagnosticBlock, diagnosticLabels, type DiagnosticMode } from "@/lib/diagnostics";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
@@ -205,6 +205,7 @@ export function InvitePage({
   const [previewError, setPreviewError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const previewSeqRef = useRef(0);
+  const previewLock = useRef<string | null>(null);
   const submittingRef = useRef(false);
   const releasingRef = useRef(false);
 
@@ -348,6 +349,7 @@ export function InvitePage({
   // Reset and load when inviteId or auth changes
   useEffect(() => {
     previewSeqRef.current += 1;
+    previewLock.current = null;
     setPreviewing(false);
     taskReqSeqRef.current += 1;
     setDiagnostic("");
@@ -874,6 +876,7 @@ export function InvitePage({
   async function refreshInviteConfig() {
     if (refreshingInvite || submitting || releasing) return;
     previewSeqRef.current += 1;
+    previewLock.current = null;
     setPreviewing(false);
     setRefreshingInvite(true);
     setPreview(null);
@@ -915,7 +918,7 @@ export function InvitePage({
 
   const diagnosticHosts = diagnosticBackends(selectedBackends, [
     ...(invite?.available_backends ?? []), ...(invite?.backends ?? []),
-  ]);
+  ], invite?.offered_items);
   const diagnosticKey = diagnostic ? JSON.stringify(diagnosticHosts) : "";
   const currentConfigKey = useMemo(
     () =>
@@ -954,8 +957,17 @@ export function InvitePage({
   const previewStale = Boolean(preview && previewConfigKey !== currentConfigKey);
 
   useEffect(() => {
+    if (previewLock.current !== null && previewLock.current !== currentConfigKey) {
+      previewSeqRef.current++;
+      previewLock.current = null;
+      setPreviewing(false);
+    }
+  }, [currentConfigKey]);
+
+  useEffect(() => {
     if (diagnostic && invite && !invite.allow_pick) {
       previewSeqRef.current++;
+      previewLock.current = null;
       setPreviewing(false);
       setDiagnostic("");
       setPreview(null);
@@ -1011,6 +1023,8 @@ export function InvitePage({
         setPreviewError(blocked || t("邀请不允许更改测试项目"));
         return null;
       }
+      if (previewLock.current === currentConfigKey) return null;
+      previewLock.current = currentConfigKey;
       const seq = ++previewSeqRef.current;
       setPreviewing(true);
       setPreviewError("");
@@ -1039,6 +1053,7 @@ export function InvitePage({
       try {
         const body = buildInvitePreviewBody({
           diagnostic,
+          diagnosticVersions: diagnostic ? diagnosticVersions(diagnosticHosts) : undefined,
           input: {
             kind,
             value: raw,
@@ -1119,6 +1134,7 @@ export function InvitePage({
         return null;
       } finally {
         if (!unmountedRef.current && seq === previewSeqRef.current) {
+          previewLock.current = null;
           setPreviewing(false);
         }
       }
@@ -1126,6 +1142,7 @@ export function InvitePage({
     [
       invite,
       cleanId,
+      currentConfigKey,
       submitting,
       releasing,
       inputText,
@@ -1167,6 +1184,7 @@ export function InvitePage({
 
   function clearInput() {
     previewSeqRef.current += 1;
+    previewLock.current = null;
     setPreviewing(false);
     setInputText("");
     setFileName("");
@@ -1185,6 +1203,7 @@ export function InvitePage({
       submitting ||
       releasing ||
       previewing ||
+      previewLock.current !== null ||
       submittingRef.current ||
       releasingRef.current
     ) {
@@ -1258,6 +1277,7 @@ export function InvitePage({
 
     // Invalidate any in-flight preview callback before starting atomic submit
     previewSeqRef.current += 1;
+    previewLock.current = null;
     setPreviewing(false);
     submittingRef.current = true;
     setSubmitting(true);
@@ -1386,6 +1406,7 @@ export function InvitePage({
       return;
     }
     previewSeqRef.current += 1;
+    previewLock.current = null;
     setPreviewing(false);
     releasingRef.current = true;
     setReleasing(true);
@@ -1843,9 +1864,10 @@ export function InvitePage({
 
           {invite.allow_pick && (
             <DiagnosticPicker backends={diagnosticHosts} items={selectedItems} mode={diagnostic}
-              count={matchedPreview?.filtered} disabled={submitting || releasing}
+              params={matchedPreview?.params} count={matchedPreview?.filtered} disabled={submitting || releasing}
               onChange={next => {
                 previewSeqRef.current++;
+                previewLock.current = null;
                 setPreviewing(false);
                 setDiagnostic(next);
                 setPreview(null);

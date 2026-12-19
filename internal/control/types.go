@@ -285,17 +285,18 @@ func (in InputRequest) importerRequest() importer.Request {
 
 // PreviewRequest opens the selection screen for one input.
 type PreviewRequest struct {
-	DraftID        string              `json:"draft_id,omitempty"`
-	Revision       int                 `json:"revision,omitempty"`
-	GroupID        string              `json:"group_id,omitempty"`
-	ContinuationID string              `json:"continuation_id,omitempty"`
-	PerNodeLimit   *model.PayloadBytes `json:"per_node_limit,omitempty"`
-	Params         *Params             `json:"params,omitempty"`
-	Input          InputRequest        `json:"input"`
-	Filter         model.Filter        `json:"filter"`
-	Items          []string            `json:"items,omitempty"`
-	RequiredItems  []string            `json:"required_items,omitempty"`
-	Backends       []string            `json:"backends,omitempty"`
+	DiagnosticVersions map[string]string   `json:"diagnostic_versions,omitempty"`
+	DraftID            string              `json:"draft_id,omitempty"`
+	Revision           int                 `json:"revision,omitempty"`
+	GroupID            string              `json:"group_id,omitempty"`
+	ContinuationID     string              `json:"continuation_id,omitempty"`
+	PerNodeLimit       *model.PayloadBytes `json:"per_node_limit,omitempty"`
+	Params             *Params             `json:"params,omitempty"`
+	Input              InputRequest        `json:"input"`
+	Filter             model.Filter        `json:"filter"`
+	Items              []string            `json:"items,omitempty"`
+	RequiredItems      []string            `json:"required_items,omitempty"`
+	Backends           []string            `json:"backends,omitempty"`
 }
 
 // NodeInfo is the credential-free description of one imported node.
@@ -348,17 +349,18 @@ type Preview struct {
 
 // SubmitRequest creates a task. Items nil means "all currently enabled items".
 type SubmitRequest struct {
-	DraftID        string              `json:"draft_id,omitempty"`
-	Revision       int                 `json:"revision,omitempty"`
-	GroupID        string              `json:"group_id,omitempty"`
-	ContinuationID string              `json:"continuation_id,omitempty"`
-	PerNodeLimit   *model.PayloadBytes `json:"per_node_limit,omitempty"`
-	Input          InputRequest        `json:"input"`
-	Filter         model.Filter        `json:"filter"`
-	Items          []string            `json:"items,omitempty"`
-	RequiredItems  []string            `json:"required_items,omitempty"`
-	Backends       []string            `json:"backends"`
-	Params         *Params             `json:"params,omitempty"`
+	DiagnosticVersions map[string]string   `json:"diagnostic_versions,omitempty"`
+	DraftID            string              `json:"draft_id,omitempty"`
+	Revision           int                 `json:"revision,omitempty"`
+	GroupID            string              `json:"group_id,omitempty"`
+	ContinuationID     string              `json:"continuation_id,omitempty"`
+	PerNodeLimit       *model.PayloadBytes `json:"per_node_limit,omitempty"`
+	Input              InputRequest        `json:"input"`
+	Filter             model.Filter        `json:"filter"`
+	Items              []string            `json:"items,omitempty"`
+	RequiredItems      []string            `json:"required_items,omitempty"`
+	Backends           []string            `json:"backends"`
+	Params             *Params             `json:"params,omitempty"`
 	// RuleID is internal: rule submission records which rule produced the task.
 	RuleID    string `json:"rule_id,omitempty"`
 	Ephemeral bool   `json:"ephemeral,omitempty"`
@@ -397,6 +399,7 @@ type ConcurrencyLimitExceeded struct {
 
 // RetestRequest optionally scopes a task retest to only previously failed nodes.
 type RetestRequest struct {
+	DiagnosticVersions map[string]string `json:"diagnostic_versions,omitempty"`
 	// Only the in-process Telegram adapter can bind a diagnostic to a launch.
 	ContinuationID string `json:"-"`
 	Diagnostic     string `json:"diagnostic,omitempty"`
@@ -485,15 +488,16 @@ type BackendRun struct {
 // record shared with the report renderer) and adds per-backend states and the
 // script audit trail. Credentials are never part of this value.
 type TaskResult struct {
-	StartedAt      *time.Time        `json:"started_at,omitempty"`
-	NodeKeys       map[string]string `json:"node_keys,omitempty"`
-	ActorID        string            `json:"actor_id"`
-	CreatedAt      time.Time         `json:"created_at"`
-	GroupID        string            `json:"group_id,omitempty"`
-	Ephemeral      bool              `json:"ephemeral,omitempty"`
-	ExpiresAt      *time.Time        `json:"expires_at,omitempty"`
-	CanExportNodes bool              `json:"can_export_nodes,omitempty"`
-	SortBy         string            `json:"sort_by,omitempty"`
+	DiagnosticParams *Params           `json:"diagnostic_params,omitempty"`
+	StartedAt        *time.Time        `json:"started_at,omitempty"`
+	NodeKeys         map[string]string `json:"node_keys,omitempty"`
+	ActorID          string            `json:"actor_id"`
+	CreatedAt        time.Time         `json:"created_at"`
+	GroupID          string            `json:"group_id,omitempty"`
+	Ephemeral        bool              `json:"ephemeral,omitempty"`
+	ExpiresAt        *time.Time        `json:"expires_at,omitempty"`
+	CanExportNodes   bool              `json:"can_export_nodes,omitempty"`
+	SortBy           string            `json:"sort_by,omitempty"`
 	model.ResultSet
 	BackendRuns []BackendRun      `json:"backend_runs,omitempty"`
 	ScriptRuns  []model.ScriptRun `json:"script_runs,omitempty"`

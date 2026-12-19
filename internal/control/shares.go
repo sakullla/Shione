@@ -544,6 +544,7 @@ func sanitizeResultForShare(r *TaskResult) {
 	r.GroupID = ""
 	r.NodeKeys = nil
 	r.CanExportNodes = false
+	r.DiagnosticParams = nil
 	for id, name := range r.NodeNames {
 		r.NodeNames[id] = maskTextStrict(name)
 	}

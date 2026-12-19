@@ -11,7 +11,17 @@ export interface Limits {
   timeout_seconds: number;
   max_nodes: number;
 }
+export interface DiagnosticBudget {
+  latency_samples?: number;
+  single_timeout_seconds?: number;
+  timeout_seconds?: number;
+  download_seconds?: number;
+  upload_seconds?: number;
+}
 export interface Offer extends Limits {
+  version?: string;
+  defaults?: DiagnosticBudget;
+  unavailable_items?: string[];
   entry: boolean;
   exit: boolean;
   target?: string;
@@ -24,6 +34,7 @@ export interface DiagnosticBackend {
   name?: string;
   state?: string;
   diagnostics?: Offer;
+  unavailableItems?: string[];
 }
 export interface Hop {
   hop: number;
@@ -121,12 +132,17 @@ export function diagnosticBlock(mode: DiagnosticMode, backends: DiagnosticBacken
   if (mode === "loaded" && diagnosticItems(mode, items).length < 2)
     return t("负载延迟需先选择下载或上传，不会自动添加流量测试。");
   const sides = routeSides(mode);
+  const required = sides.length ? [] : diagnosticItems(mode, items);
   for (const b of backends) {
     const o = b.diagnostics;
+    const missing = required.find(id =>
+      b.unavailableItems?.includes(id) || o?.unavailable_items?.includes(id));
     let message = "";
     if (b.state === "offline") message = diagnosticReason("worker_unreachable");
     else if (!o) message = t("未启用高级测试");
     else if (o.unavailable) message = diagnosticReason(o.unavailable);
+    else if (!o.version) message = t("请刷新以获取最新诊断配置");
+    else if (missing) message = t("所需项目不可用：{0}", missing);
     else if (count !== undefined && count > o.max_nodes) message = t("超出 {0} 个节点上限", o.max_nodes);
     else if (sides.includes("entry") && !o.entry) message = diagnosticReason(o.entry_reason);
     else if (sides.includes("exit") && !o.exit) message = diagnosticReason(o.exit_reason);
@@ -135,8 +151,33 @@ export function diagnosticBlock(mode: DiagnosticMode, backends: DiagnosticBacken
   return "";
 }
 
-export function diagnosticBackends(ids: string[], catalog: DiagnosticBackend[] = []): DiagnosticBackend[] {
-  return ids.map(id => catalog.find(b => b.id === id) ?? { id });
+const applicationItems = ["latency.tcp", "connectivity.http", "bandwidth.download", "bandwidth.upload"];
+
+export function diagnosticBackends(ids: string[], catalog: DiagnosticBackend[] = [],
+  offered?: readonly { id: string; enabled: boolean }[], matrix?: Record<string, Record<string, string>>
+): DiagnosticBackend[] {
+  return ids.map(id => {
+    const host = catalog.find(b => b.id === id) ?? { id };
+    if (!offered && !matrix) return host;
+    const unavailableItems = applicationItems.filter(item => {
+      const status = matrix?.[id]?.[item];
+      if (status) return status === "unavailable";
+      return offered ? !offered.some(o => o.id === item && o.enabled) : false;
+    });
+    return { ...host, unavailableItems };
+  });
+}
+
+export function diagnosticVersions(hosts: DiagnosticBackend[]) {
+  return Object.fromEntries(hosts.map(b => [b.id, b.diagnostics?.version ?? ""]));
+}
+
+export function diagnosticBudget(offer: Offer, params?: DiagnosticBudget) {
+  const value = (key: keyof DiagnosticBudget) => params?.[key] || offer.defaults?.[key];
+  return {
+    samples: value("latency_samples"), single: value("single_timeout_seconds"), timeout: value("timeout_seconds"),
+    download: value("download_seconds"), upload: value("upload_seconds"),
+  };
 }
 export function labelForSegment(s: Segment) {
   if (s.state === "no_destination_reply") return t("本次未收到终点响应");
@@ -170,7 +211,8 @@ export function groupHops(segment: Segment) {
 export function changedHops(a: Segment, b: Segment): number[] {
   const left = groupHops(a), right = groupHops(b);
   const shape = (hops?: Hop[]) => hops?.map(h =>
-    [h.received, h.sent, h.avg_ms, h.responders?.length ?? 0].join("/")
+    [h.received, h.sent, h.loss_pct, h.last_ms, h.avg_ms, h.best_ms, h.worst_ms,
+      h.stddev_ms, h.responders?.length ?? 0].join("/")
   ).sort().join("|");
   return [...new Set([...left.keys(), ...right.keys()])]
     .filter(i => shape(left.get(i)) !== shape(right.get(i))).sort((x,y) => x-y);
@@ -210,7 +252,8 @@ export function diagnosticExport(o: Observation) {
   }).join(" | ");
   if (o.mode === "http_timing") {
     const state = o.http_state && Object.hasOwn(httpLabels, o.http_state) ? httpLabels[o.http_state] : "未知";
-    return [t(state), "HTTP " + num(o.http_status), ...Object.entries(phases).map(([key, label]) =>
+    return [t(state), "HTTP " + num(o.http_status), ...(o.reused ? [t("已复用连接")] : []),
+      ...Object.entries(phases).map(([key, label]) =>
       t(label) + " " + ms(o.phases_ms?.[key]))].join(" · ");
   }
   const distribution = (d?: Distribution) => d ? [

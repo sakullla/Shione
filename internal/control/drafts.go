@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -141,6 +142,9 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 	p := &d.Preview
 	if r.Params != nil && r.Params.Diagnostic != "" {
 		r.Items = diagnosticItems(r.Params.Diagnostic, r.Items)
+		if r.DiagnosticVersions != nil && len(r.DiagnosticVersions) != len(r.Backends) {
+			return diagnosticChanged()
+		}
 		if len(r.Backends) == 0 {
 			return requestError(CodeInvalid, "select a diagnostic backend")
 		}
@@ -411,12 +415,40 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 			m, ok := exec.(worker.ManagedExecutor)
 			caps := worker.Capabilities{}
 			if ok && e == nil {
-				caps, e = c.backendCapabilities(ctx, b, m)
+				if p.Params.Diagnostic != "" && r.DiagnosticVersions != nil {
+					// A catalog cache hit cannot establish that a probe still has the
+					// same binding. Re-read capabilities at preview and admission.
+					timeout, cancel := context.WithTimeout(ctx, 3*time.Second)
+					caps, e = m.Capabilities(timeout)
+					cancel()
+					if e == nil {
+						c.setCachedCapabilities(b, caps)
+					}
+				} else {
+					caps, e = c.backendCapabilities(ctx, b, m)
+				}
 			}
 			if mode := p.Params.Diagnostic; mode != "" {
 				policy, present := c.diagnosticPolicy(ctx, id)
 				if !present || e != nil || caps.Diagnostics == nil || !caps.Diagnostics.Available {
+					if r.DiagnosticVersions != nil {
+						return diagnosticChanged()
+					}
 					return requestError(CodeInvalid, "diagnostics unavailable on selected backend")
+				}
+				offer := diagnosticOffer(id, policy, *caps.Diagnostics, p.BackendSpeed[id], p.BackendItems[id])
+				if r.DiagnosticVersions != nil && r.DiagnosticVersions[id] != offer.Version {
+					return diagnosticChanged()
+				}
+				for i := range p.Backends {
+					if p.Backends[i].ID == id {
+						p.Backends[i].Diagnostics = &offer
+					}
+				}
+				for _, item := range diagnosticItems(mode, r.Items) {
+					if p.BackendItems[id][item] == "unavailable" {
+						return requestError(CodeItemDisabled, "required diagnostic item unavailable")
+					}
 				}
 				if err := validateDiagnostic(policy, *caps.Diagnostics, mode, d.Nodes, p.Selection.Selected); err != nil {
 					return err
@@ -595,7 +627,7 @@ func (c *Controller) ContinuationDraft(ctx context.Context, actor, continuationI
 
 func (c *Controller) submit(ctx context.Context, actor string, req SubmitRequest, retry string) (model.TaskStatus, error) {
 	if req.DraftID != "" {
-		return c.confirm(ctx, actor, req.DraftID, req.Revision, false, req.Ephemeral)
+		return c.confirmWithVersions(ctx, actor, req.DraftID, req.Revision, false, req.Ephemeral, req.DiagnosticVersions)
 	}
 	return c.submitDirect(ctx, actor, req, retry, true)
 }
@@ -728,15 +760,16 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 	}
 
 	previewReq := PreviewRequest{
-		GroupID:        req.GroupID,
-		ContinuationID: req.ContinuationID,
-		PerNodeLimit:   req.PerNodeLimit,
-		Params:         req.Params,
-		Input:          req.Input,
-		Filter:         req.Filter,
-		Items:          req.Items,
-		RequiredItems:  req.RequiredItems,
-		Backends:       req.Backends,
+		DiagnosticVersions: req.DiagnosticVersions,
+		GroupID:            req.GroupID,
+		ContinuationID:     req.ContinuationID,
+		PerNodeLimit:       req.PerNodeLimit,
+		Params:             req.Params,
+		Input:              req.Input,
+		Filter:             req.Filter,
+		Items:              req.Items,
+		RequiredItems:      req.RequiredItems,
+		Backends:           req.Backends,
 	}
 	var d draftSnapshot
 	if len(snapshotNodes) > 0 {
@@ -970,6 +1003,10 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 }
 
 func (c *Controller) confirm(ctx context.Context, actor, id string, revision int, legacy bool, ephemeral bool) (model.TaskStatus, error) {
+	return c.confirmWithVersions(ctx, actor, id, revision, legacy, ephemeral, nil)
+}
+
+func (c *Controller) confirmWithVersions(ctx context.Context, actor, id string, revision int, legacy bool, ephemeral bool, versions map[string]string) (model.TaskStatus, error) {
 	var none model.TaskStatus
 	if validTelegramID(actor) {
 		var e error
@@ -998,6 +1035,12 @@ func (c *Controller) confirm(ctx context.Context, actor, id string, revision int
 	// Configuration changes serialize with the last capability check and admission.
 	c.configMu.RLock()
 	defer c.configMu.RUnlock()
+	if versions != nil && d.Preview.Params.Diagnostic != "" {
+		if d.Request.DiagnosticVersions != nil && !maps.Equal(versions, d.Request.DiagnosticVersions) {
+			return none, diagnosticChanged()
+		}
+		d.Request.DiagnosticVersions = versions
+	}
 	stamp := d.Stamp
 	if err = c.materialize(ctx, actor, g, &d); err != nil {
 		return none, err

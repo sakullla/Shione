@@ -560,9 +560,8 @@ export function buildCSV(
     id === "bandwidth.upload" ||
     id.includes("download") ||
     id.includes("upload");
-  const diagnosticIds = new Set(result.measurements?.filter(m =>
-    m.diagnostic && !(m.diagnostic.mode === "loaded" && m.item_id === "latency.tcp")
-  ).map(m => m.item_id));
+  // Keep the idle measurement when no transfer window was recorded.
+  const diagnosticIds = new Set(result.measurements?.filter(m => m.diagnostic).map(m => m.item_id));
   const itemHeaders: string[] = [];
   for (const id of items) {
     const lbl = id === "diagnostics.route" ? t("线路诊断") : itemLabels.get(id) || id;
@@ -597,7 +596,11 @@ export function buildCSV(
         } else {
           itemCols.push(avgText);
         }
-        if (diagnosticIds.has(id)) itemCols.push(m?.diagnostic ? diagnosticExport(m.diagnostic) : "—");
+        if (diagnosticIds.has(id)) {
+          const transfer = id === "latency.tcp" && m?.diagnostic?.mode === "loaded" &&
+            items.some(direction => isBwId(direction) && mMap?.get(direction)?.diagnostic?.mode === "loaded");
+          itemCols.push(m?.diagnostic && !transfer ? diagnosticExport(m.diagnostic) : "—");
+        }
       }
       const cols = [
         result.node_names?.[nid] || nid,

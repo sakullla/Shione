@@ -1811,6 +1811,14 @@ func (c *Controller) Result(ctx context.Context, actorID, taskID string) (TaskRe
 		result.Ephemeral = true
 	}
 	result.CanExportNodes = c.canExportNodes(ctx, actorID, rec, result.Ephemeral)
+	if result.CanExportNodes {
+		params := normalizedParams(rec.Params)
+		result.DiagnosticParams = &Params{
+			LatencySamples: params.LatencySamples, TimeoutSeconds: params.TimeoutSeconds,
+			SingleTimeoutSeconds: params.SingleTimeoutSeconds,
+			DownloadSeconds:      params.DownloadSeconds, UploadSeconds: params.UploadSeconds,
+		}
+	}
 	c.publicResult(&result, rec.Nodes)
 	return diagnosticProjection(result, result.CanExportNodes), nil
 }
@@ -2042,14 +2050,15 @@ func (c *Controller) RetestWithOptions(ctx context.Context, actorID, taskID stri
 		}
 		inRef := rec.Task.Input
 		return c.submitDirectWithNodes(ctx, actorID, SubmitRequest{
-			ContinuationID: req.ContinuationID,
-			GroupID:        rec.GroupID,
-			PerNodeLimit:   rec.PerNodeLimit,
-			Input:          rec.Input,
-			Filter:         rec.Task.Filter,
-			Items:          diagnosticItems(req.Diagnostic, rec.Task.Selection.Selected),
-			Backends:       rec.Task.Backends,
-			Params:         &params,
+			DiagnosticVersions: req.DiagnosticVersions,
+			ContinuationID:     req.ContinuationID,
+			GroupID:            rec.GroupID,
+			PerNodeLimit:       rec.PerNodeLimit,
+			Input:              rec.Input,
+			Filter:             rec.Task.Filter,
+			Items:              diagnosticItems(req.Diagnostic, rec.Task.Selection.Selected),
+			Backends:           rec.Task.Backends,
+			Params:             &params,
 		}, rec.Task.ID, false, nodes, &inRef, rec.Resolver)
 	}
 	submitReq := SubmitRequest{
@@ -2393,7 +2402,26 @@ func (c *Controller) applyReceiptLocked(ctx context.Context, receipt Receipt) (b
 	return true, nil
 }
 
+// A route can contain valid observations even when a later round or the
+// independent exit probe fails. It counts as one result, never two items.
+func partialRoute(m model.Measurement) bool {
+	if m.ItemID != engine.ItemDiagnostic || m.Status != model.StatusPartial || m.Diagnostic == nil {
+		return false
+	}
+	for _, segment := range m.Diagnostic.Segments {
+		if segment.Rounds > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func classifyBackendState(measurements []model.Measurement, failure *model.Failure) BackendRunState {
+	for _, m := range measurements {
+		if partialRoute(m) {
+			return RunPartial
+		}
+	}
 	if failure != nil {
 		return RunFailed
 	}
@@ -2503,6 +2531,9 @@ func (c *Controller) aggregateTaskLocked(ctx context.Context, taskID string) err
 			switch {
 			case m.Attempt == 0 && m.Status == model.StatusUnsupported:
 				bp.Skipped++
+			case partialRoute(m):
+				bp.Done++
+				anyObserved, anyPartial = true, true
 			case observationCompleted(m):
 				bp.Done++
 				anyObserved = true

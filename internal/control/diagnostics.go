@@ -97,6 +97,31 @@ func (s *Server) diagnosticSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"policy": p, "capabilities": caps})
 }
 
+// An offer is an optimistic concurrency check, never an authorization grant.
+// Include the actual binding even if the operator reused its display alias.
+func diagnosticOffer(id string, p diagnostics.Policy, caps diagnostics.Capability, speed SpeedEffective, items map[string]string) diagnostics.Offer {
+	o := p.Offer(caps)
+	defaults := (Params{}).Normalized()
+	o.Defaults = &diagnostics.ApplicationBudget{
+		LatencySamples: defaults.LatencySamples, TimeoutSeconds: defaults.TimeoutSeconds,
+		SingleTimeoutSeconds: defaults.SingleTimeoutSeconds,
+		DownloadSeconds:      speed.DefaultDownloadSeconds, UploadSeconds: speed.DefaultUploadSeconds,
+	}
+	for _, item := range []string{engine.ItemTCPPing, engine.ItemHTTP, engine.ItemDownload, engine.ItemUpload} {
+		if items[item] == "unavailable" {
+			o.UnavailableItems = append(o.UnavailableItems, item)
+		}
+	}
+	h := sha256.New()
+	json.NewEncoder(h).Encode([]any{id, p, caps.Versions[p.Probe], caps.Services[p.Probe][p.Target], o.Defaults})
+	o.Version = fmt.Sprintf("%x", h.Sum(nil))
+	return o
+}
+
+func diagnosticChanged() error {
+	return requestError(CodeConflict, "diagnostic settings changed; refresh and confirm again")
+}
+
 func diagnosticItems(mode string, selected []string) []string {
 	switch {
 	case diagnostics.Route(mode):
@@ -243,6 +268,7 @@ func diagnosticProjection(result TaskResult, canExport bool) TaskResult {
 	if canExport {
 		return result
 	}
+	result.DiagnosticParams = nil
 	cloned := false
 	for i, m := range result.Measurements {
 		if m.Diagnostic == nil {

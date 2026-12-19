@@ -293,6 +293,8 @@ export interface PayloadBytes {
 export type BackendDispatchMode = "parallel" | "pipeline" | "serial";
 
 export interface TaskParams {
+  latency_samples?: number;
+  timeout_seconds?: number;
   diagnostic?: DiagnosticMode;
   download_seconds?: number;
   upload_seconds?: number;
@@ -667,6 +669,7 @@ export interface ReportMeta {
 }
 
 export interface TaskResult {
+  diagnostic_params?: TaskParams;
   task_id: string;
   title?: string;
   state: string;
