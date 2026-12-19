@@ -397,9 +397,11 @@ type ConcurrencyLimitExceeded struct {
 
 // RetestRequest optionally scopes a task retest to only previously failed nodes.
 type RetestRequest struct {
-	Diagnostic string `json:"diagnostic,omitempty"`
-	NodeID     string `json:"node_id,omitempty"`
-	FailedOnly bool   `json:"failed_only,omitempty"`
+	// Only the in-process Telegram adapter can bind a diagnostic to a launch.
+	ContinuationID string `json:"-"`
+	Diagnostic     string `json:"diagnostic,omitempty"`
+	NodeID         string `json:"node_id,omitempty"`
+	FailedOnly     bool   `json:"failed_only,omitempty"`
 }
 
 // RuleSubmitRequest executes a saved rule with an input and optional per-run

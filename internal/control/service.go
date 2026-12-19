@@ -2041,7 +2041,16 @@ func (c *Controller) RetestWithOptions(ctx context.Context, actorID, taskID stri
 			}
 		}
 		inRef := rec.Task.Input
-		return c.submitDirectWithNodes(ctx, actorID, SubmitRequest{GroupID: rec.GroupID, PerNodeLimit: rec.PerNodeLimit, Input: rec.Input, Filter: rec.Task.Filter, Items: diagnosticItems(req.Diagnostic, rec.Task.Selection.Selected), Backends: rec.Task.Backends, Params: &params}, rec.Task.ID, false, nodes, &inRef, rec.Resolver)
+		return c.submitDirectWithNodes(ctx, actorID, SubmitRequest{
+			ContinuationID: req.ContinuationID,
+			GroupID:        rec.GroupID,
+			PerNodeLimit:   rec.PerNodeLimit,
+			Input:          rec.Input,
+			Filter:         rec.Task.Filter,
+			Items:          diagnosticItems(req.Diagnostic, rec.Task.Selection.Selected),
+			Backends:       rec.Task.Backends,
+			Params:         &params,
+		}, rec.Task.ID, false, nodes, &inRef, rec.Resolver)
 	}
 	submitReq := SubmitRequest{
 		GroupID:      rec.GroupID,

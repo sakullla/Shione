@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -224,5 +225,56 @@ func TestDiagnosticPinChanged(t *testing.T) {
 	p.Entries = []string{pin.Entries["a"]}
 	if _, ok := diagnostics.ResolveEntry(context.Background(), p, nodes[0].Server, []string{"192.0.2.8"}); ok {
 		t.Fatal("changed target")
+	}
+}
+
+func TestDiagnosticRetestBindsOnce(t *testing.T) {
+	env := newTestEnv(t, false)
+	ctx := context.Background()
+	env.setupUsers("alice")
+	env.executors["b1"] = &diagExecutor{}
+	env.registerBackend("b1", model.BackendOnline)
+	p := diagnostics.Policy{Enabled: true, Entries: []string{"192.0.2.7"}, Family: 4, Protocol: "icmp", Rounds: 4, Hops: 8, MaxNodes: 5, Parallel: 1, Timeout: 6}
+	c := env.ctrl
+	if e := c.saveSettingJSON(ctx, "root", "diagnostic:b1", "settings.diagnostics", p); e != nil {
+		t.Fatal(e)
+	}
+	input := yamlInput()
+	input.Value = strings.ReplaceAll(input.Value, "127.0.0.1", "192.0.2.7")
+	original, err := c.DirectSubmit(ctx, "alice", SubmitRequest{Input: input, Items: []string{engine.ItemTCPPing}, Backends: []string{"b1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate the adapter's single-use launch constraint in the same database.
+	if _, err := c.store.db.Exec("CREATE TABLE fixture_launch(id TEXT PRIMARY KEY,task TEXT NOT NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	c.SetContinuationBinder(func(ctx context.Context, tx *sql.Tx, actor, group, id, task string) error {
+		if actor != "alice" || group != "" || id != "original-topic" {
+			t.Fatalf("wrong launch %q %q %q", actor, group, id)
+		}
+		_, err := tx.ExecContext(ctx, "INSERT INTO fixture_launch VALUES(?,?)", id, task)
+		return err
+	})
+	req := RetestRequest{Diagnostic: diagnostics.Entry, NodeID: "yaml-0001", ContinuationID: "original-topic"}
+	result, err := c.RetestWithOptions(ctx, "alice", original.TaskID, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.RetestWithOptions(ctx, "alice", original.TaskID, req); err == nil {
+		t.Fatal("admitted duplicate launch")
+	}
+	var count int
+	var task string
+	if err := c.store.db.QueryRow("SELECT task,(SELECT COUNT(*) FROM tasks) FROM fixture_launch WHERE id=?", req.ContinuationID).Scan(&task, &count); err != nil || task != result.TaskID || count != 2 {
+		t.Fatal("replay did not roll back", task, count, err)
+	}
+	rec, err := c.store.loadTask(task)
+	if err != nil || len(rec.Nodes) != 1 || rec.Nodes[0].InstanceID != req.NodeID {
+		t.Fatal("lost node selection", err)
+	}
+	var wire RetestRequest
+	if err := json.Unmarshal([]byte(`{"diagnostic":"mtr_entry","continuation_id":"original-topic","ContinuationID":"original-topic"}`), &wire); err != nil || wire.ContinuationID != "" {
+		t.Fatal("continuation exposed", err)
 	}
 }
