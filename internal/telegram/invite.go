@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/tideecho/tideecho/internal/control"
+	"github.com/tideecho/tideecho/internal/diagnostics"
 	"github.com/tideecho/tideecho/internal/model"
 	"github.com/tideecho/tideecho/internal/report"
 )
@@ -2200,15 +2201,17 @@ func (b *Bot) resolveInviteExecution(ctx context.Context, ln launch, inv inviteR
 }
 
 type invitePreviewOptions struct {
-	Filter          *model.Filter
-	PresetKind      string
-	PresetID        string
-	Items           []string
-	ItemsSet        bool
-	Backends        []string
-	BackendsSet     bool
-	DownloadThreads int
-	UploadThreads   int
+	DiagnosticVersions map[string]string
+	Diagnostic         string
+	Filter             *model.Filter
+	PresetKind         string
+	PresetID           string
+	Items              []string
+	ItemsSet           bool
+	Backends           []string
+	BackendsSet        bool
+	DownloadThreads    int
+	UploadThreads      int
 }
 
 func (b *Bot) previewInviteInput(ctx context.Context, id string, tg int64, name string, input control.InputRequest, opts invitePreviewOptions) (control.Preview, inviteRecord, launch, error) {
@@ -2226,7 +2229,10 @@ func (b *Bot) previewClaimedInviteInput(ctx context.Context, inv inviteRecord, l
 	}
 	hasPresetOverride := strings.TrimSpace(opts.PresetKind) != "" || strings.TrimSpace(opts.PresetID) != ""
 	hasThreadOverride := opts.DownloadThreads > 0 || opts.UploadThreads > 0
-	if !inv.AllowPick && (opts.ItemsSet || hasPresetOverride || hasThreadOverride) {
+	if !diagnostics.Valid(opts.Diagnostic) {
+		return control.Preview{}, inv, ln, &inviteAccessError{Code: "invalid_request", Message: tr(lg, "诊断模式不可用")}
+	}
+	if !inv.AllowPick && (opts.ItemsSet || hasPresetOverride || hasThreadOverride || opts.Diagnostic != "") {
 		return control.Preview{}, inv, ln, &inviteAccessError{Code: "invalid_request", Message: tr(lg, "发起人已锁定本次测试方案与检测项，不允许修改")}
 	}
 	var overrideBackends []string
@@ -2307,7 +2313,7 @@ func (b *Bot) previewClaimedInviteInput(ctx context.Context, inv inviteRecord, l
 			seen[itemID] = true
 			cleaned = append(cleaned, itemID)
 		}
-		if len(cleaned) == 0 {
+		if len(cleaned) == 0 && (opts.Diagnostic == "" || opts.Diagnostic == diagnostics.Loaded) {
 			return control.Preview{}, inv, ln, &inviteAccessError{Code: "invalid_request", Message: tr(lg, "☑️ 请至少选择 1 个检测项")}
 		}
 		items = cleaned
@@ -2315,7 +2321,7 @@ func (b *Bot) previewClaimedInviteInput(ctx context.Context, inv inviteRecord, l
 	} else if inv.AllowPick && strings.TrimSpace(opts.PresetID) != "" && effID != strings.TrimSpace(opts.PresetID) {
 		return control.Preview{}, inv, ln, &inviteAccessError{Code: "invalid_request", Message: tr(lg, "⛔ 所选方案当前不可用")}
 	}
-	if opts.DownloadThreads > 0 || opts.UploadThreads > 0 {
+	if opts.DownloadThreads > 0 || opts.UploadThreads > 0 || opts.Diagnostic != "" {
 		var p control.Params
 		if params != nil {
 			p = *params
@@ -2326,6 +2332,8 @@ func (b *Bot) previewClaimedInviteInput(ctx context.Context, inv inviteRecord, l
 		if opts.UploadThreads > 0 {
 			p.UploadThreads = opts.UploadThreads
 		}
+		p.Diagnostic = opts.Diagnostic
+		p.DiagnosticRevision = ""
 		params = &p
 	}
 	sponsorSess, err := b.loadSession(ctx, ln.Actor, ln.TGID, ln.ID)
@@ -2340,13 +2348,14 @@ func (b *Bot) previewClaimedInviteInput(ctx context.Context, inv inviteRecord, l
 		items = slices.Clone(sponsorSess.Items)
 	}
 	req := control.PreviewRequest{
-		GroupID:        ln.GroupID,
-		Input:          input,
-		Filter:         effFilter,
-		Items:          items,
-		Backends:       backends,
-		Params:         params,
-		ContinuationID: inv.ID,
+		DiagnosticVersions: opts.DiagnosticVersions,
+		GroupID:            ln.GroupID,
+		Input:              input,
+		Filter:             effFilter,
+		Items:              items,
+		Backends:           backends,
+		Params:             params,
+		ContinuationID:     inv.ID,
 	}
 	p, err := b.ctrl.Preview(ctx, ln.Actor, req)
 	if err != nil {
@@ -2411,7 +2420,7 @@ func applyInvitePreview(inv *inviteRecord, p control.Preview) {
 	}
 }
 
-func (b *Bot) commitInviteDraft(ctx context.Context, id string, tg int64, name string, draftID string, draftRev int) (inviteRecord, launch, model.TaskStatus, error) {
+func (b *Bot) commitInviteDraft(ctx context.Context, id string, tg int64, name string, draftID string, draftRev int, expected ...inviteSubmitRequest) (inviteRecord, launch, model.TaskStatus, error) {
 	inv, ln, err := b.claimInvite(ctx, id, tg, name, false)
 	if err != nil {
 		return inv, ln, model.TaskStatus{}, err
@@ -2425,6 +2434,20 @@ func (b *Bot) commitInviteDraft(ctx context.Context, id string, tg int64, name s
 	}
 	if p.DraftID != inv.DraftID || p.DraftID != draftID || (draftRev > 0 && p.Revision != draftRev) {
 		return inv, ln, model.TaskStatus{}, &inviteAccessError{Code: "conflict", Message: "预览草稿已更新，请重新预览后再提交"}
+	}
+	// Recheck Mini App choices only on a live claim. Replays retain the
+	// invitation's normal used/expired response.
+	if len(expected) > 0 {
+		req := expected[0]
+		if req.Diagnostic != p.Params.Diagnostic {
+			return inv, ln, model.TaskStatus{}, &inviteAccessError{Code: "conflict", Message: "诊断条件已变更，请重新预览。"}
+		}
+		if len(req.Backends) > 0 && len(p.SelectedBackends) > 0 && !equalStringSets(req.Backends, p.SelectedBackends) {
+			return inv, ln, model.TaskStatus{}, &inviteAccessError{Code: "conflict", Message: "测速后端已变更，请重新预览后再提交"}
+		}
+	}
+	if p.Params.Diagnostic != "" && (!inv.AllowPick || draftRev != p.Revision) {
+		return inv, ln, model.TaskStatus{}, inviteChanged()
 	}
 	if p.Filtered == 0 {
 		return inv, ln, model.TaskStatus{}, &inviteAccessError{Code: "invalid_request", Message: "没有符合条件的有效节点"}
@@ -2729,6 +2752,9 @@ func (b *Bot) inviteGuidanceCard(ctx context.Context, actor string, tg int64, ln
 		}
 	}
 	var rows [][]choice
+	if inv.AllowPick && availableDiagnostics(cat, inv.Backends) {
+		rows = append(rows, []choice{diagnosticAction{Invite: inv.actionValue(), Slot: "invite_" + inv.ID}.button(lblDiagnostic, "diag-open")})
+	}
 	if inv.AllowPick {
 		rows = append(rows, []choice{{lblPresets, "inv-dm-presets", inv.ID}, {lblPickItems, "inv-dm-items", inv.ID}})
 	}
@@ -2765,6 +2791,10 @@ func (b *Bot) invitePreviewConfirmCard(ctx context.Context, actor string, tg int
 	text := hb(tr(lg, "📋 受邀预览确认")) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>"
 
 	cta := lblConfirmRun
+	if p.Params.Diagnostic != "" {
+		cta = lblStartDiagnostic
+		text = b.diagnosticPreviewText(ctx, ln.Actor, p, lg) + "\n" + text
+	}
 	if inv.RequireConfirm {
 		cta = lblSubmitSponsorConfirm
 	}
@@ -2809,6 +2839,7 @@ func (b *Bot) openInvite(ctx context.Context, actor string, tg int64, payload st
 		if p, pErr := b.currentInvitePreview(ctx, ln, inv, tg); pErr == nil && p.Filtered > 0 {
 			previous, _ := b.loadSession(ctx, actor, tg, slot)
 			dmSess.restorePreview(p)
+			dmSess.InviteDiagnostic = p.Params.Diagnostic
 			if previous != nil && previous.DraftID == p.DraftID && previous.Revision == p.Revision {
 				dmSess.Input = previous.Input
 			}
@@ -3010,12 +3041,24 @@ func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) err
 		_, err = b.client.replyCard(ctx, tg, 0, body, keys, m.MessageID)
 		return err
 	}
+	if pErr != nil && opts.Diagnostic != "" {
+		dmSess.InviteDiagnostic, dmSess.InviteVersions = "", nil
+		if err = b.saveSession(ctx, dmSess, true); err != nil {
+			return err
+		}
+		text, keys, err := b.inviteGuidanceCard(ctx, actor, tg, ln, inv, lg)
+		if err != nil {
+			return err
+		}
+		_, err = b.client.replyCard(ctx, tg, 0, tr(lg, diagFailure)+"\n"+text, keys, m.MessageID)
+		return err
+	}
 	if pErr != nil || p.Filtered == 0 {
 		return b.reply(ctx, tg, formatInputFailure(lg, p, pErr))
 	}
 
 	// Personal self-invite in direct mode submits straight into a single live progress card.
-	if updatedLn.Chat > 0 {
+	if updatedLn.Chat > 0 && p.Params.Diagnostic == "" {
 		if updatedInv.RequireConfirm {
 			// Custom item picker for self-invite: transition to pending_confirm so
 			// "在工作台继续" (?startapp=launch_<id>) passes lookupLaunch cleanly.
@@ -3049,7 +3092,7 @@ func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) err
 	// immediately commit (direct launch if RequireConfirm==false, or submit for
 	// sponsor approval if RequireConfirm==true) without a second confirmation tap.
 	quotaBlocked, _ := previewQuotaStatus(p)
-	hasBlocker := allBackendsOffline(p.Backends) || len(p.Unavailable) > 0 || len(p.Restrictions) > 0 || quotaBlocked || len(p.Selection.Selected) == 0
+	hasBlocker := p.Params.Diagnostic != "" || allBackendsOffline(p.Backends) || len(p.Unavailable) > 0 || len(p.Restrictions) > 0 || quotaBlocked || len(p.Selection.Selected) == 0
 	if !hasBlocker {
 		committedInv, committedLn, _, submitErr := b.commitInviteDraft(ctx, inv.ID, tg, displayUserName(m.From), p.DraftID, p.Revision)
 		if submitErr == nil {
@@ -3159,6 +3202,7 @@ func inviteeDMPreviewOptions(inv inviteRecord, dmSess *session, filter *model.Fi
 	if dmSess == nil {
 		return opts, false
 	}
+	opts.Diagnostic, opts.DiagnosticVersions = dmSess.InviteDiagnostic, dmSess.InviteVersions
 	if !inv.AllowPick {
 		cleared := dmSess.Role != "" || dmSess.ItemsKnown || len(dmSess.Items) > 0
 		if cleared {
@@ -3485,6 +3529,7 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 				flt = &f
 			}
 			if p, updatedInv, updatedLn, pErr := b.previewClaimedInviteInput(ctx, inv, ln, tg, *dmSess.Input, invitePreviewOptions{
+				Diagnostic: dmSess.InviteDiagnostic, DiagnosticVersions: dmSess.InviteVersions,
 				Filter:     flt,
 				PresetKind: updatedPresetKind(dmSess),
 				PresetID:   updatedPresetID(dmSess),
@@ -3532,6 +3577,7 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 		}
 		displayInv.ClaimGeneration++
 		displayInv.DraftID, displayInv.DraftRev, displayInv.DraftNodes = "", 0, 0
+		dmSess.InviteDiagnostic, dmSess.InviteVersions = "", nil
 		dmSess.Pending = ""
 		dmSess.Input = nil
 		dmSess.DraftID = ""

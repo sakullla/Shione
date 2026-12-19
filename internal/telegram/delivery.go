@@ -180,6 +180,27 @@ func (b *Bot) storedGroupDeliveryFailureNote(ctx context.Context, d delivery, l 
 	return groupDeliveryFailureNote(l, state, 1, nil)
 }
 
+// Ordinary node counts classify a partially observed path as a failed
+// node. On diagnostic cards show recorded checks alongside the two paths.
+func (b *Bot) topicProgress(ctx context.Context, d delivery, l lang, summary control.TaskSummary, pos, length int) string {
+	if summary.State.Terminal() {
+		if note := b.diagnosticNote(ctx, l, d.Actor, d.Task); note != "" {
+			quota := tr(l, "本群额度")
+			if d.Kind == "group_personal" {
+				quota = tr(l, "个人额度")
+			}
+			header := hb(stateBadge(l, summary.State) + " · " + quota)
+			p := summary.Progress
+			counts := trf(l, "节点 %d", summary.Nodes) + " · " + trf(l, "检测项 %d/%d", p.Done, p.Total)
+			if p.Failed+p.Skipped > 0 {
+				counts += " · " + trf(l, "失败 %d · 跳过 %d", p.Failed, p.Skipped)
+			}
+			return header + "\n<blockquote>" + counts + "</blockquote>" + note
+		}
+	}
+	return d.groupProgress(l, summary, pos, length, b.now())
+}
+
 func (b *Bot) groupCardBody(ctx context.Context, d delivery, l lang, summary control.TaskSummary, failureNote string) string {
 	var qPos, qLen int
 	if summary.State == model.TaskPending {
@@ -187,7 +208,7 @@ func (b *Bot) groupCardBody(ctx context.Context, d delivery, l lang, summary con
 			qPos, qLen = st.QueuePosition, st.QueueLength
 		}
 	}
-	body := b.withCardNotes(ctx, d, d.groupProgress(l, summary, qPos, qLen, b.now()))
+	body := b.withCardNotes(ctx, d, b.topicProgress(ctx, d, l, summary, qPos, qLen))
 	if !summary.State.Terminal() {
 		return body
 	}
@@ -289,6 +310,11 @@ func (b *Bot) groupTaskKeys(ctx context.Context, d delivery, terminal bool) (key
 		rows = [][]choice{
 			{{lblReportDM, "group-report", d.Task}, {lblPublishGroupDoc, "group-publish-doc", d.Task}},
 			{{lblRetest, "group-retest", d.Task}, {lblNewTest, "group-new", ""}},
+		}
+	}
+	if terminal {
+		if diag := b.taskDiagnostic(ctx, d.Actor, d.TG, d.Task); len(diag) > 0 {
+			rows = append(rows, diag)
 		}
 	}
 	keys, err := b.keys(ctx, s, rows)
@@ -468,7 +494,7 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 					qPos, qLen = st.QueuePosition, st.QueueLength
 				}
 			}
-			body = d.groupProgress(l, summary, qPos, qLen, b.now())
+			body = b.topicProgress(cardCtx, d, l, summary, qPos, qLen)
 			if summary.State.Terminal() && !groupImage && suppressReason != "" {
 				body += "\n" + tr(l, suppressReason)
 			}
@@ -496,6 +522,9 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 	}
 	// The card keeps the launch adjustment notes on every edit; it is the only
 	// message of the task besides the report pages (no completion notice).
+	if d.Chat > 0 && status.State.Terminal() {
+		body += b.diagnosticNote(cardCtx, l, d.Actor, d.Task)
+	}
 	card := b.withCardNotes(ctx, d, body)
 	var keys keyboard
 	if card != d.Last {
@@ -1157,7 +1186,11 @@ func reportCaption(l lang, r control.TaskResult, p report.PNGPage, units ...stri
 		unit = model.NormalizeSpeedUnit(units[0])
 	}
 	title, highlights := reportOverview(l, r.ResultSet, unit)
-	text := hb(stateBadge(l, r.State)+" · "+title) + " · " + summary
+	diagnostic := diagnosticSummary(l, r.ResultSet)
+	if diagnostic != "" {
+		title = tr(l, lblDiagnostic)
+	}
+	text := hb(stateBadge(l, r.State)+" · "+title) + " · " + summary + diagnostic
 	if highlights != "" {
 		if p.Total > 1 {
 			highlights = fact(l, "全报告", highlights)

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/tideecho/tideecho/internal/control"
+	"github.com/tideecho/tideecho/internal/diagnostics"
 	"github.com/tideecho/tideecho/internal/model"
 	"github.com/tideecho/tideecho/internal/report"
 )
@@ -26,12 +27,14 @@ type invitePresetOption struct {
 }
 
 type inviteBackendSummary struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	State string `json:"state"`
+	Diagnostics *diagnostics.Offer `json:"diagnostics,omitempty"`
+	ID          string             `json:"id"`
+	Name        string             `json:"name"`
+	State       string             `json:"state"`
 }
 
 type inviteContextResponse struct {
+	Diagnostic           string                  `json:"diagnostic,omitempty"`
 	ID                   string                  `json:"id"`
 	State                string                  `json:"state"`
 	Role                 string                  `json:"role"`
@@ -68,14 +71,16 @@ type inviteContextResponse struct {
 }
 
 type invitePreviewRequest struct {
-	Input           control.InputRequest `json:"input"`
-	Filter          *model.Filter        `json:"filter,omitempty"`
-	PresetKind      string               `json:"preset_kind,omitempty"`
-	PresetID        string               `json:"preset_id,omitempty"`
-	Items           []string             `json:"items,omitempty"`
-	Backends        []string             `json:"backends,omitempty"`
-	DownloadThreads int                  `json:"download_threads,omitempty"`
-	UploadThreads   int                  `json:"upload_threads,omitempty"`
+	DiagnosticVersions map[string]string    `json:"diagnostic_versions,omitempty"`
+	Diagnostic         string               `json:"diagnostic,omitempty"`
+	Input              control.InputRequest `json:"input"`
+	Filter             *model.Filter        `json:"filter,omitempty"`
+	PresetKind         string               `json:"preset_kind,omitempty"`
+	PresetID           string               `json:"preset_id,omitempty"`
+	Items              []string             `json:"items,omitempty"`
+	Backends           []string             `json:"backends,omitempty"`
+	DownloadThreads    int                  `json:"download_threads,omitempty"`
+	UploadThreads      int                  `json:"upload_threads,omitempty"`
 }
 
 type invitePreviewResponse struct {
@@ -85,6 +90,7 @@ type invitePreviewResponse struct {
 }
 
 type inviteSubmitRequest struct {
+	Diagnostic      string                `json:"diagnostic,omitempty"`
 	DraftID         string                `json:"draft_id,omitempty"`
 	Revision        int                   `json:"revision,omitempty"`
 	Input           *control.InputRequest `json:"input,omitempty"`
@@ -200,6 +206,7 @@ func (b *Bot) authenticateInviteCaller(r *http.Request, auth func(*http.Request)
 
 func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord, role string, canSubmit bool) inviteContextResponse {
 	var resumedFilter model.Filter
+	var diagnostic string
 	if !canSubmit && inv.State == inviteStateClaimed {
 		inv.DraftID, inv.DraftRev, inv.DraftNodes = "", 0, 0
 	}
@@ -207,6 +214,7 @@ func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord
 		if p, err := b.currentInvitePreview(ctx, ln, inv, inv.ClaimedBy); err == nil {
 			applyInvitePreview(&inv, p)
 			resumedFilter = p.Filter
+			diagnostic = p.Params.Diagnostic
 		} else {
 			inv.DraftID, inv.DraftRev, inv.DraftNodes = "", 0, 0
 		}
@@ -216,12 +224,15 @@ func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord
 	availableBackends := make([]inviteBackendSummary, 0, len(cat.Backends))
 	byID := make(map[string]control.BackendView, len(cat.Backends))
 	for _, bk := range cat.Backends {
+		if !canSubmit || !inv.AllowPick {
+			bk.Diagnostics = nil
+		}
 		byID[bk.ID] = bk
 		name := bk.Name
 		if name == "" {
 			name = bk.ID
 		}
-		availableBackends = append(availableBackends, inviteBackendSummary{ID: bk.ID, Name: name, State: string(bk.State)})
+		availableBackends = append(availableBackends, inviteBackendSummary{ID: bk.ID, Name: name, State: string(bk.State), Diagnostics: bk.Diagnostics})
 	}
 	targetIDs := inv.Backends
 	if len(targetIDs) == 0 {
@@ -253,7 +264,7 @@ func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord
 			if name == "" {
 				name = bk.ID
 			}
-			backends = append(backends, inviteBackendSummary{ID: bk.ID, Name: name, State: string(bk.State)})
+			backends = append(backends, inviteBackendSummary{ID: bk.ID, Name: name, State: string(bk.State), Diagnostics: bk.Diagnostics})
 		} else {
 			backends = append(backends, inviteBackendSummary{ID: id, Name: id, State: string(model.BackendOffline)})
 		}
@@ -337,6 +348,7 @@ func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord
 
 	speedEff := cat.Speed.Combined
 	resp := inviteContextResponse{
+		Diagnostic:           diagnostic,
 		ID:                   inv.ID,
 		State:                inv.State,
 		Role:                 role,
@@ -484,15 +496,17 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 		}
 		id := r.PathValue("id")
 		p, inv, _, err := b.previewInviteInput(ctx, id, tgID, displayName, req.Input, invitePreviewOptions{
-			Filter:          req.Filter,
-			PresetKind:      req.PresetKind,
-			PresetID:        req.PresetID,
-			Items:           req.Items,
-			ItemsSet:        req.Items != nil,
-			Backends:        req.Backends,
-			BackendsSet:     req.Backends != nil,
-			DownloadThreads: req.DownloadThreads,
-			UploadThreads:   req.UploadThreads,
+			DiagnosticVersions: req.DiagnosticVersions,
+			Diagnostic:         req.Diagnostic,
+			Filter:             req.Filter,
+			PresetKind:         req.PresetKind,
+			PresetID:           req.PresetID,
+			Items:              req.Items,
+			ItemsSet:           req.Items != nil,
+			Backends:           req.Backends,
+			BackendsSet:        req.Backends != nil,
+			DownloadThreads:    req.DownloadThreads,
+			UploadThreads:      req.UploadThreads,
 		})
 		if err != nil {
 			writeInviteAccessErr(w, err)
@@ -530,12 +544,17 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 			}
 		}
 		id := r.PathValue("id")
+		if req.Diagnostic != "" && (req.Input != nil || req.DraftID == "" || req.Revision <= 0) {
+			writeInviteError(w, http.StatusBadRequest, "invalid_request", "请先预览诊断条件，再确认开始。")
+			return
+		}
 		if req.Input != nil && strings.TrimSpace(req.Input.Value) != "" {
 			if len(req.Input.Value) > 16<<20 {
 				writeInviteError(w, http.StatusBadRequest, "invalid_request", "节点配置超过 16 MiB 上限")
 				return
 			}
 			p, _, _, err := b.previewInviteInput(ctx, id, tgID, displayName, *req.Input, invitePreviewOptions{
+				Diagnostic:      req.Diagnostic,
 				Filter:          req.Filter,
 				PresetKind:      req.PresetKind,
 				PresetID:        req.PresetID,
@@ -586,15 +605,7 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 			writeInviteError(w, http.StatusBadRequest, "invalid_request", "请先预览有效节点后再提交")
 			return
 		}
-		if len(req.Backends) > 0 {
-			if invCheck, lnCheck, rErr := b.readInvite(ctx, id); rErr == nil && invCheck.ClaimedBy == tgID && invCheck.DraftID == req.DraftID {
-				if draft, dErr := b.currentInvitePreview(ctx, lnCheck, invCheck, tgID); dErr == nil && len(draft.SelectedBackends) > 0 && !equalStringSets(req.Backends, draft.SelectedBackends) {
-					writeInviteError(w, http.StatusConflict, "conflict", "测速后端已变更，请重新预览后再提交")
-					return
-				}
-			}
-		}
-		inv, _, status, err := b.commitInviteDraft(ctx, id, tgID, displayName, req.DraftID, req.Revision)
+		inv, _, status, err := b.commitInviteDraft(ctx, id, tgID, displayName, req.DraftID, req.Revision, req)
 		if err != nil {
 			writeInviteAccessErr(w, err)
 			return
@@ -710,7 +721,7 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 			writeInviteError(w, st, code, msg)
 			return
 		}
-		inv, ln, _, err := b.authorizeInviteTask(ctx, r.PathValue("id"), "", tgID)
+		inv, ln, isSponsor, err := b.authorizeInviteTask(ctx, r.PathValue("id"), "", tgID)
 		if err != nil {
 			writeInviteAccessErr(w, err)
 			return
@@ -719,6 +730,16 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 		if err != nil {
 			writeInviteAccessErr(w, err)
 			return
+		}
+		if !isSponsor {
+			res.DiagnosticParams = nil
+			res.CanExportNodes = false
+			res.Measurements = slices.Clone(res.Measurements)
+			for i, m := range res.Measurements {
+				if m.Diagnostic != nil {
+					res.Measurements[i].Diagnostic = m.Diagnostic.Public()
+				}
+			}
 		}
 		writeInviteJSON(w, http.StatusOK, res)
 	})

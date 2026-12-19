@@ -587,6 +587,9 @@ func (b *Bot) handleQuickRetestCommand(ctx context.Context, s *session, query, a
 		_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_launches WHERE id=? AND task=''", launchID)
 		return b.retestErrorCard(ctx, s, taskID, status.GroupID, err)
 	}
+	if b.rejectImplicitDiagnostic(ctx, s.Actor, p) {
+		return b.card(ctx, s, tr(l, diagRetest), []choice{{lblBack, "status", taskID}})
+	}
 	updated, notes, err := b.applyRetestOverridesToDraft(ctx, s.Actor, status.GroupID, p, launch, l)
 	if err != nil {
 		_ = b.ctrl.DiscardDraft(ctx, s.Actor, p.DraftID)
@@ -693,6 +696,9 @@ func (b *Bot) handleGroupQuickRetest(ctx context.Context, m *Message, actor, gro
 			return say(localizeControlError(l, reqErr))
 		}
 		return say(tr(l, "❌ 无法复用原任务配置"))
+	}
+	if b.rejectImplicitDiagnostic(ctx, actor, p) {
+		return say(tr(l, diagRetest))
 	}
 	updated, notes, err := b.applyRetestOverridesToDraft(ctx, actor, retestGroupID, p, retestLaunch, l)
 	if err != nil {

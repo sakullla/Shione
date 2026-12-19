@@ -29,7 +29,7 @@ type button struct {
 // and explicit destructive/stop actions; all other controls stay neutral.
 func buttonStyle(c choice) string {
 	switch c.command {
-	case "confirm", "link", "light-run", "fix-drop-unavailable", "fix-reset-params", "inv-dm-confirm", "gs-run", "pick-direct-start":
+	case "diag-start", "confirm", "link", "light-run", "fix-drop-unavailable", "fix-reset-params", "inv-dm-confirm", "gs-run", "pick-direct-start":
 		return "success"
 	case "stop", "group-stop", "group-cancel", "items-none", "items-cat-off", "filter-clear", "rule-delete", "inv-cancel", "inv-dm-abandon", "inv-slot-leave", "launch-discard":
 		return "danger"

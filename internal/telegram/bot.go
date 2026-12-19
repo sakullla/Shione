@@ -157,30 +157,32 @@ type session struct {
 	lang lang
 	// notes are launch adjustment notes of a direct /test; they are shown at
 	// the end of its progress card instead of as separate messages.
-	notes          []string
-	TGID           int64
-	Key            string
-	GroupID        string
-	Launch         string
-	ThreadID       int64
-	Version        int
-	Pending        string
-	DraftID        string
-	Revision       int
-	LastPreview    control.Preview
-	Actor          string
-	ChatID         int64
-	Role           string
-	Input          *control.InputRequest
-	Filter         model.Filter
-	Items          []string
-	Backends       []string
-	Params         control.Params
-	PerNodeLimit   *model.PayloadBytes
-	TaskID         string
-	ActivePageTask string
-	ActivePage     int
-	Offered        []model.TestItem
+	notes            []string
+	TGID             int64
+	Key              string
+	GroupID          string
+	Launch           string
+	ThreadID         int64
+	Version          int
+	Pending          string
+	InviteVersions   map[string]string
+	InviteDiagnostic string
+	DraftID          string
+	Revision         int
+	LastPreview      control.Preview
+	Actor            string
+	ChatID           int64
+	Role             string
+	Input            *control.InputRequest
+	Filter           model.Filter
+	Items            []string
+	Backends         []string
+	Params           control.Params
+	PerNodeLimit     *model.PayloadBytes
+	TaskID           string
+	ActivePageTask   string
+	ActivePage       int
+	Offered          []model.TestItem
 	// ItemsKnown reports that Items holds the user's explicit choice. When
 	// false, Items nil means "all available items" and the effective item set
 	// is resolved from Offered.
@@ -655,6 +657,7 @@ func (b *Bot) handleInput(ctx context.Context, sess *session, text string) error
 // control defaults.
 
 func (b *Bot) resetChoice(sess *session) {
+	sess.Params.Diagnostic, sess.Params.DiagnosticRevision = "", ""
 	sess.Offered, sess.Items, sess.ItemsKnown, sess.ItemsModified, sess.BackendsModified, sess.PickMulti, sess.BackendPage, sess.PickPresetKind, sess.PickPresetID, sess.PickPresetName, sess.PendingThread, sess.previewed = nil, nil, false, false, false, false, 0, "", "", "", 0, previewKey{}
 }
 

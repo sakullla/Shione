@@ -74,6 +74,9 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		// unbound users resolve to their own Telegram ID.
 		return toast(toastRetryLater)
 	}
+	if strings.HasPrefix(a.Command, "diag-") {
+		return b.diagnosticAction(ctx, q, a, actor, l)
+	}
 	if a.Chat < 0 {
 		if isSponsorInviteCommand(a.Command) {
 			if q.From.ID != a.TGID || a.Actor != actor {
@@ -1337,6 +1340,9 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 				_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_launches WHERE id=? AND task=''", newLaunch.ID)
 				return toast("❌ 无法复用原任务配置")
 			}
+			if b.rejectImplicitDiagnostic(ctx, actor, p) {
+				return toast(diagRetest)
+			}
 			if isPersonalGroupInvite {
 				retestInv := origInv
 				retestInv.ID = newLaunch.ID
@@ -1812,6 +1818,15 @@ func (b *Bot) previewCard(ctx context.Context, s *session, p control.Preview, pr
 	} else if s.Input != nil {
 		rows = append(rows, []choice{{lblHelp, "help", ""}})
 	}
+	if diag := b.draftDiagnostic(ctx, s, p); len(diag) > 0 {
+		rows = append(rows, diag)
+	}
+	if p.Params.Diagnostic != "" {
+		if len(rows) > 0 && len(rows[0]) > 0 && rows[0][0].command == "confirm" {
+			rows[0][0].label = lblStartDiagnostic
+		}
+		text = b.diagnosticPreviewText(ctx, s.Actor, p, s.lang) + "\n" + text
+	}
 	keys, err := b.keys(ctx, s, rows)
 	if err != nil {
 		return err
@@ -1934,6 +1949,15 @@ func (b *Bot) confirmReadyCard(ctx context.Context, s *session, p control.Previe
 		}
 	} else {
 		rows = append(rows, []choice{{lblHelp, "help", ""}})
+	}
+	if diag := b.draftDiagnostic(ctx, s, p); len(diag) > 0 {
+		rows = append(rows, diag)
+	}
+	if p.Params.Diagnostic != "" {
+		if len(rows) > 0 && len(rows[0]) > 0 && rows[0][0].command == "confirm" {
+			rows[0][0].label = lblStartDiagnostic
+		}
+		text = b.diagnosticPreviewText(ctx, s.Actor, p, s.lang) + "\n" + text
 	}
 	keys, err := b.keys(ctx, s, rows)
 	if err != nil {
@@ -2824,6 +2848,11 @@ func (b *Bot) taskChoices(ctx context.Context, chat int64, id string, terminal, 
 			[]choice{{lblRetestPreset, "retest-preset", id}, {lblNewTest, "fresh", ""}},
 		)
 	}
+	if terminal {
+		if diag := b.taskDiagnostic(ctx, "", chat, id); len(diag) > 0 {
+			rows = append(rows, diag)
+		}
+	}
 	if share && !b.hasGroupPersonalDelivery(ctx, id) {
 		var count int
 		if b.db.QueryRowContext(ctx, "SELECT count(*) FROM tg_launches WHERE task=? AND group_id='' AND chat<0", id).Scan(&count) == nil && count > 0 {
@@ -2851,7 +2880,11 @@ func (b *Bot) taskView(ctx context.Context, s *session, view control.TaskStatusV
 	status := view.TaskStatus
 	rows := b.taskChoices(ctx, s.ChatID, status.TaskID, status.State.Terminal(), true)
 	rows = append(rows, navRow(choice{lblRefresh, "status", status.TaskID}, choice{lblTaskList, "history", ""}))
-	return b.card(ctx, s, formatStatusView(s.lang, view)+b.deliveryNote(ctx, s.lang, s.Actor, status.TaskID), rows...)
+	body := formatStatusView(s.lang, view)
+	if status.State.Terminal() {
+		body += b.diagnosticNote(ctx, s.lang, s.Actor, status.TaskID)
+	}
+	return b.card(ctx, s, body+b.deliveryNote(ctx, s.lang, s.Actor, status.TaskID), rows...)
 }
 
 func (b *Bot) taskCard(ctx context.Context, s *session, id string) error {
@@ -2998,6 +3031,9 @@ func (b *Bot) prepareRetestSession(ctx context.Context, s *session, id string) (
 	p, err := b.ctrl.RetestPreview(ctx, s.Actor, id, l)
 	if err != nil {
 		return control.Preview{}, b.retestErrorCard(ctx, s, id, status.GroupID, err)
+	}
+	if b.rejectImplicitDiagnostic(ctx, s.Actor, p) {
+		return control.Preview{}, b.card(ctx, s, tr(s.lang, diagRetest), []choice{{lblBack, "status", id}})
 	}
 	s.Launch = l
 	s.Key = l

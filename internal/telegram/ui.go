@@ -1940,6 +1940,7 @@ const helpZH = `<b>❓ 汐音 · 使用帮助</b>
 · 场景快捷：<code>/speed</code> 下载测速 · <code>/uspeed</code> 上传测速 · <code>/topo</code> 拓扑分析 · <code>/re</code> 覆写复测上次任务。
 · 实用工具：<code>/subinfo</code>（<code>/traffic</code>）查询订阅流量与到期 · <code>/checkslave</code> 查看可见后端健康与延迟。
 · 显式预检：发送 <code>/preview</code> 链接/文件 可先查看节点预览与微调后再开测。
+· 后端已启用诊断时，从预览或报告点「高级测试」，核对分段、目标和额度后再点「开始诊断」。
 
 <b>📋 任务与报告</b>
 <code>/tasks</code>　最近任务、进度与报告；终态卡支持一键复测、换后端重测与换方案重测
