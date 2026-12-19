@@ -24,6 +24,7 @@ const draftLife = 24 * time.Hour
 
 // Older budget snapshots store only the byte ceilings and use task_budget.strict.
 type backendBudget struct {
+	Diagnostic *diagnostics.Snapshot `json:"diagnostic,omitempty"`
 	model.PayloadBytes
 	RequireMetering *bool `json:"require_metering,omitempty"`
 	// Estimate is this backend's share of the task reservation: one task plus
@@ -420,7 +421,13 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 				if err := validateDiagnostic(policy, *caps.Diagnostics, mode, d.Nodes, p.Selection.Selected); err != nil {
 					return err
 				}
-				if err := json.NewEncoder(digest).Encode(policy); err != nil {
+				budget := d.Caps[id]
+				budget.Diagnostic, err = freezeDiagnostic(ctx, policy, *caps.Diagnostics, mode, d.Nodes, d.Resolver)
+				if err != nil {
+					return err
+				}
+				d.Caps[id] = budget
+				if err := json.NewEncoder(digest).Encode([]any{policy, budget.Diagnostic}); err != nil {
 					return err
 				}
 			}

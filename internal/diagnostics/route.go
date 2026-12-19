@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net"
 	"net/netip"
+	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -31,6 +31,8 @@ func Run(ctx context.Context, p Policy, mode, server string, candidates []string
 
 		seg.Candidate = candidate
 		if authorized {
+			seg.Address = ip.String()
+			seg.Condition = fingerprint(p.Revision, ip.String())
 			seg.Target = fmt.Sprintf("entry_%d", slices.Index(p.Entries, ip.String())+1)
 		}
 		if !authorized {
@@ -55,7 +57,12 @@ func Run(ctx context.Context, p Policy, mode, server string, candidates []string
 }
 
 func base(p Policy, side, origin, target string) Segment {
-	return Segment{Side: side, Origin: origin, Target: target, Family: p.Family, Protocol: p.Protocol, Port: p.Port, Rounds: p.Rounds, State: "unavailable", Started: time.Now().Unix()}
+	return Segment{Side: side, Origin: origin, Target: target, Family: p.Family, Protocol: p.Protocol, Port: p.Port, Requested: p.Rounds, State: "unavailable", Started: time.Now().Unix()}
+}
+
+func ResolveEntry(ctx context.Context, p Policy, server string, candidates []string) (string, bool) {
+	ip, _, ok := authorize(ctx, p, server, candidates)
+	return ip.String(), ok
 }
 
 func authorize(ctx context.Context, p Policy, server string, ips []string) (netip.Addr, bool, bool) {
@@ -99,20 +106,24 @@ func measure(ctx context.Context, p Policy, ip netip.Addr, s Segment) Segment {
 	}
 	args = append(args, ip.String())
 	cmd := exec.CommandContext(ctx, "mtr", args...)
+	// MTR handles interrupt by flushing the report built so far.
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = time.Second
 	cmd.Env = toolEnv()
 	var messages boundedLog
 	cmd.Stderr = &messages
-	pipe, e := cmd.StdoutPipe()
-	if e != nil || cmd.Start() != nil {
+	var data boundedReport
+	cmd.Stdout = &data
+	if cmd.Start() != nil {
 		s.State = "mtr_unavailable"
 		return s
 	}
-	data, err := io.ReadAll(io.LimitReader(pipe, maxReport+1))
-	if err != nil || len(data) > maxReport {
-		cancel()
-	}
 	wait := cmd.Wait()
+	observed := s
+	valid := len(data) <= maxReport && decodeReport(data, ip, &observed, p.Hops) == nil
+	if valid && (ctx.Err() != nil || wait == nil) {
+		s = observed
+	}
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		s.State = "timeout"
@@ -127,7 +138,7 @@ func measure(ctx context.Context, p Policy, ip netip.Addr, s Segment) Segment {
 			s.State = "json_unavailable"
 		}
 	default:
-		if decodeReport(data, ip, &s, p.Hops) != nil {
+		if !valid {
 			s.State = "invalid_report"
 			s.Hops = nil
 			s.Destination = nil
@@ -137,6 +148,14 @@ func measure(ctx context.Context, p Policy, ip netip.Addr, s Segment) Segment {
 }
 
 // Keep a bounded diagnostic hint for classification only. Never forward tool output.
+type boundedReport []byte
+
+func (b *boundedReport) Write(data []byte) (int, error) {
+	n := min(len(data), maxReport+1-len(*b))
+	*b = append(*b, data[:n]...)
+	return len(data), nil
+}
+
 type boundedLog []byte
 
 func (b *boundedLog) Write(data []byte) (int, error) {
@@ -173,14 +192,11 @@ func decodeReport(data []byte, target netip.Addr, s *Segment, limit int) error {
 	aliases := map[netip.Addr]string{}
 	s.State = "no_destination_reply"
 	for _, h := range wire.Report.Hubs {
-		if h.Number < 1 || h.Number > limit || h.Sent < 0 || h.Sent > s.Rounds || h.Loss != nil && (*h.Loss < 0 || *h.Loss > 100) {
+		if h.Number < 1 || h.Number > limit || h.Sent <= 0 || h.Sent > s.Requested || h.Loss != nil && (*h.Loss < 0 || *h.Loss > 100) {
 			return errors.New("invalid hop")
 		}
 		hop := Hop{Number: h.Number, Sent: h.Sent, Received: h.Received, Loss: h.Loss}
-		if hop.Sent == 0 {
-			hop.Loss = nil
-			hop.Received = nil
-		}
+
 		if hop.Received == nil && hop.Loss != nil {
 			n := int(math.Round(float64(hop.Sent) * (1 - *hop.Loss/100)))
 			hop.Received = &n
@@ -190,6 +206,9 @@ func decodeReport(data []byte, target netip.Addr, s *Segment, limit int) error {
 				return errors.New("invalid received count")
 			}
 			pct := 100 * float64(hop.Sent-*hop.Received) / float64(hop.Sent)
+			if hop.Loss != nil && math.Abs(*hop.Loss-pct) > 0.11 {
+				return errors.New("inconsistent loss")
+			}
 			hop.Loss = &pct
 		}
 		if ip, e := netip.ParseAddr(h.Host); e == nil && hop.Sent > 0 && (hop.Received == nil || *hop.Received > 0) {
@@ -203,7 +222,26 @@ func decodeReport(data []byte, target netip.Addr, s *Segment, limit int) error {
 				s.Destination = &hop
 			}
 		}
+		if !validHop(hop, limit, s.Requested) || len(s.Hops) > 0 && s.Hops[len(s.Hops)-1].Number > hop.Number {
+			return errors.New("invalid observation")
+		}
+		s.Rounds = max(s.Rounds, hop.Sent)
 		s.Hops = append(s.Hops, hop)
 	}
 	return nil
+}
+
+func validHop(h Hop, limit, rounds int) bool {
+	if h.Number < 1 || h.Number > limit || h.Sent <= 0 || h.Sent > rounds || h.Received == nil || *h.Received < 0 || *h.Received > h.Sent || h.Loss == nil {
+		return false
+	}
+	if math.Abs(*h.Loss-100*float64(h.Sent-*h.Received)/float64(h.Sent)) > 0.11 || (*h.Received > 0) != (len(h.Responders) > 0) {
+		return false
+	}
+	for _, v := range []*float64{h.Last, h.Best, h.Worst, h.Avg, h.StdDev} {
+		if v != nil && (*v < 0 || *h.Received == 0) {
+			return false
+		}
+	}
+	return true
 }

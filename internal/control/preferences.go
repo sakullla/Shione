@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tideecho/tideecho/internal/diagnostics"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
 	"github.com/tideecho/tideecho/internal/report"
@@ -921,10 +922,11 @@ func (c *Controller) buildCatalog(ctx context.Context, actor, groupID string, ba
 	for i, b := range visibleBackends {
 		if policy, present := c.diagnosticPolicy(ctx, b.ID); present {
 			caps, err := c.diagnosticCaps(ctx, b.ID)
-			if err == nil && caps.Available {
-				o := policy.Offer(caps)
-				visibleBackends[i].Diagnostics = &o
+			if err != nil {
+				caps = diagnostics.Capability{Reason: "worker_unreachable"}
 			}
+			o := policy.Offer(caps)
+			visibleBackends[i].Diagnostics = &o
 		}
 	}
 	return CatalogView{

@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/tideecho/tideecho/internal/diagnostics"
 	"github.com/tideecho/tideecho/internal/engine"
@@ -74,7 +75,14 @@ func (s *Server) diagnosticSettings(w http.ResponseWriter, r *http.Request) {
 		} else {
 			p = diagnostics.Policy{}
 		}
+		p.Frozen = nil
+		p.Revision = newID("policy")
 		c.configMu.Lock()
+		if _, err := c.store.loadBackend(id); err != nil {
+			c.configMu.Unlock()
+			writeError(w, err)
+			return
+		}
 		e := c.saveSettingJSON(ctx, actor, "diagnostic:"+id, "settings.diagnostics", p)
 		c.configMu.Unlock()
 		if e != nil {
@@ -82,8 +90,10 @@ func (s *Server) diagnosticSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		c.invalidateCapabilities(id)
+		c.store.bumpCatalogVersion()
 	}
 	caps, _ := c.diagnosticCaps(ctx, id)
+	p.Revision = ""
 	writeJSON(w, 200, map[string]any{"policy": p, "capabilities": caps})
 }
 
@@ -157,4 +167,72 @@ func (c *Controller) diagnosticRevision(ctx context.Context, ids []string) strin
 
 func (c *Controller) sameDiagnosticPolicies(ctx context.Context, ids []string, revision string) bool {
 	return revision != "" && revision == c.diagnosticRevision(ctx, ids)
+}
+
+// Pin the selected candidate at confirmation. Never ask the controller to
+// query arbitrary subscription nameservers. The worker must independently
+// match this candidate using its own resolver before measuring.
+func freezeDiagnostic(ctx context.Context, p diagnostics.Policy, caps diagnostics.Capability, mode string, nodes []model.ProxyNode, profile *model.ResolverProfile) (*diagnostics.Snapshot, error) {
+	if !diagnostics.Route(mode) {
+		return nil, nil
+	}
+	s := &diagnostics.Snapshot{Entries: map[string]string{}}
+	if diagnostics.WantsExit(mode) {
+		s.ProbeVersion = caps.Versions[p.Probe]
+		s.TargetVersion = caps.Services[p.Probe][p.Target].Version
+	}
+	var resolver *engine.ServerResolver
+	if profile.HostsEnabled() {
+		resolver, _ = engine.NewServerResolver(&model.ResolverProfile{Hosts: profile.Hosts})
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for _, n := range nodes {
+		host := n.Server
+		var candidates []string
+		if resolver != nil {
+			pinned, entry, err := worker.PinNodeServer(ctx, resolver, profile.FakeIPRanges, n, 3*time.Second)
+			if err != nil {
+				return nil, requestError(CodeForbidden, "entry could not be confirmed")
+			}
+			host, candidates = entry.BatchServer(pinned.Server)
+		}
+		addr, ok := diagnostics.ResolveEntry(ctx, p, host, candidates)
+		if !ok {
+			return nil, requestError(CodeForbidden, "entry not authorized for diagnostics")
+		}
+		s.Entries[n.InstanceID] = addr
+	}
+	return s, nil
+}
+
+// Runtime availability can drop independently on either segment. A changed
+// grant always invalidates the whole request, including journal replay.
+func (c *Controller) permitDiagnostic(ctx context.Context, rec *taskRecord, req *worker.ExecRequest, caps diagnostics.Capability, frozen *diagnostics.Snapshot) bool {
+	mode := req.Params.Diagnostic
+	if mode == "" {
+		return rec.Params.Diagnostic == ""
+	}
+	policy, ok := c.diagnosticPolicy(ctx, req.BackendID)
+	if !ok || mode != rec.Params.Diagnostic || !caps.Available || !c.sameDiagnosticPolicies(ctx, rec.Task.Backends, req.Params.DiagnosticRevision) {
+		return false
+	}
+	if diagnostics.Route(mode) {
+		if frozen == nil {
+			return false
+		}
+		for _, node := range req.Nodes {
+			if !slices.Contains(policy.Entries, frozen.Entries[node.InstanceID]) {
+				return false
+			}
+		}
+		if diagnostics.WantsExit(mode) && (frozen.ProbeVersion == "" || frozen.TargetVersion == "") {
+			return false
+		}
+		policy.Frozen = frozen
+	} else if validateDiagnostic(policy, caps, mode, req.Nodes, req.Selection.Selected) != nil {
+		return false
+	}
+	req.DiagnosticPolicy = &policy
+	return true
 }

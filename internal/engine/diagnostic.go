@@ -21,7 +21,11 @@ func distribution(attempts []attempt) *diagnostics.Distribution {
 	pairs := 0
 	for i, a := range attempts {
 		if !a.ok {
-			d.Failed++
+			if a.node {
+				d.Failed++
+			} else {
+				d.Timeouts++
+			}
 			continue
 		}
 		values = append(values, a.ms)
@@ -88,18 +92,18 @@ func (r *run) watchLoad(ctx context.Context, meter *speedMeter) func() *diagnost
 			}
 			previous = n
 			start := time.Now()
-			err, _ := probeTCPOnce(ctx, r.path, endpoint, addr, r.engine.Config.SingleTimeout)
+			err, timedOut := probeTCPOnce(ctx, r.path, endpoint, addr, r.engine.Config.SingleTimeout)
 			if ctx.Err() != nil {
 				return
 			}
-			loaded = append(loaded, attempt{ms: float64(time.Since(start)) / float64(time.Millisecond), ok: err == nil})
+			loaded = append(loaded, attempt{ms: float64(time.Since(start)) / float64(time.Millisecond), ok: err == nil, node: err != nil && !timedOut})
 		}
 	}()
 	return func() *diagnostics.Observation {
 		cancel()
 		<-done
 		o := &diagnostics.Observation{Mode: diagnostics.Loaded, Idle: distribution(attempts), Load: distribution(loaded)}
-		if o.Idle.Median != nil && o.Load.Median != nil {
+		if o.Idle.Median != nil && o.Load.Median != nil && o.Load.Count >= 2 {
 			v := *o.Load.Median - *o.Idle.Median
 			o.Delta = &v
 		}
@@ -107,7 +111,7 @@ func (r *run) watchLoad(ctx context.Context, meter *speedMeter) func() *diagnost
 	}
 }
 
-func traceHTTP(ctx context.Context, r *run) (context.Context, func()) {
+func traceHTTP(ctx context.Context, r *run) (context.Context, func(FetchResult)) {
 	var mu sync.Mutex
 	start := time.Now()
 	times := map[string]time.Time{}
@@ -153,12 +157,25 @@ func traceHTTP(ctx context.Context, r *run) (context.Context, func()) {
 			mu.Unlock()
 		},
 	}
-	return httptrace.WithClientTrace(ctx, h), func() {
+	return httptrace.WithClientTrace(ctx, h), func(result FetchResult) {
 		mu.Lock()
 		defer mu.Unlock()
 		o := &diagnostics.Observation{Mode: diagnostics.HTTP, Reused: reused, Phases: map[string]float64{}}
 		for k, v := range phases {
 			o.Phases[k] = v
+		}
+		o.HTTPStatus = result.StatusCode
+		switch {
+		case result.Err != nil || result.Invalid:
+			o.HTTPState = "failed"
+		case result.StatusCode >= 400:
+			o.HTTPState = "restricted"
+		case result.StatusCode >= 300:
+			o.HTTPState = "redirect"
+		case len(phases) == 0:
+			o.HTTPState = "unobservable"
+		default:
+			o.HTTPState = "complete"
 		}
 		r.httpObservation = o
 	}
@@ -174,14 +191,22 @@ func (r *run) routeDiagnostic(ctx context.Context, item model.TestItem) model.Me
 	if !item.Enabled || !diagnostics.Route(cfg.Diagnostic) || cfg.DiagnosticPolicy == nil {
 		return fail(m, model.OwnerInput, "diagnostic unavailable")
 	}
-	o := diagnostics.Run(ctx, *cfg.DiagnosticPolicy, cfg.Diagnostic, r.batch.Server, r.batch.ServerIPs)
+	policy := *cfg.DiagnosticPolicy
+	if policy.Frozen != nil {
+		pin := policy.Frozen.Entries[r.batch.NodeID]
+		if !slices.Contains(policy.Entries, pin) {
+			return fail(m, model.OwnerInput, "diagnostic entry not authorized")
+		}
+		policy.Entries = []string{pin}
+	}
+	o := diagnostics.Run(ctx, policy, cfg.Diagnostic, r.batch.Server, r.batch.ServerIPs)
 	completed := 0
 	for _, s := range o.Segments {
-		if s.State == "reached" || s.State == "no_destination_reply" {
+		if (s.State == "reached" || s.State == "no_destination_reply") && s.Rounds == s.Requested {
 			completed++
 		}
 	}
-	if completed == 0 {
+	if completed == 0 && !slices.ContainsFunc(o.Segments, func(s diagnostics.Segment) bool { return s.Rounds > 0 }) {
 		m = fail(m, model.OwnerBackend, "route observation unavailable")
 	} else {
 		m = okText(m, item.Label)

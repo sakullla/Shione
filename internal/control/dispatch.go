@@ -209,7 +209,7 @@ func (c *Controller) DispatchTask(ctx context.Context, id string) error {
 				backendStrict = *v.RequireMetering
 			}
 		}
-		return c.dispatchBackend(ctx, rec, g, backendID, run, scripts, limit, speed, unsupported, preserveSlaveLatency, backendStrict)
+		return c.dispatchBackend(ctx, rec, g, backendID, run, scripts, limit, speed, unsupported, preserveSlaveLatency, backendStrict, caps[backendID].Diagnostic)
 	}
 
 	var all []error
@@ -485,8 +485,8 @@ func projectPayloadSelection(s model.ItemSelection, limit *model.PayloadBytes) (
 	return s, skipped
 }
 
-func (c *Controller) dispatchBackend(ctx context.Context, rec *taskRecord, group Group, bid string, run BackendRun, scripts []engine.ScriptSource, limit *model.PayloadBytes, speed *FrozenSpeed, unsupported []string, preserveSlaveLatency bool, strict bool) error {
-	if err := c.dispatchBackendOnce(ctx, rec, group, bid, run, scripts, limit, speed, unsupported, preserveSlaveLatency, strict); err != nil {
+func (c *Controller) dispatchBackend(ctx context.Context, rec *taskRecord, group Group, bid string, run BackendRun, scripts []engine.ScriptSource, limit *model.PayloadBytes, speed *FrozenSpeed, unsupported []string, preserveSlaveLatency bool, strict bool, frozen *diagnostics.Snapshot) error {
+	if err := c.dispatchBackendOnce(ctx, rec, group, bid, run, scripts, limit, speed, unsupported, preserveSlaveLatency, strict, frozen); err != nil {
 		return err
 	}
 	return c.settleLostAgentAttempt(ctx, rec.Task.ID, bid)
@@ -668,7 +668,7 @@ func (c *Controller) settleLostAgentAttempt(ctx context.Context, id, bid string)
 
 // speed is the backend's frozen duration; it overrides the task parameters so
 // setting changes after confirmation never alter the dispatched request.
-func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, group Group, bid string, run BackendRun, scripts []engine.ScriptSource, limit *model.PayloadBytes, speed *FrozenSpeed, unsupported []string, preserveSlaveLatency bool, strict bool) error {
+func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, group Group, bid string, run BackendRun, scripts []engine.ScriptSource, limit *model.PayloadBytes, speed *FrozenSpeed, unsupported []string, preserveSlaveLatency bool, strict bool, frozen *diagnostics.Snapshot) error {
 	id := rec.Task.ID
 	pending := run.State == RunPending
 	b, err := c.store.loadBackend(bid)
@@ -793,7 +793,7 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 		if prior.journal != "" {
 			// A matching journal reported no admission. Resend the exact original key and deadline.
 			// A lost first response or concurrent arrival is deduplicated by the journal itself.
-			return c.replayDispatch(ctx, m, rec, run, prior)
+			return c.replayDispatch(ctx, m, rec, run, prior, diagCaps, frozen)
 		}
 		if canManage && !isDurable && !isMetered && !strict {
 			if rec.Task.State == model.TaskCanceling {
@@ -841,12 +841,8 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 		PerNodeLimit: limit, Deadline: time.Now().Add(c.cfg.TaskTimeout), MaxConcurrentNodes: maxConcurrent,
 		Resolver: rec.Resolver,
 	}
-	if mode := req.Params.Diagnostic; mode != "" {
-		policy, present := c.diagnosticPolicy(ctx, bid)
-		if !present || !diagCaps.Available || validateDiagnostic(policy, diagCaps, mode, req.Nodes, req.Selection.Selected) != nil || !c.sameDiagnosticPolicies(ctx, rec.Task.Backends, req.Params.DiagnosticRevision) {
-			return c.skip(ctx, id, bid, "diagnostic_denied", "diagnostic policy or capability changed", model.OwnerBackend, RunFailed)
-		}
-		req.DiagnosticPolicy = &policy
+	if !c.permitDiagnostic(ctx, rec, &req, diagCaps, frozen) {
+		return c.skip(ctx, id, bid, "diagnostic_denied", "diagnostic policy or capability changed", model.OwnerBackend, RunFailed)
 	}
 	ok, err := c.claim(ctx, rec.Task.UserID, group, req, journal, run, unmetered)
 	if err != nil || !ok {
@@ -898,7 +894,7 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 	return err
 }
 
-func (c *Controller) replayDispatch(ctx context.Context, m worker.ManagedExecutor, rec *taskRecord, run BackendRun, prior durableDispatch) error {
+func (c *Controller) replayDispatch(ctx context.Context, m worker.ManagedExecutor, rec *taskRecord, run BackendRun, prior durableDispatch, caps diagnostics.Capability, frozen *diagnostics.Snapshot) error {
 	if len(prior.request) == 0 {
 		return nil
 	} // A concurrent final receipt already settled this attempt.
@@ -919,7 +915,7 @@ func (c *Controller) replayDispatch(ctx context.Context, m worker.ManagedExecuto
 	}
 	var st worker.ExecStatus
 	var err error
-	if state == model.TaskCanceling || authErr != nil || checkBackends(group, []string{req.BackendID}) != nil || !req.Deadline.After(time.Now()) {
+	if !c.permitDiagnostic(ctx, rec, &req, caps, frozen) || state == model.TaskCanceling || authErr != nil || checkBackends(group, []string{req.BackendID}) != nil || !req.Deadline.After(time.Now()) {
 		st, err = m.Cancel(ctx, req.TaskID, req.BackendID, run.Attempt)
 	} else {
 		st, err = m.Start(ctx, req)

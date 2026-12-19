@@ -3,17 +3,20 @@ package diagnostics
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -37,12 +40,62 @@ func bindings() map[string]binding {
 
 func toolEnv() []string { return []string{"PATH=" + os.Getenv("PATH"), "LC_ALL=C"} }
 
-func hasTool() bool {
-	_, err := exec.LookPath("mtr")
-	return err == nil
+func fingerprint(values ...any) string {
+	data, _ := json.Marshal(values)
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+func (c Capability) supports(family int, protocol string) bool {
+	return c.MTR && slices.Contains(c.Features, fmt.Sprintf("ip-%d", family)) && slices.Contains(c.Features, protocol)
+}
+
+// Ask the packet helper about features without issuing a send-probe command.
+func localCapabilities(ctx context.Context) Capability {
+	c := Capability{Available: true, Reason: "mtr_unavailable"}
+	if _, err := exec.LookPath("mtr"); err != nil {
+		return c
+	}
+	cmd := exec.CommandContext(ctx, "mtr", "--help")
+	cmd.Env = toolEnv()
+	var help boundedLog
+	cmd.Stdout = &help
+	cmd.Stderr = &help
+	cmd.WaitDelay = time.Second
+	if cmd.Run() != nil || !strings.Contains(string(help), "--json") {
+		c.Reason = "json_unavailable"
+		return c
+	}
+	features := []string{"ip-4", "ip-6", "icmp", "tcp", "udp"}
+	var request strings.Builder
+	for i, k := range features {
+		fmt.Fprintf(&request, "%d check-support feature %s\n", i+1, k)
+	}
+	packet := exec.CommandContext(ctx, "mtr-packet")
+	packet.Env = toolEnv()
+	packet.WaitDelay = time.Second
+	packet.Stdin = strings.NewReader(request.String())
+	var response boundedLog
+	packet.Stdout = &response
+	if packet.Run() != nil {
+		c.Reason = "permission_denied"
+		return c
+	}
+	for i, k := range features {
+		if strings.Contains(string(response), fmt.Sprintf("%d feature-support support ok", i+1)) {
+			c.Features = append(c.Features, k)
+		}
+	}
+	c.MTR = len(c.Features) > 0
+	if c.MTR {
+		c.Reason = ""
+	} else {
+		c.Reason = "mode_unsupported"
+	}
+	return c
 }
 
 type remoteRequest struct {
+	Version  string `json:"version"`
 	Target   string `json:"target"`
 	Rounds   int    `json:"rounds"`
 	Hops     int    `json:"hops"`
@@ -97,16 +150,24 @@ func query(ctx context.Context, b binding, in *remoteRequest, out any) error {
 }
 
 func Capabilities(ctx context.Context) Capability {
-	cap := Capability{Available: true, MTR: hasTool()}
+
 	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
+	cap := localCapabilities(ctx)
+	cap.Services = map[string]map[string]Service{}
+	cap.Versions = map[string]string{}
 	for name, b := range bindings() {
-		var targets []string
+		var targets map[string]Service
 		if query(ctx, b, nil, &targets) == nil {
 			if cap.Probes == nil {
 				cap.Probes = map[string][]string{}
 			}
-			cap.Probes[name] = targets
+			cap.Services[name] = targets
+			cap.Versions[name] = fingerprint(name, b.URL, b.CAFile)
+			for k := range targets {
+				cap.Probes[name] = append(cap.Probes[name], k)
+			}
+			slices.Sort(cap.Probes[name])
 		}
 	}
 	return cap
@@ -115,18 +176,25 @@ func Capabilities(ctx context.Context) Capability {
 func remote(ctx context.Context, p Policy, s Segment) Segment {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(p.Timeout)*time.Second)
 	defer cancel()
-	in := remoteRequest{p.Target, p.Rounds, p.Hops, p.Timeout, p.Protocol, p.Family, p.Port}
+	b := bindings()[p.Probe]
+	if p.Frozen == nil || p.Frozen.ProbeVersion != fingerprint(p.Probe, b.URL, b.CAFile) || p.Frozen.TargetVersion == "" {
+		s.State = "probe_unavailable"
+		return s
+	}
+	in := remoteRequest{p.Frozen.TargetVersion, p.Target, p.Rounds, p.Hops, p.Timeout, p.Protocol, p.Family, p.Port}
 	var result Segment
-	if query(ctx, bindings()[p.Probe], &in, &result) != nil {
+	if query(ctx, b, &in, &result) != nil {
 		s.State = "probe_unavailable"
 		if ctx.Err() != nil {
 			s.State = "timeout"
 		}
 		return s
 	}
-	if result.Side != "exit" || result.Family != p.Family || result.Protocol != p.Protocol || result.Target != p.Target || result.Port != p.Port || result.Rounds != p.Rounds || len(result.Hops) > p.Hops*8 {
+	if result.Side != "exit" || result.Family != p.Family || result.Protocol != p.Protocol || result.Target != p.Target || result.Port != p.Port || result.Requested != p.Rounds || !result.consistent(p.Hops) || len(result.Hops) > p.Hops*8 {
 		return s
 	}
+	result.Address = ""
+	result.Condition = fingerprint(p.Frozen.ProbeVersion, p.Frozen.TargetVersion, p.Revision)
 	result.Origin = "probe"
 	if !result.Safe() {
 		return s
@@ -159,16 +227,21 @@ func Handler(token string, targets map[string]Endpoint) (http.Handler, error) {
 			w.WriteHeader(403)
 			return
 		}
-		if !hasTool() {
-			w.WriteHeader(503)
-			return
-		}
+
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method == http.MethodGet {
-			names := []string{}
-			for k := range targets {
-				names = append(names, k)
+			names := map[string]Service{}
+			ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+			defer cancel()
+			c := localCapabilities(ctx)
+			for k, t := range targets {
+				family := familyOf(netip.MustParseAddr(t.Address))
+				reason := c.Reason
+				if c.MTR && !c.supports(family, t.Protocol) {
+					reason = "mode_unsupported"
+				}
+				names[k] = Service{family, t.Protocol, t.Port, fingerprint(k, t), reason}
 			}
 			json.NewEncoder(w).Encode(names)
 			return
@@ -187,7 +260,7 @@ func Handler(token string, targets map[string]Endpoint) (http.Handler, error) {
 		p := Policy{Enabled: true, MaxNodes: 1, Parallel: 1, Family: q.Family, Protocol: q.Protocol, Port: q.Port, Timeout: q.Timeout, Rounds: q.Rounds, Hops: q.Hops}
 		t, ok := targets[q.Target]
 		ip, err := netip.ParseAddr(t.Address)
-		if !ok || err != nil || p.Validate() != nil || t.Protocol != q.Protocol || t.Port != q.Port || !allowed(ip, p.Family) {
+		if !ok || q.Version != fingerprint(q.Target, t) || err != nil || p.Validate() != nil || t.Protocol != q.Protocol || t.Port != q.Port || !allowed(ip, p.Family) {
 			w.WriteHeader(403)
 			return
 		}
@@ -221,6 +294,37 @@ func (s Segment) Safe() bool {
 		}
 	}
 	return s.Destination == nil || check(*s.Destination)
+}
+
+func (s Segment) consistent(limit int) bool {
+	if s.Rounds < 0 || s.Rounds > s.Requested || s.Started <= 0 {
+		return false
+	}
+	peak, last := 0, 0
+	found := false
+	for _, h := range s.Hops {
+		if !validHop(h, limit, s.Requested) || h.Number < last {
+			return false
+		}
+		last = h.Number
+		peak = max(peak, h.Sent)
+		if s.Destination != nil && reflect.DeepEqual(h, *s.Destination) && *h.Received > 0 {
+			found = true
+		}
+	}
+	if s.Rounds != peak || found != (s.Destination != nil) {
+		return false
+	}
+	switch s.State {
+	case "reached":
+		return found
+	case "no_destination_reply":
+		return !found && peak > 0
+	case "timeout", "canceled":
+		return true
+	default:
+		return peak == 0
+	}
 }
 
 func familyOf(ip netip.Addr) int {

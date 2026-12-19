@@ -2,11 +2,14 @@ package control
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tideecho/tideecho/internal/diagnostics"
 	"github.com/tideecho/tideecho/internal/engine"
@@ -17,7 +20,7 @@ import (
 type diagExecutor struct{ multiThreadAwareExecutor }
 
 func (e *diagExecutor) Capabilities(context.Context) (worker.Capabilities, error) {
-	return worker.Capabilities{Diagnostics: &diagnostics.Capability{Available: true, MTR: true, Probes: map[string][]string{"west": {"test"}}}}, nil
+	return worker.Capabilities{Diagnostics: &diagnostics.Capability{Available: true, MTR: true, Features: []string{"ip-4", "icmp"}, Versions: map[string]string{"west": "v1"}, Services: map[string]map[string]diagnostics.Service{"west": {"test": {Version: "v1", Family: 4, Protocol: "icmp"}}}, Probes: map[string][]string{"west": {"test"}}}}, nil
 }
 
 func TestDiagnosticOptInAndRevocation(t *testing.T) {
@@ -64,14 +67,41 @@ func TestDiagnosticOptInAndRevocation(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	// A refreshed offline probe does not revoke the independent entry grant.
+	first := exec.requests[0]
+	rec, err := env.ctrl.store.loadTask(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frozen := first.DiagnosticPolicy.Frozen
+	if !env.ctrl.permitDiagnostic(ctx, rec, &first, diagnostics.Capability{Available: true}, frozen) {
+		t.Fatal("single segment degradation blocked")
+	}
+	pending, err := env.ctrl.store.loadTask(ret.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, _ := json.Marshal(worker.ExecRequest{TaskID: ret.TaskID, BackendID: "b1", Attempt: 1, Nodes: pending.Nodes, Params: pending.Params, Deadline: time.Now().Add(time.Minute)})
 	p.Probe = ""
 	p.Target = ""
 	set()
+	trap := &replayTrap{}
+	_ = env.ctrl.replayDispatch(ctx, trap, pending, BackendRun{Attempt: 1}, durableDispatch{request: wire}, diagnostics.Capability{Available: true}, frozen)
+	if !trap.canceled || trap.started {
+		t.Fatal("revoked journal replay")
+	}
 	if err := env.ctrl.DispatchTask(ctx, ret.TaskID); err != nil {
 		t.Fatal(err)
 	}
 	if exec.calls() != 1 {
 		t.Fatal("dispatched revoked probe")
+	}
+	if err := env.ctrl.deleteBackendRecord(ctx, "root", "b1"); err != nil {
+		t.Fatal(err)
+	}
+	env.registerBackend("b1", model.BackendOnline)
+	if _, ok := env.ctrl.diagnosticPolicy(ctx, "b1"); ok {
+		t.Fatal("reused backend inherited grant")
 	}
 }
 
@@ -81,7 +111,13 @@ func TestDiagnosticBoundLocalWorkerAndShare(t *testing.T) {
 	}
 	dir := t.TempDir()
 	if e := os.WriteFile(filepath.Join(dir, "mtr"), []byte(`#!/bin/sh
+if [ "$1" = "--help" ]; then echo --json; exit 0; fi
 printf '{"report":{"hubs":[{"count":1,"host":"192.0.2.7","Snt":4,"Loss%%":0,"Avg":34.5}]}}'
+`), 0700); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(filepath.Join(dir, "mtr-packet"), []byte(`#!/bin/sh
+while read id cmd key arg; do echo "$id feature-support support ok"; done
 `), 0700); e != nil {
 		t.Fatal(e)
 	}
@@ -120,5 +156,33 @@ printf '{"report":{"hubs":[{"count":1,"host":"192.0.2.7","Snt":4,"Loss%%":0,"Avg
 	masked := maskMeasurementsStrict(res.Measurements)
 	if masked[0].Diagnostic.Segments[0].Target != "destination" || res.Measurements[0].Diagnostic.Segments[0].Target != "entry_1" {
 		t.Fatal("unsafe or mutating share projection")
+	}
+}
+
+type replayTrap struct {
+	diagExecutor
+	canceled, started bool
+}
+
+func (t *replayTrap) Cancel(context.Context, string, string, int) (worker.ExecStatus, error) {
+	t.canceled = true
+	return worker.ExecStatus{}, errors.New("cancel recorded")
+}
+func (t *replayTrap) Start(context.Context, worker.ExecRequest) (worker.ExecStatus, error) {
+	t.started = true
+	return worker.ExecStatus{}, errors.New("unexpected start")
+}
+
+func TestDiagnosticPinChanged(t *testing.T) {
+	p := diagnostics.Policy{Enabled: true, Entries: []string{"192.0.2.7", "192.0.2.8"}, Family: 4, Protocol: "icmp", Rounds: 2, Hops: 8, Timeout: 3, MaxNodes: 1, Parallel: 1}
+	nodes := []model.ProxyNode{{InstanceID: "a", Server: "a.fixture.test"}}
+	profile := &model.ResolverProfile{Hosts: map[string][]string{"a.fixture.test": {"192.0.2.7"}}}
+	pin, err := freezeDiagnostic(context.Background(), p, diagnostics.Capability{}, diagnostics.Entry, nodes, profile)
+	if err != nil || pin.Entries["a"] != "192.0.2.7" {
+		t.Fatal(err, pin)
+	}
+	p.Entries = []string{pin.Entries["a"]}
+	if _, ok := diagnostics.ResolveEntry(context.Background(), p, nodes[0].Server, []string{"192.0.2.8"}); ok {
+		t.Fatal("changed target")
 	}
 }

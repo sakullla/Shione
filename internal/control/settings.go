@@ -1480,6 +1480,9 @@ func (c *Controller) deleteBackendRecord(ctx context.Context, actor, id string) 
 		return err
 	}
 	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "DELETE FROM system_settings WHERE key=?", "diagnostic:"+id); err != nil {
+		return err
+	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM backends WHERE id=?", id); err != nil {
 		return err
 	}
@@ -1538,7 +1541,9 @@ func (c *Controller) ProbeBackend(ctx context.Context, actor, id string) (Backen
 		// SlaveClient.Capabilities() is static+cached so preview/dispatch never
 		// consume a reverse session; manual ProbeBackend calls ProbeVersion/Probe
 		// explicitly to test live network reachability and refresh version.
-		if pv, ok := exec.(interface{ ProbeVersion(context.Context) (string, error) }); ok {
+		if pv, ok := exec.(interface {
+			ProbeVersion(context.Context) (string, error)
+		}); ok {
 			var ver string
 			ver, err = pv.ProbeVersion(probeCtx)
 			if err == nil {
@@ -1578,7 +1583,9 @@ func (c *Controller) ProbeBackend(ctx context.Context, actor, id string) (Backen
 		} else {
 			c.invalidateCapabilities(b.ID)
 		}
-	} else if pv, ok := exec.(interface{ ProbeVersion(context.Context) (string, error) }); ok {
+	} else if pv, ok := exec.(interface {
+		ProbeVersion(context.Context) (string, error)
+	}); ok {
 		var ver string
 		ver, err = pv.ProbeVersion(probeCtx)
 		if err == nil {

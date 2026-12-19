@@ -5,13 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/pem"
+	"io"
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func policy() Policy {
@@ -43,10 +46,16 @@ func TestBoundedProbe(t *testing.T) {
 	dir := t.TempDir()
 	// Stand-in writes only fixed data, never sends packets.
 	if err := os.WriteFile(filepath.Join(dir, "mtr"), []byte(`#!/bin/sh
+if [ "$1" = "--help" ]; then echo --json; exit 0; fi
 for a do target=$a; done
 printf '{"report":{"hubs":[{"count":1,"host":"%s","Snt":1,"Loss%%":0,"Last":4.2}]}}' "$target"
 `), 0700); err != nil {
 		t.Fatal(err)
+	}
+	if e := os.WriteFile(filepath.Join(dir, "mtr-packet"), []byte(`#!/bin/sh
+while read id cmd key arg; do echo "$id feature-support support ok"; done
+`), 0700); e != nil {
+		t.Fatal(e)
 	}
 	t.Setenv("PATH", dir)
 	p := policy()
@@ -63,7 +72,7 @@ printf '{"report":{"hubs":[{"count":1,"host":"%s","Snt":1,"Loss%%":0,"Last":4.2}
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := `{"target":"service","rounds":1,"hops":5,"family":4,"protocol":"icmp","timeout_seconds":3}`
+	body := `{"version":"` + fingerprint("service", Endpoint{Address: "203.0.113.11", Protocol: "icmp"}) + `","target":"service","rounds":1,"hops":5,"family":4,"protocol":"icmp","timeout_seconds":3}`
 	for _, tc := range []struct {
 		auth, payload string
 		code          int
@@ -94,10 +103,11 @@ func TestDiagnosticBothSegmentsTLS(t *testing.T) {
 	}
 	dir := t.TempDir()
 	err := os.WriteFile(filepath.Join(dir, "mtr"), []byte(`#!/bin/sh
+if [ "$1" = "--help" ]; then echo --json; exit 0; fi
 for a do target=$a; done
 case "$target" in
 192.0.2.7) ms=11;;
-203.0.113.11) ms=43;;
+
 *) exit 1;;
 esac
 printf '{"report":{"hubs":[{"count":1,"host":"%s","Snt":10,"Loss%%":0,"Avg":%s}]}}' "$target" "$ms"
@@ -105,25 +115,77 @@ printf '{"report":{"hubs":[{"count":1,"host":"%s","Snt":10,"Loss%%":0,"Avg":%s}]
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir)
-	token := strings.Repeat("s", 32)
-	h, err := Handler(token, map[string]Endpoint{"service": {Address: "203.0.113.11", Protocol: "icmp"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewTLSServer(h)
-	defer srv.Close()
-	ca := filepath.Join(dir, "fixture.pem")
-	if e := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0600); e != nil {
+	if e := os.WriteFile(filepath.Join(dir, "mtr-packet"), []byte(`#!/bin/sh
+while read id cmd key arg; do echo "$id feature-support support ok"; done
+`), 0700); e != nil {
 		t.Fatal(e)
 	}
-	cfg, _ := json.Marshal(map[string]binding{"west": {URL: srv.URL, Token: token, CAFile: ca}})
+	t.Setenv("PATH", dir)
+	token := strings.Repeat("s", 32)
+	// Run the TLS probe in an independent process with a different tool and
+	// no access to the backend binding. Each executable refuses the other target.
+	workerDir := t.TempDir()
+	for _, name := range []string{"mtr", "mtr-packet"} {
+		script, e := os.ReadFile(filepath.Join(dir, name))
+		if e != nil {
+			t.Fatal(e)
+		}
+		script = bytes.ReplaceAll(script, []byte("192.0.2.7) ms=11"), []byte("203.0.113.11) ms=43"))
+		if e = os.WriteFile(filepath.Join(workerDir, name), script, 0700); e != nil {
+			t.Fatal(e)
+		}
+	}
+	bin, e := os.Executable()
+	if e != nil {
+		t.Fatal(e)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, bin, "-test.run=^TestDiagnosticProbeProcess$")
+	child.Env = []string{"PATH=" + workerDir, "TEST_PROBE_CHILD=yes"}
+	child.Dir = workerDir
+	child.Stderr = os.Stderr
+	pipe, e := child.StdoutPipe()
+	if e != nil {
+		t.Fatal(e)
+	}
+	input, e := child.StdinPipe()
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = child.Start(); e != nil {
+		t.Fatal(e)
+	}
+	defer func() {
+		input.Close()
+		if e := child.Wait(); e != nil {
+			t.Error(e)
+		}
+	}()
+	var url string
+	if e = json.NewDecoder(pipe).Decode(&url); e != nil {
+		t.Fatal(e)
+	}
+	cfg, _ := json.Marshal(map[string]binding{"west": {URL: url, Token: token, CAFile: filepath.Join(workerDir, "fixture.pem")}})
 	t.Setenv("SHIONE_DIAGNOSTIC_PROBES", string(cfg))
 	p := policy()
-	if !p.Offer(Capabilities(context.Background())).Exit {
+	caps := Capabilities(context.Background())
+	p.Frozen = &Snapshot{ProbeVersion: caps.Versions["west"], TargetVersion: caps.Services["west"]["service"].Version}
+	if !p.Offer(caps).Exit {
 		t.Fatal("missing bound probe")
 	}
+	bad := p
+	bad.Protocol = "tcp"
+	bad.Port = 443
+	if bad.Offer(caps).Exit {
+		t.Fatal("protocol mismatch")
+	}
 	result := Run(context.Background(), p, Both, p.Entries[0], nil)
+	p.Frozen.TargetVersion = "changed"
+	changed := Run(context.Background(), p, Both, p.Entries[0], nil)
+	if changed.Segments[0].State != "reached" || changed.Segments[1].State != "probe_unavailable" {
+		t.Fatal(changed)
+	}
 	if len(result.Segments) != 2 {
 		t.Fatal(result)
 	}
@@ -132,4 +194,66 @@ printf '{"report":{"hubs":[{"count":1,"host":"%s","Snt":10,"Loss%%":0,"Avg":%s}]
 			t.Fatalf("%+v", s)
 		}
 	}
+}
+
+func TestDiagnosticPartialAndInterrupted(t *testing.T) {
+	p := policy()
+	ip := netip.MustParseAddr(p.Entries[0])
+	s := base(p, "entry", "backend", "node")
+	data := `{"report":{"hubs":[{"count":1,"host":"192.0.2.7","Snt":2,"Rcv":1,"Loss%":50}]}}`
+	for _, bad := range []string{strings.Replace(data, `"Snt":2,`, "", 1), strings.Replace(data, "50", "10", 1), strings.Replace(data, "Rcv\":1", "Rcv\":9", 1)} {
+		copy := s
+		if decodeReport([]byte(bad), ip, &copy, p.Hops) == nil {
+			t.Fatal(bad)
+		}
+	}
+	if e := decodeReport([]byte(data), ip, &s, p.Hops); e != nil || s.Rounds != 2 || !s.consistent(p.Hops) {
+		t.Fatal(s, e)
+	}
+	s.Destination = nil
+	if s.consistent(p.Hops) {
+		t.Fatal("missing destination")
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "mtr"), []byte("#!/bin/sh\nprintf '%s' '"+data+"'\necho ok > \"$0.ready\"\nexec /bin/sleep 4\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		for ctx.Err() == nil {
+			if _, err := os.Stat(filepath.Join(dir, "mtr.ready")); err == nil {
+				cancel()
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	o := Run(ctx, p, Both, p.Entries[0], nil)
+	if o.Segments[0].State != "canceled" || o.Segments[0].Rounds != 2 || o.Segments[1].State != "canceled" {
+		t.Fatal(o)
+	}
+}
+
+func TestDiagnosticProbeProcess(t *testing.T) {
+	if os.Getenv("TEST_PROBE_CHILD") != "yes" {
+		t.Skip("probe fixture")
+	}
+	h, err := Handler(strings.Repeat("s", 32), map[string]Endpoint{"service": {Address: "203.0.113.11", Protocol: "icmp"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewTLSServer(h)
+	defer srv.Close()
+	if e := os.WriteFile("fixture.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(srv.URL); err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, os.Stdin)
 }

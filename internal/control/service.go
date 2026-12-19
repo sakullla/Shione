@@ -596,6 +596,12 @@ func (c *Controller) RegisterBackend(ctx context.Context, actorID string, in Bac
 	if backend.MaxConcurrentNodes <= 0 {
 		backend.MaxConcurrentNodes = 1
 	}
+	if loadErr == nil && (existing.Kind != backend.Kind || existing.Address != backend.Address || existing.BaseURL != backend.BaseURL || in.ClearToken || in.Token != "") {
+		// Rebinding an executor must not transfer a previous diagnostic grant.
+		if _, err := c.store.db.ExecContext(ctx, "DELETE FROM system_settings WHERE key=?", "diagnostic:"+id); err != nil {
+			return Backend{}, err
+		}
+	}
 	if err := c.store.putBackend(backend, now, actorID); err != nil {
 		return Backend{}, err
 	}

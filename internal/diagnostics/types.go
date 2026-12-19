@@ -33,18 +33,21 @@ func Valid(mode string) bool {
 }
 
 type Policy struct {
-	Enabled  bool     `json:"enabled"`
-	Entries  []string `json:"entries,omitempty"`
-	Probe    string   `json:"probe,omitempty"`
-	Target   string   `json:"target,omitempty"`
-	Family   int      `json:"family"`
-	Protocol string   `json:"protocol"`
-	Port     int      `json:"port,omitempty"`
-	Rounds   int      `json:"rounds"`
-	Hops     int      `json:"hops"`
-	Timeout  int      `json:"timeout_seconds"`
-	MaxNodes int      `json:"max_nodes"`
-	Parallel int      `json:"parallel"`
+	// Frozen is filled only by the controller at admission. It never comes from the administrator.
+	Frozen   *Snapshot `json:"frozen,omitempty"`
+	Revision string    `json:"revision,omitempty"`
+	Enabled  bool      `json:"enabled"`
+	Entries  []string  `json:"entries,omitempty"`
+	Probe    string    `json:"probe,omitempty"`
+	Target   string    `json:"target,omitempty"`
+	Family   int       `json:"family"`
+	Protocol string    `json:"protocol"`
+	Port     int       `json:"port,omitempty"`
+	Rounds   int       `json:"rounds"`
+	Hops     int       `json:"hops"`
+	Timeout  int       `json:"timeout_seconds"`
+	MaxNodes int       `json:"max_nodes"`
+	Parallel int       `json:"parallel"`
 }
 
 var alias = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,47}$`)
@@ -91,13 +94,30 @@ func (p Policy) Validate() error {
 	return nil
 }
 
+type Snapshot struct {
+	Entries       map[string]string `json:"entries"`
+	ProbeVersion  string            `json:"probe_version,omitempty"`
+	TargetVersion string            `json:"target_version,omitempty"`
+}
+type Service struct {
+	Family   int    `json:"family"`
+	Protocol string `json:"protocol"`
+	Port     int    `json:"port"`
+	Version  string `json:"version"`
+	Reason   string `json:"reason,omitempty"`
+}
 type Capability struct {
-	Available bool                `json:"available"`
-	MTR       bool                `json:"mtr"`
-	Probes    map[string][]string `json:"probes,omitempty"`
+	Reason    string                        `json:"reason,omitempty"`
+	Features  []string                      `json:"features,omitempty"`
+	Services  map[string]map[string]Service `json:"services,omitempty"`
+	Versions  map[string]string             `json:"versions,omitempty"`
+	Available bool                          `json:"available"`
+	MTR       bool                          `json:"mtr"`
+	Probes    map[string][]string           `json:"probes,omitempty"`
 }
 
 type Offer struct {
+	Unavailable string `json:"unavailable,omitempty"`
 	Entry       bool   `json:"entry"`
 	Exit        bool   `json:"exit"`
 	Target      string `json:"target,omitempty"`
@@ -114,20 +134,38 @@ type Offer struct {
 
 func (p Policy) Offer(c Capability) Offer {
 	o := Offer{Target: p.Target, Family: p.Family, Protocol: p.Protocol, Port: p.Port, Rounds: p.Rounds, Hops: p.Hops, Timeout: p.Timeout, MaxNodes: p.MaxNodes}
+	if !c.Available {
+		o.Unavailable = "worker_unsupported"
+		if c.Reason == "worker_unreachable" {
+			o.Unavailable = c.Reason
+		}
+		o.EntryReason, o.ExitReason = o.Unavailable, o.Unavailable
+		return o
+	}
 	switch {
 	case len(p.Entries) == 0:
 		o.EntryReason = "no_authorized_entry"
 	case !c.MTR:
-		o.EntryReason = "mtr_unavailable"
+		o.EntryReason = c.Reason
+		if o.EntryReason == "" {
+			o.EntryReason = "mtr_unavailable"
+		}
+	case !c.supports(p.Family, p.Protocol):
+		o.EntryReason = "mode_unsupported"
 	default:
 		o.Entry = true
 	}
+	target := c.Services[p.Probe][p.Target]
 	switch {
 	case len(p.Entries) == 0:
 		o.ExitReason = "no_authorized_entry"
 	case p.Probe == "":
 		o.ExitReason = "no_probe"
-	case !slices.Contains(c.Probes[p.Probe], p.Target):
+	case target.Reason != "":
+		o.ExitReason = target.Reason
+	case target.Version != "" && (target.Family != p.Family || target.Protocol != p.Protocol || target.Port != p.Port):
+		o.ExitReason = "mode_unsupported"
+	case target.Version == "" || c.Versions[p.Probe] == "" || !slices.Contains(c.Probes[p.Probe], p.Target):
 		o.ExitReason = "probe_unavailable"
 	default:
 		o.Exit = true
@@ -149,6 +187,9 @@ type Hop struct {
 }
 
 type Segment struct {
+	Requested   int    `json:"requested_rounds,omitempty"`
+	Condition   string `json:"condition,omitempty"`
+	Address     string `json:"address,omitempty"`
 	Side        string `json:"side"`
 	Origin      string `json:"origin"`
 	Target      string `json:"target"`
@@ -164,6 +205,7 @@ type Segment struct {
 }
 
 type Distribution struct {
+	Timeouts  int      `json:"timeouts"`
 	Count     int      `json:"count"`
 	Failed    int      `json:"failed"`
 	Median    *float64 `json:"median_ms,omitempty"`
@@ -172,19 +214,21 @@ type Distribution struct {
 }
 
 type Observation struct {
-	Mode     string             `json:"mode"`
-	Segments []Segment          `json:"segments,omitempty"`
-	Idle     *Distribution      `json:"idle,omitempty"`
-	Load     *Distribution      `json:"load,omitempty"`
-	Delta    *float64           `json:"delta_ms,omitempty"`
-	Phases   map[string]float64 `json:"phases_ms,omitempty"`
-	Reused   bool               `json:"reused,omitempty"`
+	HTTPState  string             `json:"http_state,omitempty"`
+	HTTPStatus int                `json:"http_status,omitempty"`
+	Mode       string             `json:"mode"`
+	Segments   []Segment          `json:"segments,omitempty"`
+	Idle       *Distribution      `json:"idle,omitempty"`
+	Load       *Distribution      `json:"load,omitempty"`
+	Delta      *float64           `json:"delta_ms,omitempty"`
+	Phases     map[string]float64 `json:"phases_ms,omitempty"`
+	Reused     bool               `json:"reused,omitempty"`
 }
 
 // Public strips operator selected aliases as well as any unexpected free
 // form strings before an observation crosses a shared report boundary.
 func (o Observation) Public() *Observation {
-	if !Valid(o.Mode) {
+	if !Valid(o.Mode) || !slices.Contains([]string{"", "failed", "complete", "unobservable", "restricted", "redirect"}, o.HTTPState) {
 		return nil
 	}
 	o.Segments = slices.Clone(o.Segments)
@@ -192,6 +236,7 @@ func (o Observation) Public() *Observation {
 		if !s.Safe() {
 			return nil
 		}
+		s.Address, s.Condition = "", ""
 		s.Origin = s.Side
 		s.Target = "destination"
 		o.Segments[i] = s
