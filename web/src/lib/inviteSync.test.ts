@@ -11,6 +11,7 @@ import {
   extractPreviewFromSubmitError,
   reconcileInviteSelection,
   reconcileSelectedNodeIds,
+  resolvePreviewSubsetSelection,
   restoredInviteDraft, restoredDraftBody, restoredDraftBlock, canRetryRestoredDraft, restoredDraftKey,
   shouldResyncInviteOnError,
   type InviteSyncContextLike,
@@ -610,5 +611,47 @@ describe("reconcileSelectedNodeIds", () => {
     );
     assert.deepEqual(reconcileSelectedNodeIds([], ["n-1"]), []);
     assert.deepEqual(reconcileSelectedNodeIds(candidates, []), []);
+  });
+});
+
+describe("resolvePreviewSubsetSelection", () => {
+  it("fetches full candidates on initial preview when no candidate pool exists", () => {
+    assert.deepEqual(resolvePreviewSubsetSelection(0, []), {
+      useCandidateSubset: false,
+      isSubsetSelected: false,
+      emptySelection: false,
+      selectedNodeIds: undefined,
+      shouldReplaceCandidates: true,
+    });
+  });
+
+  it("preserves checked subset on preview refresh in both ordinary and diagnostic modes", () => {
+    assert.deepEqual(resolvePreviewSubsetSelection(10, ["n-1", "n-4", "n-7"]), {
+      useCandidateSubset: true,
+      isSubsetSelected: true,
+      emptySelection: false,
+      selectedNodeIds: ["n-1", "n-4", "n-7"],
+      shouldReplaceCandidates: false,
+    });
+  });
+
+  it("refreshes full candidate list when all candidates remain checked", () => {
+    assert.deepEqual(resolvePreviewSubsetSelection(3, ["n-1", "n-2", "n-3"]), {
+      useCandidateSubset: true,
+      isSubsetSelected: false,
+      emptySelection: false,
+      selectedNodeIds: undefined,
+      shouldReplaceCandidates: true,
+    });
+  });
+
+  it("flags empty selection when candidate pool exists and user unchecked every node", () => {
+    assert.deepEqual(resolvePreviewSubsetSelection(5, []), {
+      useCandidateSubset: true,
+      isSubsetSelected: false,
+      emptySelection: true,
+      selectedNodeIds: undefined,
+      shouldReplaceCandidates: true,
+    });
   });
 });

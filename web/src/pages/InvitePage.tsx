@@ -2120,6 +2120,61 @@ function InviteSession({
                   </div>
                 </div>
 
+                {!diagnosticOpen && inviteDiagnosticBlocked && (
+                  <AlertBanner
+                    tone="bad"
+                    title={inviteDiagnosticBlocked}
+                    actions={
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setDiagnosticOpen(true)}
+                          className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
+                        >
+                          {t("展开高级诊断")}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={submitting || releasing}
+                          onClick={() => {
+                            previewSeqRef.current++;
+                            previewLock.current = null;
+                            setPreviewing(false);
+                            setDiagnostic("");
+                            setDiagnosticConflictNotice("");
+                            setPreview(null);
+                            setPreviewConfigKey("");
+                            setPreviewError("");
+                          }}
+                          className="btn-ghost rounded-lg px-2 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                        >
+                          {t("切回普通测试")}
+                        </button>
+                      </div>
+                    }
+                  />
+                )}
+
+                {!diagnosticOpen && !inviteDiagnosticBlocked && diagnosticConflictNotice && (
+                  <AlertBanner
+                    tone="warn"
+                    title={t("诊断配置已更新，请核对最新条件后重新确认")}
+                    actions={
+                      <button
+                        type="button"
+                        onClick={() => setDiagnosticOpen(true)}
+                        className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
+                      >
+                        {t("展开高级诊断")}
+                      </button>
+                    }
+                  >
+                    <p className="break-words text-xs text-[var(--ink-2)]">
+                      {diagnosticConflictNotice}
+                    </p>
+                  </AlertBanner>
+                )}
+
                 {diagnosticOpen && (diagnostic || diagnosticHosts.some((b) => b.diagnostics)) && (
                   <DiagnosticPicker
                     compact

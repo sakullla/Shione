@@ -538,3 +538,36 @@ export function reconcileSelectedNodeIds(
   }
   return out;
 }
+
+export interface PreviewSubsetSelection {
+  useCandidateSubset: boolean;
+  isSubsetSelected: boolean;
+  emptySelection: boolean;
+  selectedNodeIds?: string[];
+  shouldReplaceCandidates: boolean;
+}
+
+/**
+ * resolvePreviewSubsetSelection determines how a workbench preview refresh
+ * should handle the active candidate node checklist for both ordinary and
+ * diagnostic runs.
+ */
+export function resolvePreviewSubsetSelection(
+  candidateCount: number,
+  selectedIds: readonly string[]
+): PreviewSubsetSelection {
+  const useCandidateSubset = candidateCount > 0;
+  const emptySelection = useCandidateSubset && selectedIds.length === 0;
+  const isSubsetSelected =
+    useCandidateSubset &&
+    selectedIds.length > 0 &&
+    selectedIds.length < candidateCount;
+  return {
+    useCandidateSubset,
+    isSubsetSelected,
+    emptySelection,
+    selectedNodeIds:
+      useCandidateSubset && isSubsetSelected ? [...selectedIds] : undefined,
+    shouldReplaceCandidates: !useCandidateSubset || !isSubsetSelected,
+  };
+}

@@ -128,11 +128,9 @@ export function DiagnosticPicker({
   const upgradeMode = isTrace
     ? (mode.replace("trace_", "mtr_") as DiagnosticMode)
     : "";
-  const upgradeBlocked = upgradeMode
-    ? diagnosticBlock(upgradeMode, backends, items, count)
-    : "";
   const bindingReason = (candidate: DiagnosticMode) =>
     diagnosticBlock(candidate, backends, items);
+  const upgradeBlocked = upgradeMode ? bindingReason(upgradeMode) : "";
 
   const visibleBackends = backends.filter(
     (b) => Boolean(b.diagnostics && !b.diagnostics.unavailable && b.state !== "offline")

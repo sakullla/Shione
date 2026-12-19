@@ -10,6 +10,7 @@ import {
 import {
   describeDiagnosticOfferDiff,
   reconcileSelectedNodeIds,
+  resolvePreviewSubsetSelection,
 } from "@/lib/inviteSync";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -641,6 +642,10 @@ export function WorkbenchPage({
     return undefined;
   }, [activeCandidateNodes.length, effectiveSelectedIds.length, previewStale, preview]);
 
+  const workbenchDiagnosticBlocked = diagnostic
+    ? diagnosticBlock(diagnostic, diagnosticHosts, selectedItems, effectiveNodeCount)
+    : "";
+
   const previewNodesSource = useMemo(
     () => (activeCandidateNodes.length > 0 ? activeCandidateNodes : preview?.nodes || []),
     [activeCandidateNodes, preview]
@@ -1006,14 +1011,19 @@ export function WorkbenchPage({
       setLaunchError(err);
       return;
     }
-    const useCandidateSubset = Boolean(
-      diagnostic && activeCandidateNodes.length > 0
+    const subsetPlan = resolvePreviewSubsetSelection(
+      activeCandidateNodes.length,
+      effectiveSelectedIds
     );
-    if (useCandidateSubset) {
-      if (effectiveSelectedIds.length === 0) {
-        setLaunchError(t("请至少勾选 1 个节点后再预览诊断。"));
-        return;
-      }
+    if (subsetPlan.emptySelection) {
+      setLaunchError(
+        diagnostic
+          ? t("请至少勾选 1 个节点后再预览诊断。")
+          : t("请至少勾选 1 个节点后再预览节点。")
+      );
+      return;
+    }
+    if (subsetPlan.useCandidateSubset && diagnostic) {
       const countErr = diagnosticBlock(
         diagnostic,
         diagnosticHosts,
@@ -1037,8 +1047,7 @@ export function WorkbenchPage({
         continuation_id: continuationId || undefined,
         input: buildInputPayload(),
         filter: currentFilter,
-        selected_node_ids:
-          useCandidateSubset && isSubsetSelected ? effectiveSelectedIds : undefined,
+        selected_node_ids: subsetPlan.selectedNodeIds,
         diagnostic_versions: diagnostic ? diagnosticVersions(diagnosticHosts) : undefined,
         items: diagnosticItems(diagnostic, selectedItems),
         backends: selectedBackends,
@@ -1049,7 +1058,7 @@ export function WorkbenchPage({
       setPreview(res);
       setPreviewConfigKey(currentConfigKey);
       setCandidateNotice("");
-      if (!useCandidateSubset || !isSubsetSelected) {
+      if (subsetPlan.shouldReplaceCandidates) {
         const nextNodes = res.nodes || [];
         setCandidateNodes(nextNodes);
         setCandidateSourceKey(poolKeyAtStart);
@@ -1059,7 +1068,7 @@ export function WorkbenchPage({
         setSubInfo(res.subscription_info);
         setSubInfoSource("");
       }
-      if (!useCandidateSubset) {
+      if (!subsetPlan.useCandidateSubset) {
         setPreviewSearch("");
         setPreviewProtoFilter("");
         setPreviewExpanded(false);
@@ -1092,7 +1101,7 @@ export function WorkbenchPage({
       // filter and check specific nodes without hitting a dead end.
       if (
         diagnostic &&
-        !useCandidateSubset &&
+        !subsetPlan.useCandidateSubset &&
         e instanceof ApiError &&
         (e.status === 400 || e.status === 403)
       ) {
@@ -1711,19 +1720,11 @@ export function WorkbenchPage({
       diagnosticHosts.some((b) => b.diagnostics) ||
       (catalog?.backends || []).some((b) => b.diagnostics)
   );
-  const diagnosticBlocked = diagnostic
-    ? diagnosticBlock(
-        diagnostic,
-        diagnosticHosts,
-        selectedItems,
-        activeCandidateNodes.length > 0 ? effectiveSelectedIds.length : undefined
-      )
-    : "";
   const missionReady =
     hasInputSource &&
     selectedBackends.length > 0 &&
     (diagnostic
-      ? !diagnosticBlocked &&
+      ? !workbenchDiagnosticBlocked &&
         (activeCandidateNodes.length === 0 || effectiveSelectedIds.length > 0)
       : selectedItems.length > 0 &&
         (activeCandidateNodes.length === 0 || effectiveSelectedIds.length > 0)) &&
@@ -1889,11 +1890,9 @@ export function WorkbenchPage({
           />
           </div>
 
-          {hasDiagnosticCapability && (
-            <div
-              id="workbench-advanced"
-              className="scroll-mt-20 border-t border-[var(--line)] bg-[var(--surface-2)]/18 px-5 py-3.5 sm:px-6"
-            >
+          <div id="workbench-advanced" className="scroll-mt-20">
+            {hasDiagnosticCapability && (
+              <div className="border-t border-[var(--line)] bg-[var(--surface-2)]/18 px-5 py-3.5 sm:px-6">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-[var(--diag-border-strong)] bg-[var(--brand-soft)] text-[var(--brand-ink)]">
@@ -1958,6 +1957,44 @@ export function WorkbenchPage({
                 </div>
               </div>
 
+              {!diagnosticOpen && workbenchDiagnosticBlocked && (
+                <AlertBanner
+                  tone="bad"
+                  className="mt-3"
+                  title={workbenchDiagnosticBlocked}
+                  actions={
+                    <button
+                      type="button"
+                      onClick={() => setDiagnosticOpen(true)}
+                      className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
+                    >
+                      {t("展开高级诊断")}
+                    </button>
+                  }
+                />
+              )}
+
+              {!diagnosticOpen && !workbenchDiagnosticBlocked && diagnosticConflictNotice && (
+                <AlertBanner
+                  tone="warn"
+                  className="mt-3"
+                  title={t("诊断配置已更新，请核对最新条件后重新确认")}
+                  actions={
+                    <button
+                      type="button"
+                      onClick={() => setDiagnosticOpen(true)}
+                      className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
+                    >
+                      {t("展开高级诊断")}
+                    </button>
+                  }
+                >
+                  <p className="break-words text-xs text-[var(--ink-2)]">
+                    {diagnosticConflictNotice}
+                  </p>
+                </AlertBanner>
+              )}
+
               {diagnosticOpen && (
                 <div className="mt-3">
                   <DiagnosticPicker
@@ -1984,8 +2021,9 @@ export function WorkbenchPage({
                   />
                 </div>
               )}
-            </div>
-          )}
+              </div>
+            )}
+          </div>
 
           {/* Optional Diagnostics / Non-Blocking Preview / Advanced Drawer */}
           {(launchError || preview || activeCandidateNodes.length > 0 || advancedOpen) && (
@@ -2177,9 +2215,9 @@ export function WorkbenchPage({
                               {t("配置已变更 · 开测将按最新配置执行")}
                             </Badge>
                           )}
-                          {preview && preview.valid > preview.filtered && (
+                          {totalParsedValid > totalFiltered && (
                             <Badge tone="neutral" className="tabular-nums">
-                              {t("已排除 {0}", preview.valid - preview.filtered)}
+                              {t("已排除 {0}", totalParsedValid - totalFiltered)}
                             </Badge>
                           )}
                           {preview && preview.estimate?.download_bytes > 0 && (
@@ -2190,7 +2228,7 @@ export function WorkbenchPage({
                           )}
                         </div>
                         <div className="flex items-center gap-1.5">
-                          {previewStale && (
+                          {(previewStale || (Boolean(preview) && !previewMatchesSelectedNodes)) && (
                             <button
                               type="button"
                               onClick={runPreview}
@@ -2835,7 +2873,10 @@ export function WorkbenchPage({
                     aria-expanded={advancedOpen}
                     onClick={() => {
                       if (!advancedOpen) requestAnimationFrame(() =>
-                        document.getElementById("workbench-advanced")?.scrollIntoView({ block: "start" }));
+                        (
+                          document.getElementById("workbench-advanced") ||
+                          document.getElementById("workbench-feedback")
+                        )?.scrollIntoView({ block: "start" }));
                       setAdvancedOpen(v => !v);
                     }}
                     className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-all ${
