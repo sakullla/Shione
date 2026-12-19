@@ -4,7 +4,6 @@ import {
   ClipboardPaste,
   FileUp,
   Gauge,
-  Link2,
   Loader2,
   Trash2,
   UploadCloud,
@@ -50,13 +49,11 @@ export function InputCanvas({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   return (
-    <div className="border-b border-[var(--line)] p-4 sm:p-6">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+    <div className="border-b border-[var(--line)] p-4 sm:p-5">
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <span className="step-pill shrink-0">01</span>
-          <h2 className="inline-flex items-center gap-1.5 text-[15px] font-bold tracking-tight text-[var(--ink)]">
-            <Link2 className="h-4 w-4 text-[var(--brand)]" aria-hidden="true" />
-            <span>{t("代理节点来源")}</span>
+          <h2 className="text-sm font-semibold tracking-tight text-[var(--ink)]">
+            {t("代理节点来源")}
           </h2>
           {inputSummary.kindLabel && !inputSummary.isHTTPURL && (
             <Badge
@@ -66,7 +63,6 @@ export function InputCanvas({
                   ? "warn"
                   : "brand"
               }
-              dot
               className="tabular-nums"
             >
               {inputSummary.kindLabel}
@@ -96,7 +92,7 @@ export function InputCanvas({
             <button
               type="button"
               onClick={onPasteClipboard}
-              className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
+              className="btn-ghost inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--ink-2)] hover:text-[var(--ink)]"
             >
               <ClipboardPaste className="h-3.5 w-3.5 text-[var(--brand)]" />
               {t("粘贴")}
@@ -105,7 +101,7 @@ export function InputCanvas({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
+            className="btn-ghost inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--ink-2)] hover:text-[var(--ink)]"
           >
             <FileUp className="h-3.5 w-3.5" />
             {t("上传文件")}
@@ -114,7 +110,7 @@ export function InputCanvas({
             <button
               type="button"
               onClick={onClear}
-              className="btn-ghost inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--bad)]"
+              className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--bad)]"
             >
               <Trash2 className="h-3.5 w-3.5" />
               {fileName ? t("清除文件") : t("清空输入")}

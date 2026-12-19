@@ -37,6 +37,7 @@ import {
   PageHeader,
   SearchInput,
   SegmentedControl,
+  Select,
   Skeleton,
 } from "@/components/ui";
 import {
@@ -487,7 +488,7 @@ export function HistoryPage({ bookmark }: {
 
       {error && <AlertBanner tone="bad">{error}</AlertBanner>}
 
-      {/* Filter & Batch Bar */}
+      {/* Single Unified Filter & Batch Toolbar */}
       <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
           <SearchInput
@@ -495,31 +496,8 @@ export function HistoryPage({ bookmark }: {
             onChange={value => { page.current = 0; setQuery(value); }}
             size="sm"
             placeholder={t("搜索名称、项目或日期…")}
-            containerClassName="w-full min-w-0 sm:w-56 md:w-64"
+            containerClassName="w-full min-w-0 sm:w-52 md:w-60"
           />
-
-          <div className="max-w-full overflow-x-auto">
-            <SegmentedControl<HistoryTypeFilter>
-              ariaLabel={t("测试类型筛选")}
-              className="max-sm:[&>button]:min-h-9"
-              size="sm"
-              value={typeFilter}
-              onChange={value => { page.current = 0; setTypeFilter(value); }}
-              options={[
-                { value: "all", label: t("全部"), badge: typeCounts.all },
-                {
-                  value: "regular",
-                  label: t("普通测速"),
-                  badge: typeCounts.regular,
-                },
-                {
-                  value: "diagnostic",
-                  label: t("高级诊断"),
-                  badge: typeCounts.diagnostic,
-                },
-              ]}
-            />
-          </div>
 
           <div className="max-w-full overflow-x-auto">
             <SegmentedControl<HistoryFilter>
@@ -548,6 +526,26 @@ export function HistoryPage({ bookmark }: {
               ]}
             />
           </div>
+
+          {typeCounts.diagnostic > 0 && (
+            <Select<HistoryTypeFilter>
+              ariaLabel={t("测试类型筛选")}
+              value={typeFilter}
+              onChange={value => { page.current = 0; setTypeFilter(value); }}
+              className="w-full py-1.5 text-xs sm:w-auto sm:min-w-[132px]"
+              options={[
+                { value: "all", label: `${t("全部")} (${typeCounts.all})` },
+                {
+                  value: "regular",
+                  label: `${t("普通测速")} (${typeCounts.regular})`,
+                },
+                {
+                  value: "diagnostic",
+                  label: `${t("高级诊断")} (${typeCounts.diagnostic})`,
+                },
+              ]}
+            />
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -751,7 +749,7 @@ export function HistoryPage({ bookmark }: {
                                   : task.task_id)}
                             </span>
                             {task.report_number ? (
-                              <span className="rounded-full bg-[var(--surface-2)] px-2 py-px font-mono text-[10.5px] font-medium text-[var(--muted)] tabular-nums">
+                              <span className="font-mono text-[11px] text-[var(--muted)] tabular-nums">
                                 #{task.report_number}
                               </span>
                             ) : null}
@@ -767,36 +765,36 @@ export function HistoryPage({ bookmark }: {
                                 <span>{t(diagnosticLabels[task.diagnostic_mode])}</span>
                               </Badge>
                             )}
-                            <Badge tone={statusTone(task.state)}>
-                              {statusLabel(task.state)}
-                              {!terminal &&
-                              !(
-                                task.state === "pending" &&
-                                Number(task.queue_position || 0) > 0
-                              )
-                                ? ` ${pct}%`
-                                : ""}
-                            </Badge>
-                            {task.state === "pending" &&
-                              Number(task.queue_position || 0) > 0 && (
-                                <Badge tone="warn" className="tabular-nums">
-                                  <Hourglass className="h-3 w-3" />
-                                  {t(
-                                    "排队第 {0}/{1} 位",
-                                    task.queue_position || 1,
-                                    Math.max(
+                            {(!terminal || task.state !== "completed" || !passInfo) && (
+                              <Badge tone={statusTone(task.state)}>
+                                {task.state === "pending" &&
+                                Number(task.queue_position || 0) > 0 ? (
+                                  <>
+                                    <Hourglass className="h-3 w-3" />
+                                    {t(
+                                      "排队第 {0}/{1} 位",
                                       task.queue_position || 1,
-                                      task.queue_length || 0
-                                    )
-                                  )}
-                                </Badge>
-                              )}
-                            {task.ephemeral && (
-                              <Badge tone="warn">
-                                <Shield className="h-3 w-3" />
-                                {t("零存留")}
+                                      Math.max(
+                                        task.queue_position || 1,
+                                        task.queue_length || 0
+                                      )
+                                    )}
+                                  </>
+                                ) : (
+                                  <>
+                                    {statusLabel(task.state)}
+                                    {!terminal ? ` ${pct}%` : ""}
+                                  </>
+                                )}
                               </Badge>
                             )}
+                            {task.ephemeral &&
+                              !(isDiagnosticMode(task.diagnostic_mode) && (!terminal || task.state !== "completed" || !passInfo)) && (
+                                <Badge tone="warn">
+                                  <Shield className="h-3 w-3" />
+                                  {t("零存留")}
+                                </Badge>
+                              )}
                           </div>
 
                           {/* Live flowing progress bar when running, queue wait hint when queued, or pass-rate micro-bar when terminal */}

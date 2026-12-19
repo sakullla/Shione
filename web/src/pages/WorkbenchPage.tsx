@@ -1714,22 +1714,14 @@ export function WorkbenchPage({
   const selectedBackendNames = selectedBackends
     .map((id) => (catalog?.backends || []).find((b) => b.id === id)?.name || id)
     .filter(Boolean);
-  const hasInputSource = Boolean(inputText.trim() && !inputTooLarge);
   const hasDiagnosticCapability = Boolean(
     diagnostic ||
       diagnosticHosts.some((b) => b.diagnostics) ||
       (catalog?.backends || []).some((b) => b.diagnostics)
   );
-  const missionReady =
-    hasInputSource &&
-    selectedBackends.length > 0 &&
-    (diagnostic
-      ? !workbenchDiagnosticBlocked &&
-        (activeCandidateNodes.length === 0 || effectiveSelectedIds.length > 0)
-      : selectedItems.length > 0 &&
-        (activeCandidateNodes.length === 0 || effectiveSelectedIds.length > 0)) &&
-    !includeRegexErr &&
-    !excludeRegexErr;
+  const activeSpaceName = activeGroup
+    ? groups.find((g) => g.id === activeGroup)?.name || t("群共享空间")
+    : t("个人空间");
 
   function togglePreviewNode(id: string) {
     setLaunchError("");
@@ -1782,13 +1774,10 @@ export function WorkbenchPage({
           />
         </div>
       ) : (
-        /* Configuration and launch summary */
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_336px] lg:items-start xl:grid-cols-[minmax(0,1fr)_364px]">
-          {/* Left Primary Configuration Deck */}
-          <div className="card-surface relative overflow-hidden rounded-2xl">
-            <div aria-hidden="true" className="prism-ribbon" />
-
-            {/* Step 01: High-focus Proxy Node Source Input */}
+        /* Single-Column Focused Composer Flow */
+        <div className="mx-auto max-w-3xl space-y-4">
+          <div className="card-surface overflow-hidden rounded-2xl">
+            {/* Proxy Node Source Input */}
             <div id="wb-step-source">
             <InputCanvas
               inputText={inputText}
@@ -1831,7 +1820,7 @@ export function WorkbenchPage({
             />
 
             {subInfo && (
-              <div className="border-b border-[var(--line)] bg-[var(--surface-2)]/20 px-5 py-3 sm:px-6">
+              <div className="border-b border-[var(--line)] px-4 py-3 sm:px-5">
                 <SubscriptionInfoCard
                   info={subInfo}
                   source={subInfoSource}
@@ -1844,7 +1833,7 @@ export function WorkbenchPage({
             )}
             </div>
 
-            {/* Step 02: Flat First-Screen Test Backend Selector Bar */}
+            {/* Test Backend Selector */}
             <div id="wb-step-backend">
             <BackendSelectorBar
               backends={catalog?.backends || []}
@@ -1853,114 +1842,160 @@ export function WorkbenchPage({
               pinnedOfflineNames={pinnedOfflineNames}
               maxBackends={Math.max(1, catalog?.max_backends || 1)}
               selectionMode={selectionMode}
-            onToggleBackend={toggleBackend}
-          />
-          </div>
+              onToggleBackend={toggleBackend}
+            />
+            </div>
 
-          {/* Step 2B: One-Row Presets + Selected Items Tags + Space Default */}
-          <div id="wb-step-items">
-          <TestItemsBar
-            groupId={activeGroup}
-            quickPresets={catalog?.quick_presets || []}
-            rules={catalog?.rules || []}
-            items={catalog?.items || []}
-            itemsById={itemsById}
-            selectedItems={selectedItems}
-            activePresetId={activePresetId}
-            editingRuleId={editingRuleId}
-            ruleModified={ruleModified}
-            defaultItemsSource={defaultItemsSource}
-            unavailableSelected={unavailableSelected}
-            availabilityOf={availabilityOf}
-            onSelectPreset={selectPreset}
-            onSelectRule={(rule) => applyRuleToState(rule, catalog)}
-            onToggleItem={onItemClick}
-            onSelectCategoryAll={handleSelectCategoryAll}
-            onClearCategory={handleClearCategory}
-            onRemoveUnavailable={removeUnavailableItems}
-            canSaveSpaceDefault={canSaveRule}
-            savingSpaceDefault={savingSpaceDefault}
-            onOpenSaveSpaceDefault={() => {
-              const hasPinned = (catalog?.default_backends_pinned || []).length > 0;
-              setPinDefaultBackends(
-                hasPinned && selectedBackends.length > 0
-              );
-              setSpaceDefaultModalOpen(true);
-            }}
-          />
-          </div>
+            {/* Presets & Test Items */}
+            <div id="wb-step-items">
+            <TestItemsBar
+              groupId={activeGroup}
+              quickPresets={catalog?.quick_presets || []}
+              rules={catalog?.rules || []}
+              items={catalog?.items || []}
+              itemsById={itemsById}
+              selectedItems={selectedItems}
+              activePresetId={activePresetId}
+              editingRuleId={editingRuleId}
+              ruleModified={ruleModified}
+              defaultItemsSource={defaultItemsSource}
+              unavailableSelected={unavailableSelected}
+              availabilityOf={availabilityOf}
+              onSelectPreset={selectPreset}
+              onSelectRule={(rule) => applyRuleToState(rule, catalog)}
+              onToggleItem={onItemClick}
+              onSelectCategoryAll={handleSelectCategoryAll}
+              onClearCategory={handleClearCategory}
+              onRemoveUnavailable={removeUnavailableItems}
+              canSaveSpaceDefault={canSaveRule}
+              savingSpaceDefault={savingSpaceDefault}
+              onOpenSaveSpaceDefault={() => {
+                const hasPinned = (catalog?.default_backends_pinned || []).length > 0;
+                setPinDefaultBackends(
+                  hasPinned && selectedBackends.length > 0
+                );
+                setSpaceDefaultModalOpen(true);
+              }}
+            />
+            </div>
 
-          <div id="workbench-advanced" className="scroll-mt-20">
-            {hasDiagnosticCapability && (
-              <div className="border-t border-[var(--line)] bg-[var(--surface-2)]/18 px-5 py-3.5 sm:px-6">
+            {/* In-Place Progressive Disclosure Bar (Filters/Params, Diagnostics, Save Preset) */}
+            <div
+              id="workbench-advanced"
+              className="border-t border-[var(--line)] bg-[var(--surface-2)]/22 px-4 py-2.5 sm:px-5"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-[var(--diag-border-strong)] bg-[var(--brand-soft)] text-[var(--brand-ink)]">
-                    <Radio className="h-3.5 w-3.5" />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs font-semibold text-[var(--ink)]">
-                        {t("高级网络诊断")}
-                      </span>
-                      {diagnostic ? (
-                        <Badge tone="brand">
-                          {t(diagnosticLabels[diagnostic])}
-                        </Badge>
-                      ) : (
-                        <span className="text-[11px] text-[var(--muted)]">
-                          {t("MTR / 快速跟踪 / 延迟稳定性 / 负载延迟 / HTTP 分段")}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  {diagnostic && (
-                    <button
-                      type="button"
-                      disabled={submitting}
-                      onClick={() => {
-                        setDiagnostic("");
-                        setDiagnosticConflictNotice("");
-                        setCandidateNotice("");
-                        setLaunchError("");
-                      }}
-                      className="btn-ghost rounded-lg px-2 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
-                    >
-                      {t("切回普通测试")}
-                    </button>
-                  )}
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    aria-expanded={diagnosticOpen}
-                    onClick={() => setDiagnosticOpen((v) => !v)}
-                    className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
-                      diagnosticOpen || diagnostic
+                    aria-expanded={advancedOpen}
+                    onClick={() => setAdvancedOpen((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                      advancedOpen || advancedOverrideCount > 0
                         ? "border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                        : "btn-secondary"
+                        : "btn-ghost text-[var(--ink-2)] hover:text-[var(--ink)]"
                     }`}
                   >
-                    <span>
-                      {diagnosticOpen
-                        ? t("收起诊断面板")
-                        : diagnostic
-                          ? t("更改诊断模式")
-                          : t("展开高级诊断")}
-                    </span>
-                    {diagnosticOpen ? (
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    <span>{t("筛选与高级参数")}</span>
+                    {advancedOverrideCount > 0 && (
+                      <span className="rounded-full bg-[var(--brand)] px-1.5 py-px text-[10px] font-bold text-[var(--brand-on)] tabular-nums">
+                        {advancedOverrideCount}
+                      </span>
+                    )}
+                    {advancedOpen ? (
                       <ChevronUp className="h-3.5 w-3.5" />
                     ) : (
-                      <ChevronDown className="h-3.5 w-3.5" />
+                      <ChevronDown className="h-3.5 w-3.5 opacity-70" />
                     )}
                   </button>
+
+                  {hasDiagnosticCapability && (
+                    <>
+                      <button
+                        type="button"
+                        aria-expanded={diagnosticOpen}
+                        onClick={() => setDiagnosticOpen((v) => !v)}
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                          diagnosticOpen || diagnostic
+                            ? "border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                            : "btn-ghost text-[var(--ink-2)] hover:text-[var(--ink)]"
+                        }`}
+                      >
+                        <Radio className="h-3.5 w-3.5" />
+                        <span>
+                          {diagnostic
+                            ? t(diagnosticLabels[diagnostic])
+                            : t("高级网络诊断")}
+                        </span>
+                        {diagnosticOpen ? (
+                          <ChevronUp className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+                        )}
+                      </button>
+                      {diagnostic && (
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => {
+                            setDiagnostic("");
+                            setDiagnosticConflictNotice("");
+                            setCandidateNotice("");
+                            setLaunchError("");
+                          }}
+                          className="btn-ghost rounded-lg px-2 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                        >
+                          {t("切回普通测试")}
+                        </button>
+                      )}
+                    </>
+                  )}
+
+                  {!hasDiagnosticCapability &&
+                    account?.role === "admin" &&
+                    !activeGroup && (
+                      <a
+                        href="#admin/backends"
+                        className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--brand-ink)]"
+                      >
+                        <Radio className="h-3.5 w-3.5" />
+                        <span>{t("前往测速后端开启")}</span>
+                      </a>
+                    )}
                 </div>
+
+                {canSaveRule && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (editingRule) {
+                        setSaveMode("update");
+                        setRuleName(editingRule.name);
+                        setRuleDesc(editingRule.description || "");
+                        setRuleDefault(Boolean(editingRule.is_default));
+                      } else {
+                        setSaveMode("create");
+                        setRuleName("");
+                        setRuleDesc("");
+                        setRuleDefault(false);
+                      }
+                      setSaveModalOpen(true);
+                    }}
+                    className="btn-ghost inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--brand-ink)]"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    <span>
+                      {editingRule ? t("保存 / 更新预设") : t("保存为常用预设")}
+                    </span>
+                  </button>
+                )}
               </div>
 
               {!diagnosticOpen && workbenchDiagnosticBlocked && (
                 <AlertBanner
                   tone="bad"
-                  className="mt-3"
+                  className="mt-2.5"
                   title={workbenchDiagnosticBlocked}
                   actions={
                     <button
@@ -1974,28 +2009,30 @@ export function WorkbenchPage({
                 />
               )}
 
-              {!diagnosticOpen && !workbenchDiagnosticBlocked && diagnosticConflictNotice && (
-                <AlertBanner
-                  tone="warn"
-                  className="mt-3"
-                  title={t("诊断配置已更新，请核对最新条件后重新确认")}
-                  actions={
-                    <button
-                      type="button"
-                      onClick={() => setDiagnosticOpen(true)}
-                      className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
-                    >
-                      {t("展开高级诊断")}
-                    </button>
-                  }
-                >
-                  <p className="break-words text-xs text-[var(--ink-2)]">
-                    {diagnosticConflictNotice}
-                  </p>
-                </AlertBanner>
-              )}
+              {!diagnosticOpen &&
+                !workbenchDiagnosticBlocked &&
+                diagnosticConflictNotice && (
+                  <AlertBanner
+                    tone="warn"
+                    className="mt-2.5"
+                    title={t("诊断配置已更新，请核对最新条件后重新确认")}
+                    actions={
+                      <button
+                        type="button"
+                        onClick={() => setDiagnosticOpen(true)}
+                        className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
+                      >
+                        {t("展开高级诊断")}
+                      </button>
+                    }
+                  >
+                    <p className="break-words text-xs text-[var(--ink-2)]">
+                      {diagnosticConflictNotice}
+                    </p>
+                  </AlertBanner>
+                )}
 
-              {diagnosticOpen && (
+              {diagnosticOpen && hasDiagnosticCapability && (
                 <div className="mt-3">
                   <DiagnosticPicker
                     backends={diagnosticHosts}
@@ -2021,37 +2058,7 @@ export function WorkbenchPage({
                   />
                 </div>
               )}
-              </div>
-            )}
-            {!hasDiagnosticCapability && account?.role === "admin" && !activeGroup && (
-              <div className="border-t border-[var(--line)] bg-[var(--surface-2)]/14 px-5 py-3 sm:px-6">
-                <div className="flex flex-wrap items-center justify-between gap-2.5">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] text-[var(--muted)]">
-                      <Radio className="h-3.5 w-3.5" />
-                    </span>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                        <span className="font-semibold text-[var(--ink-2)]">
-                          {t("高级网络诊断")}
-                        </span>
-                        <Badge tone="neutral">{t("默认关闭")}</Badge>
-                      </div>
-                      <p className="mt-0.5 text-[11px] text-[var(--muted)]">
-                        {t("当前尚无测速后端启用 MTR、路由快照、延迟稳定性、负载延迟或 HTTP 分段诊断。")}
-                      </p>
-                    </div>
-                  </div>
-                  <a
-                    href="#admin/backends"
-                    className="btn-secondary inline-flex shrink-0 items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold"
-                  >
-                    {t("前往测速后端开启")}
-                  </a>
-                </div>
-              </div>
-            )}
-          </div>
+            </div>
 
           {/* Optional Diagnostics / Non-Blocking Preview / Advanced Drawer */}
           {(launchError || preview || activeCandidateNodes.length > 0 || advancedOpen) && (
@@ -2672,301 +2679,136 @@ export function WorkbenchPage({
               )}
             </div>
           )}
-          </div>
 
-          {/* Right Sticky Mission Launch Console & Live Recent Tasks */}
-          <aside className="space-y-4 lg:sticky lg:top-20">
-            <div className="card-surface overflow-hidden rounded-2xl">
-              <div aria-hidden="true" className="prism-ribbon hidden md:block" />
-              <div className="p-4 sm:p-5">
-                <div className="hidden md:block">
-                {/* Console Header */}
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-base font-semibold text-[var(--ink)]">
-                      {t("本次测试")}
-                    </h2>
-                  </div>
-                  <Badge dot tone={missionReady ? "ok" : needsBackendPick ? "warn" : "neutral"}>
-                    {missionReady ? t("就绪") : t("待配置")}
-                  </Badge>
-                </div>
+            {unconfirmed && (
+              <div
+                role="alert"
+                className="mx-4 mb-3 space-y-1 rounded-lg bg-[var(--warn-soft)] p-3 text-xs text-[var(--warn)] sm:mx-5"
+              >
+                <p>{t("请先检查任务历史。重复提交会创建新任务并再次消耗额度。")}</p>
+                <a className="font-semibold underline underline-offset-2" href="#history">
+                  {t("任务历史")}
+                </a>
+              </div>
+            )}
 
-                <div className="mt-2 flex min-w-0 items-start justify-between gap-2 text-xs text-[var(--muted)]">
-                  <span>{t("资源空间")}</span>
-                  <strong className="min-w-0 break-words text-right text-[var(--ink)]">
-                    {activeGroup ? (groups.find(g => g.id === activeGroup)?.name || t("群共享空间")) : t("个人空间")}
-                  </strong>
-                </div>
-                <div className="mt-4 divide-y divide-[var(--line)]/60 rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/42 px-2 py-1 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const el = document.getElementById("wb-step-source");
-                      el?.scrollIntoView({ block: "center" });
-                      el?.querySelector("textarea")?.focus();
-                    }}
-                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2 py-2 text-left transition-colors hover:bg-[var(--surface)]/65"
+            {/* Unified Composer Launch Bar (mobile sticky via .launch-actions) */}
+            <div className="launch-actions border-t border-[var(--line)] bg-[var(--surface)] px-4 py-3 sm:px-5 md:flex md:items-center md:justify-between md:gap-3">
+              <div className="min-w-0 flex-1 text-xs">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="truncate font-semibold text-[var(--ink)]">
+                    {activeSpaceName}
+                  </span>
+                  <span aria-hidden="true" className="hidden text-[var(--muted)] md:inline">
+                    ·
+                  </span>
+                  <span
+                    className={`truncate ${
+                      selectedBackendNames.length > 0
+                        ? "text-[var(--ink-2)]"
+                        : "font-medium text-[var(--warn)]"
+                    }`}
                   >
-                    <span className="inline-flex items-center gap-1.5 text-[var(--muted)]">
-                      {hasInputSource ? (
-                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
-                      ) : (
-                        <span className="h-2 w-2 shrink-0 rounded-full border border-[var(--muted)]/60" />
-                      )}
-                      <span>{t("节点来源")}</span>
-                    </span>
-                    <span
-                      className={`max-w-[180px] truncate font-semibold tabular-nums ${
-                        hasInputSource ? "text-[var(--ink)]" : "text-[var(--muted)]"
-                      }`}
-                    >
-                      {hasInputSource
-                        ? fileName ||
-                          (inputSummary.kindLabel
-                            ? `${inputSummary.kindLabel}${
-                                inputSummary.approxCount > 0
-                                  ? ` · ~${inputSummary.approxCount}`
-                                  : ""
-                              }`
-                            : formatBytes(inputByteSize))
-                        : t("待输入")}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      document
-                        .getElementById("wb-step-backend")
-                        ?.scrollIntoView({ block: "center" });
-                    }}
-                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2 py-2 text-left transition-colors hover:bg-[var(--surface)]/65"
-                  >
-                    <span className="inline-flex items-center gap-1.5 text-[var(--muted)]">
-                      {selectedBackendNames.length > 0 ? (
-                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
-                      ) : (
-                        <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--warn)]" />
-                      )}
-                      <span>{t("测速后端")}</span>
-                    </span>
-                    <span
-                      className={`max-w-[180px] truncate font-semibold ${
-                        selectedBackendNames.length > 0
-                          ? "text-[var(--brand-ink)]"
-                          : "text-[var(--warn)]"
-                      }`}
-                    >
-                      {selectedBackendNames.length > 0
-                        ? selectedBackendNames.join(" + ")
-                        : t("未选择")}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      document
-                        .getElementById("wb-step-items")
-                        ?.scrollIntoView({ block: "center" });
-                    }}
-                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2 py-2 text-left transition-colors hover:bg-[var(--surface)]/65"
-                  >
-                    <span className="inline-flex items-center gap-1.5 text-[var(--muted)]">
-                      {selectedItems.length > 0 ? (
-                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
-                      ) : (
-                        <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--warn)]" />
-                      )}
-                      <span>{t("测试项目")}</span>
-                    </span>
-                    <span className="max-w-[180px] truncate font-semibold tabular-nums text-[var(--ink)]">
-                      {diagnostic ? t(diagnosticLabels[diagnostic]) : editingRule
+                    {selectedBackendNames.length > 0
+                      ? selectedBackendNames.join(" + ")
+                      : t("未选择")}
+                  </span>
+                  <span aria-hidden="true" className="hidden text-[var(--muted)] md:inline">
+                    ·
+                  </span>
+                  <span className="hidden truncate text-[var(--muted)] tabular-nums md:inline">
+                    {diagnostic
+                      ? t(diagnosticLabels[diagnostic])
+                      : editingRule
                         ? editingRule.name
                         : activePreset
                           ? activePreset.name
                           : t("已选 {0} 项", selectedItems.length)}
-                      {!diagnostic && (editingRule || activePreset) && (
-                        <span className="ml-1 font-normal text-[var(--muted)]">
-                          ({selectedItems.length})
-                        </span>
-                      )}
-                    </span>
-                  </button>
-
-                  {(advancedOverrideCount > 0 || ephemeral || isSubsetSelected) && (
-                    <div className="flex flex-wrap items-center gap-1.5 px-2 pb-1.5 pt-2">
-                      {isSubsetSelected && (
-                        <Badge tone="info" className="tabular-nums">
-                          {t("已选 {0} / {1} 节点", effectiveSelectedIds.length, activeCandidateNodes.length)}
-                        </Badge>
-                      )}
-                      {advancedOverrideCount > 0 && (
-                        <Badge tone="brand" className="tabular-nums">
-                          {t("高级参数")} +{advancedOverrideCount}
-                        </Badge>
-                      )}
-                      {ephemeral && (
-                        <Badge tone="warn">
-                          <Shield className="h-3 w-3" />
-                          {t("零存留")}
-                        </Badge>
-                      )}
-                    </div>
+                  </span>
+                  {isSubsetSelected && (
+                    <Badge tone="info" className="hidden tabular-nums md:inline-flex">
+                      {t("已选 {0} / {1} 节点", effectiveSelectedIds.length, activeCandidateNodes.length)}
+                    </Badge>
                   )}
-                </div>
-
-                </div>
-                {unconfirmed && (
-                  <div role="alert" className="mt-3 space-y-1 rounded-lg bg-[var(--warn-soft)] p-3 text-xs text-[var(--warn)]">
-                    <p>{t("请先检查任务历史。重复提交会创建新任务并再次消耗额度。")}</p>
-                    <a className="font-semibold underline underline-offset-2" href="#history">{t("任务历史")}</a>
-                  </div>
-                )}
-                {/* Primary Launch & Preview Actions */}
-                <div className="launch-actions md:mt-4 md:space-y-2.5">
-                  <div className="min-w-0 text-xs md:hidden">
-                    <div className="truncate font-semibold text-[var(--ink)]">
-                      {activeGroup ? (groups.find(g => g.id === activeGroup)?.name || t("群共享空间")) : t("个人空间")}
-                    </div>
-                    <div className="truncate text-[var(--muted)]">
-                      {diagnostic ? t(diagnosticLabels[diagnostic]) : selectedBackendNames.join(" + ") || t("未选择")}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    data-main="true"
-                    disabled={
-                      submitting ||
-                      inputTooLarge ||
-                      needsBackendPick ||
-                      Boolean(diagnostic && previewing)
-                    }
-                    onClick={startTest}
-                    className="btn-primary flex w-full items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-bold"
-                  >
-                    {submitting ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Play className="h-4 w-4 fill-current" />
-                    )}
-                    <span>
-                      {submitting
-                        ? t("正在提交…")
-                        : needsBackendPick
-                          ? t("请先选择测速后端")
-                          : diagnostic
-                            ? activeCandidateNodes.length > 0
-                              ? effectiveSelectedIds.length > 0
-                                ? t("开始诊断（{0}）", effectiveSelectedIds.length)
-                                : t("请勾选诊断节点")
-                              : preview && !previewStale
-                                ? t("开始诊断")
-                                : t("预览诊断")
-                            : unconfirmed
-                              ? t("重新提交")
-                              : t("开始测试")}
-                    </span>
-                    {!needsBackendPick && !submitting && (
-                      <kbd
-                        aria-hidden="true"
-                        className="ml-1 hidden rounded-md bg-black/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--brand-on)]/90 sm:inline-block"
-                      >
-                        Ctrl↵
-                      </kbd>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={previewing || submitting || needsBackendPick}
-                    onClick={runPreview}
-                    className="btn-secondary flex w-full items-center justify-center gap-1.5 rounded-xl px-2 py-2.5 text-xs font-semibold sm:text-[13px]"
-                  >
-                    {previewing ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Eye className="h-3.5 w-3.5" />
-                    )}
-                    <span className="md:hidden">{t("预览")}</span>
-                    <span className="hidden md:inline">{t("预览节点")}</span>
-                  </button>
-                </div>
-
-                {/* Secondary Config & Preset Utilities */}
-                <div className="flex flex-wrap items-center gap-2 md:mt-3.5 md:border-t md:border-[var(--line)] md:pt-3.5">
-                  <button
-                    type="button"
-                    aria-expanded={advancedOpen}
-                    onClick={() => {
-                      if (!advancedOpen) requestAnimationFrame(() =>
-                        (
-                          document.getElementById("workbench-advanced") ||
-                          document.getElementById("workbench-feedback")
-                        )?.scrollIntoView({ block: "start" }));
-                      setAdvancedOpen(v => !v);
-                    }}
-                    className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-all ${
-                      advancedOpen
-                        ? "border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                        : "btn-secondary"
-                    }`}
-                  >
-                    <SlidersHorizontal className="h-3.5 w-3.5" />
-                    <span>{t("筛选与高级参数")}</span>
-                    {advancedOverrideCount > 0 && (
-                      <span className="rounded-full bg-[var(--brand)] px-1.5 py-px text-[10px] font-bold text-[var(--brand-on)] tabular-nums">
-                        {advancedOverrideCount}
-                      </span>
-                    )}
-                    {advancedOpen ? (
-                      <ChevronUp className="h-3.5 w-3.5 text-[var(--brand)]" />
-                    ) : (
-                      <ChevronDown className="h-3.5 w-3.5 text-[var(--muted)]" />
-                    )}
-                  </button>
-
-                  {canSaveRule && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (editingRule) {
-                          setSaveMode("update");
-                          setRuleName(editingRule.name);
-                          setRuleDesc(editingRule.description || "");
-                          setRuleDefault(Boolean(editingRule.is_default));
-                        } else {
-                          setSaveMode("create");
-                          setRuleName("");
-                          setRuleDesc("");
-                          setRuleDefault(false);
-                        }
-                        setSaveModalOpen(true);
-                      }}
-                      className="btn-ghost inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--line-strong)] px-3 py-2 text-xs font-semibold hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)]/50 hover:text-[var(--brand-ink)]"
-                    >
-                      <Save className="h-3.5 w-3.5" />
-                      {editingRule
-                        ? t("保存 / 更新预设")
-                        : t("保存为常用预设")}
-                    </button>
+                  {ephemeral && (
+                    <Badge tone="warn" className="hidden md:inline-flex">
+                      <Shield className="h-3 w-3" />
+                      {t("零存留")}
+                    </Badge>
                   )}
                 </div>
               </div>
-            </div>
 
-            {/* Live Engine Status & Recent Tasks Dock */}
-            <RecentTasksBar
-              compact
-              tasks={recentTasks}
-              onlineBackendsCount={onlineBackends.length}
-              totalBackendsCount={(catalog?.backends || []).length}
-              actorId={account?.id}
-              onRetest={retestRecent}
-              retestingTaskId={retestingTaskId}
-            />
-          </aside>
+              <button
+                type="button"
+                disabled={previewing || submitting || needsBackendPick}
+                onClick={runPreview}
+                className="btn-secondary inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium md:px-3.5"
+              >
+                {previewing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Eye className="h-3.5 w-3.5" />
+                )}
+                <span className="md:hidden">{t("预览")}</span>
+                <span className="hidden md:inline">{t("预览节点")}</span>
+              </button>
+
+              <button
+                type="button"
+                data-main="true"
+                disabled={
+                  submitting ||
+                  inputTooLarge ||
+                  needsBackendPick ||
+                  Boolean(diagnostic && previewing)
+                }
+                onClick={startTest}
+                className="btn-primary inline-flex shrink-0 items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold md:px-5"
+              >
+                {submitting ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Play className="h-4 w-4 fill-current" />
+                )}
+                <span>
+                  {submitting
+                    ? t("正在提交…")
+                    : needsBackendPick
+                      ? t("请先选择测速后端")
+                      : diagnostic
+                        ? activeCandidateNodes.length > 0
+                          ? effectiveSelectedIds.length > 0
+                            ? t("开始诊断（{0}）", effectiveSelectedIds.length)
+                            : t("请勾选诊断节点")
+                          : preview && !previewStale
+                            ? t("开始诊断")
+                            : t("预览诊断")
+                        : unconfirmed
+                          ? t("重新提交")
+                          : t("开始测试")}
+                </span>
+                {!needsBackendPick && !submitting && (
+                  <kbd
+                    aria-hidden="true"
+                    className="hidden rounded bg-black/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--brand-on)]/90 sm:inline-block"
+                  >
+                    Ctrl↵
+                  </kbd>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* Live Engine Status & Collapsed-by-Default Recent Tasks */}
+          <RecentTasksBar
+            tasks={recentTasks}
+            onlineBackendsCount={onlineBackends.length}
+            totalBackendsCount={(catalog?.backends || []).length}
+            actorId={account?.id}
+            onRetest={retestRecent}
+            retestingTaskId={retestingTaskId}
+          />
         </div>
       )}
 

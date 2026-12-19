@@ -353,34 +353,22 @@ export function ComparePage({
           "按节点唯一键或节点名自动对齐，对比延迟、带宽、丢包与流媒体解锁变化（以任务 A 为基准，展示任务 B 相对变化）。"
         )}
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            {taskAId && taskBId && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => updatePair(taskBId, taskAId)}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
-                >
-                  <ArrowLeftRight className="h-3.5 w-3.5" />
-                  {t("互换基准")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void loadPair()}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  {t("刷新")}
-                </button>
-              </>
-            )}
-          </div>
+          taskAId && taskBId ? (
+            <button
+              type="button"
+              onClick={() => void loadPair()}
+              className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              {t("刷新")}
+            </button>
+          ) : undefined
         }
       />
 
-      {/* Task A / Task B Selector Bar */}
-      <Card>
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_auto_1fr] md:items-end">
+      {/* Compact A ⇄ B Selector Bar */}
+      <div className="card-surface rounded-2xl p-4">
+        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] md:items-end">
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[var(--ink-2)]">
               <span className="inline-flex flex-wrap items-center gap-1.5">
@@ -411,15 +399,17 @@ export function ComparePage({
             />
           </div>
 
-          <div className="hidden pb-2 md:block">
+          <div className="flex items-center justify-center md:pb-0.5">
             <button
               type="button"
               disabled={!taskAId || !taskBId}
               onClick={() => updatePair(taskBId, taskAId)}
               title={t("互换基准")}
-              className="btn-ghost flex h-9 w-9 items-center justify-center rounded-xl text-[var(--muted)] hover:text-[var(--brand)]"
+              aria-label={t("互换基准")}
+              className="btn-secondary inline-flex h-9 items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-[var(--ink-2)] hover:text-[var(--brand-ink)] md:w-9 md:px-0"
             >
               <ArrowLeftRight className="h-4 w-4" />
+              <span className="md:hidden">{t("互换基准")}</span>
             </button>
           </div>
 
@@ -453,7 +443,7 @@ export function ComparePage({
             />
           </div>
         </div>
-      </Card>
+      </div>
 
       {error && <AlertBanner tone="bad">{error}</AlertBanner>}
 
@@ -474,15 +464,15 @@ export function ComparePage({
         </div>
       ) : (
         <>
-          {/* Summary Diff Bento Strip */}
+          {/* Unified Summary Diff Strip */}
           {isRouteOnlyCompare ? (
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-              <div className="diag-card rounded-2xl p-4">
-                <div className="text-[11.5px] font-semibold text-[var(--muted)]">
+            <div className="card-surface grid grid-cols-2 divide-y divide-[var(--line)] overflow-hidden rounded-2xl lg:grid-cols-4 lg:divide-x lg:divide-y-0">
+              <div className="p-3.5 sm:p-4">
+                <div className="text-[11px] font-medium text-[var(--muted)]">
                   {t("观测成功节点")}
                 </div>
                 <div className="mt-1 flex items-baseline gap-2 tabular-nums">
-                  <span className="text-lg font-bold text-[var(--ink)]">
+                  <span className="text-base font-bold text-[var(--ink)] sm:text-lg">
                     {report.summary.healthyA} → {report.summary.healthyB}
                   </span>
                   <span
@@ -491,44 +481,44 @@ export function ComparePage({
                     {formatSigned(report.summary.healthyDelta, "", 0)}
                   </span>
                 </div>
-                <div className="mt-1 text-[11px] text-[var(--muted)] tabular-nums">
+                <div className="mt-0.5 text-[11px] text-[var(--muted)] tabular-nums">
                   {t("总数")} {report.summary.totalA} → {report.summary.totalB}
                 </div>
               </div>
 
-              <div className="diag-card rounded-2xl p-4">
-                <div className="text-[11.5px] font-semibold text-[var(--muted)]">
+              <div className="border-l border-[var(--line)] p-3.5 sm:p-4 lg:border-l-0">
+                <div className="text-[11px] font-medium text-[var(--muted)]">
                   {t("匹配节点")}
                 </div>
-                <div className="mt-1 text-lg font-bold text-[var(--ink)] tabular-nums">
+                <div className="mt-1 text-base font-bold text-[var(--ink)] tabular-nums sm:text-lg">
                   {report.summary.matchedCount}
                 </div>
-                <div className="mt-1 text-[11px] text-[var(--muted)] tabular-nums">
+                <div className="mt-0.5 text-[11px] text-[var(--muted)] tabular-nums">
                   {t("新增")} {report.summary.addedCount} · {t("移除")}{" "}
                   {report.summary.removedCount}
                 </div>
               </div>
 
-              <div className="diag-card rounded-2xl p-4">
-                <div className="text-[11.5px] font-semibold text-[var(--muted)]">
+              <div className="p-3.5 sm:p-4">
+                <div className="text-[11px] font-medium text-[var(--muted)]">
                   {t("路由变化节点")}
                 </div>
-                <div className="mt-1 text-lg font-bold text-[var(--brand-ink)] tabular-nums">
+                <div className="mt-1 text-base font-bold text-[var(--brand-ink)] tabular-nums sm:text-lg">
                   {report.summary.changedCount}
                 </div>
-                <div className="mt-1 text-[11px] text-[var(--muted)] tabular-nums">
+                <div className="mt-0.5 text-[11px] text-[var(--muted)] tabular-nums">
                   {t("无变化")} {report.summary.unchangedCount}
                 </div>
               </div>
 
-              <div className="diag-card rounded-2xl p-4">
-                <div className="text-[11.5px] font-semibold text-[var(--muted)]">
+              <div className="border-l border-[var(--line)] p-3.5 sm:p-4 lg:border-l-0">
+                <div className="text-[11px] font-medium text-[var(--muted)]">
                   {t("无法比较")}
                 </div>
-                <div className="mt-1 text-lg font-bold text-[var(--ink)] tabular-nums">
+                <div className="mt-1 text-base font-bold text-[var(--ink)] tabular-nums sm:text-lg">
                   {report.summary.incomparableCount}
                 </div>
-                <div className="mt-1 text-[11px] text-[var(--muted)]">
+                <div className="mt-0.5 text-[11px] text-[var(--muted)]">
                   {report.summary.incomparableCount > 0
                     ? t("存在条件不匹配或缺少同段观测")
                     : t("全部匹配节点条件一致")}
@@ -536,13 +526,13 @@ export function ComparePage({
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-              <div className="card-surface rounded-2xl p-4">
-                <div className="text-[11.5px] font-semibold text-[var(--muted)]">
+            <div className="card-surface grid grid-cols-2 divide-y divide-[var(--line)] overflow-hidden rounded-2xl sm:grid-cols-3 lg:grid-cols-5 lg:divide-x lg:divide-y-0">
+              <div className="p-3.5 sm:p-4">
+                <div className="text-[11px] font-medium text-[var(--muted)]">
                   {hasAnyRoute ? t("观测成功节点") : t("可用节点")}
                 </div>
                 <div className="mt-1 flex items-baseline gap-2 tabular-nums">
-                  <span className="text-lg font-bold text-[var(--ink)]">
+                  <span className="text-base font-bold text-[var(--ink)] sm:text-lg">
                     {report.summary.healthyA} → {report.summary.healthyB}
                   </span>
                   <span
@@ -551,17 +541,17 @@ export function ComparePage({
                     {formatSigned(report.summary.healthyDelta, "", 0)}
                   </span>
                 </div>
-                <div className="mt-1 text-[11px] text-[var(--muted)] tabular-nums">
+                <div className="mt-0.5 text-[11px] text-[var(--muted)] tabular-nums">
                   {t("总数")} {report.summary.totalA} → {report.summary.totalB}
                 </div>
               </div>
 
-              <div className="card-surface rounded-2xl p-4">
-                <div className="text-[11.5px] font-semibold text-[var(--muted)]">
+              <div className="border-l border-[var(--line)] p-3.5 sm:p-4 lg:border-l-0">
+                <div className="text-[11px] font-medium text-[var(--muted)]">
                   {t("平均延迟")}
                 </div>
                 <div className="mt-1 flex items-baseline gap-2 tabular-nums">
-                  <span className="text-lg font-bold text-[var(--ink)]">
+                  <span className="text-base font-bold text-[var(--ink)] sm:text-lg">
                     {report.summary.avgLatencyA !== null
                       ? `${Math.round(report.summary.avgLatencyA)}`
                       : "—"}{" "}
@@ -572,18 +562,18 @@ export function ComparePage({
                   </span>
                 </div>
                 <div
-                  className={`mt-1 text-xs tabular-nums ${deltaToneClass(report.summary.avgLatencyDelta, false)}`}
+                  className={`mt-0.5 text-xs tabular-nums ${deltaToneClass(report.summary.avgLatencyDelta, false)}`}
                 >
                   {formatSigned(report.summary.avgLatencyDelta, "ms", 0)}
                 </div>
               </div>
 
-              <div className="card-surface rounded-2xl p-4">
-                <div className="text-[11.5px] font-semibold text-[var(--muted)]">
+              <div className="p-3.5 sm:border-l sm:border-[var(--line)] sm:p-4 lg:border-l-0">
+                <div className="text-[11px] font-medium text-[var(--muted)]">
                   {t("平均 / 峰值下载")}
                 </div>
                 <div className="mt-1 flex items-baseline gap-1.5 tabular-nums">
-                  <span className="text-base font-bold text-[var(--ink)]">
+                  <span className="text-sm font-bold text-[var(--ink)] sm:text-base">
                     {report.summary.avgDownA !== null
                       ? report.summary.avgDownA.toFixed(1)
                       : "—"}{" "}
@@ -593,7 +583,7 @@ export function ComparePage({
                       : "—"}
                   </span>
                 </div>
-                <div className="mt-1 flex items-center justify-between text-[11px] tabular-nums">
+                <div className="mt-0.5 flex items-center justify-between text-[11px] tabular-nums">
                   <span className={deltaToneClass(report.summary.avgDownDelta, true)}>
                     {formatSigned(report.summary.avgDownDelta, "Mbps", 1)}
                   </span>
@@ -601,12 +591,12 @@ export function ComparePage({
                 {peakChange(report.summary.peakDownA, report.summary.peakDownB, report.summary.peakDownDelta)}
               </div>
 
-              <div className="card-surface rounded-2xl p-4">
-                <div className="text-[11.5px] font-semibold text-[var(--muted)]">
+              <div className="border-l border-[var(--line)] p-3.5 sm:border-l-0 sm:p-4">
+                <div className="text-[11px] font-medium text-[var(--muted)]">
                   {t("平均 / 峰值上传")}
                 </div>
                 <div className="mt-1 flex items-baseline gap-1.5 tabular-nums">
-                  <span className="text-base font-bold text-[var(--ink)]">
+                  <span className="text-sm font-bold text-[var(--ink)] sm:text-base">
                     {report.summary.avgUpA !== null
                       ? report.summary.avgUpA.toFixed(1)
                       : "—"}{" "}
@@ -616,7 +606,7 @@ export function ComparePage({
                       : "—"}
                   </span>
                 </div>
-                <div className="mt-1 flex items-center justify-between text-[11px] tabular-nums">
+                <div className="mt-0.5 flex items-center justify-between text-[11px] tabular-nums">
                   <span className={deltaToneClass(report.summary.avgUpDelta, true)}>
                     {formatSigned(report.summary.avgUpDelta, "Mbps", 1)}
                   </span>
@@ -624,12 +614,12 @@ export function ComparePage({
                 {peakChange(report.summary.peakUpA, report.summary.peakUpB, report.summary.peakUpDelta)}
               </div>
 
-              <div className="card-surface rounded-2xl p-4">
-                <div className="text-[11.5px] font-semibold text-[var(--muted)]">
+              <div className="col-span-2 p-3.5 sm:col-span-1 sm:border-l sm:border-[var(--line)] sm:p-4 lg:border-l-0">
+                <div className="text-[11px] font-medium text-[var(--muted)]">
                   {t("流媒体通过项")}
                 </div>
                 <div className="mt-1 flex items-baseline gap-2 tabular-nums">
-                  <span className="text-lg font-bold text-[var(--ink)]">
+                  <span className="text-base font-bold text-[var(--ink)] sm:text-lg">
                     {report.summary.unlockPassA} → {report.summary.unlockPassB}
                   </span>
                   <span
@@ -638,7 +628,7 @@ export function ComparePage({
                     {formatSigned(report.summary.unlockPassDelta, "", 0)}
                   </span>
                 </div>
-                <div className="mt-1 text-[11px] text-[var(--muted)] tabular-nums">
+                <div className="mt-0.5 text-[11px] text-[var(--muted)] tabular-nums">
                   {t("匹配 {0} 个节点", report.summary.matchedCount)}
                 </div>
               </div>

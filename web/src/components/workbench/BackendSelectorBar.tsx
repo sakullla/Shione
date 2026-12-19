@@ -1,7 +1,6 @@
 import React, { useMemo } from "react";
-import { AlertCircle, Pin, Server } from "lucide-react";
+import { AlertCircle, Check } from "lucide-react";
 import { t } from "@/i18n";
-import { Badge } from "@/components/ui";
 import { BackendPicker, type BackendPickerItem } from "@/components/BackendPicker";
 import type { BackendView } from "@/types/api";
 
@@ -46,40 +45,57 @@ export function BackendSelectorBar({
     });
   }, [backends, pinnedBackends]);
 
+  // Compact 1-line strip when auto_single with a single backend
+  if (
+    selectionMode === "auto_single" &&
+    backends.length === 1 &&
+    selectedBackends.length === 1
+  ) {
+    const sole = backends[0];
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] px-4 py-3 sm:px-5">
+        <span className="text-sm font-semibold tracking-tight text-[var(--ink)]">
+          {t("测速后端")}
+        </span>
+        <button
+          type="button"
+          data-backend-id={sole.id}
+          aria-pressed={true}
+          onClick={() => onToggleBackend(sole.id)}
+          className="inline-flex max-w-full items-center gap-2 rounded-lg border border-[var(--brand-line)] bg-[var(--brand-soft)] px-2.5 py-1 text-xs font-medium text-[var(--brand-ink)]"
+        >
+          <span
+            aria-hidden="true"
+            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+              sole.state === "degraded" ? "bg-[var(--warn)]" : "bg-[var(--ok)]"
+            }`}
+          />
+          <span className="truncate">{sole.name || sole.id}</span>
+          <Check className="h-3 w-3 shrink-0 text-[var(--brand)]" />
+        </button>
+      </div>
+    );
+  }
+
   return (
-    <div className="border-b border-[var(--line)] px-4 py-3.5 sm:px-6 sm:py-5">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="step-pill shrink-0">02</span>
-          <span className="inline-flex items-center gap-1.5 text-[15px] font-bold tracking-tight text-[var(--ink)]">
-            <Server className="h-4 w-4 text-[var(--brand)]" aria-hidden="true" />
-            <span>{t("测速后端")}</span>
-          </span>
-          {selectionMode === "pinned" && selectedBackends.length > 0 && (
-            <Badge tone="brand">
-              <Pin className="h-3 w-3" />
-              {t("默认已固定")}
-            </Badge>
-          )}
-          {selectionMode === "auto_single" && selectedBackends.length === 1 && (
-            <Badge tone="neutral">{t("单后端自动选中")}</Badge>
-          )}
-        </div>
+    <div className="border-b border-[var(--line)] px-4 py-3.5 sm:px-5 sm:py-4">
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+        <span className="text-sm font-semibold tracking-tight text-[var(--ink)]">
+          {t("测速后端")}
+        </span>
 
         {(needsSelection || maxBackends > 1 || backends.length > 1) && (
-        <span
-          className={`text-xs font-medium tabular-nums ${
-            needsSelection
-              ? "text-[var(--warn)]"
-              : "text-[var(--muted)]"
-          }`}
-        >
-          {maxBackends > 1
-            ? t("已选 {0} / 最多 {1} 个", selectedBackends.length, maxBackends)
-            : selectedBackends.length > 0
-              ? t("已选 1 个（单选）")
-              : t("待选择（单选）")}
-        </span>
+          <span
+            className={`text-xs font-medium tabular-nums ${
+              needsSelection ? "text-[var(--warn)]" : "text-[var(--muted)]"
+            }`}
+          >
+            {maxBackends > 1
+              ? t("已选 {0} / 最多 {1} 个", selectedBackends.length, maxBackends)
+              : selectedBackends.length > 0
+                ? t("已选 1 个（单选）")
+                : t("待选择（单选）")}
+          </span>
         )}
       </div>
 
@@ -87,9 +103,9 @@ export function BackendSelectorBar({
         <div
           role="status"
           data-testid="backend-selection-prompt"
-          className="mb-3 flex items-center gap-2 rounded-xl border border-[var(--warn-line)] bg-[var(--warn-soft)]/65 px-3 py-2 text-xs font-medium text-[var(--ink)]"
+          className="mb-2.5 flex items-center gap-2 rounded-lg bg-[var(--warn-soft)]/70 px-3 py-2 text-xs font-medium text-[var(--ink)]"
         >
-          <AlertCircle className="h-4 w-4 shrink-0 text-[var(--warn)]" />
+          <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--warn)]" />
           <span>
             {t(
               "默认测速后端（{0}）当前离线，请手动点选在线测速后端后开测。",
@@ -101,7 +117,7 @@ export function BackendSelectorBar({
         <p
           role="status"
           data-testid="backend-selection-prompt"
-          className="mb-2.5 text-xs text-[var(--muted)]"
+          className="mb-2 text-xs text-[var(--muted)]"
         >
           {t("当前存在多个在线测速后端，请先点选本次要使用的测速后端。")}
         </p>

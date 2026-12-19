@@ -30,55 +30,21 @@ const CATEGORY_LABELS: Record<string, string> = {
   script: "扩展脚本",
 };
 
-function presetAccent(id: string): {
-  icon: React.ReactNode;
-  iconBg: string;
-  bar: string;
-} {
+function presetIcon(id: string): React.ReactNode {
   switch (id) {
     case "fast":
-      return {
-        icon: <Zap className="h-4 w-4" />,
-        iconBg: "from-sky-500 to-cyan-400",
-        bar: "from-sky-400 to-cyan-400",
-      };
+      return <Zap className="h-3.5 w-3.5" />;
     case "unlock":
-      return {
-        icon: <Sparkles className="h-4 w-4" />,
-        iconBg: "from-violet-500 to-pink-400",
-        bar: "from-violet-400 to-pink-400",
-      };
+      return <Sparkles className="h-3.5 w-3.5" />;
     case "speed":
     case "uspeed":
-      return {
-        icon: <Gauge className="h-4 w-4" />,
-        iconBg:
-          id === "uspeed"
-            ? "from-cyan-500 to-emerald-400"
-            : "from-emerald-500 to-teal-400",
-        bar:
-          id === "uspeed"
-            ? "from-cyan-400 to-emerald-400"
-            : "from-emerald-400 to-teal-400",
-      };
+      return <Gauge className="h-3.5 w-3.5" />;
     case "topology":
-      return {
-        icon: <Globe className="h-4 w-4" />,
-        iconBg: "from-amber-500 to-sky-400",
-        bar: "from-amber-400 to-sky-400",
-      };
+      return <Globe className="h-3.5 w-3.5" />;
     case "full":
-      return {
-        icon: <Layers className="h-4 w-4" />,
-        iconBg: "from-sky-500 via-indigo-500 to-pink-400",
-        bar: "from-sky-400 via-indigo-400 to-pink-400",
-      };
+      return <Layers className="h-3.5 w-3.5" />;
     default:
-      return {
-        icon: <Sparkles className="h-4 w-4" />,
-        iconBg: "from-[var(--brand)] to-[var(--brand-2)]",
-        bar: "from-[var(--brand)] to-[var(--brand-2)]",
-      };
+      return <Sparkles className="h-3.5 w-3.5" />;
   }
 }
 
@@ -188,19 +154,27 @@ export function TestItemsBar({
     return Array.from(groups.entries());
   }, [items, itemSearch]);
 
+  const showSelectedChips =
+    !effectiveActivePresetId ||
+    Boolean(editingRuleId) ||
+    unavailableSelected.length > 0 ||
+    selectedItems.length === 0;
+
   return (
-    <div className="px-4 py-3.5 sm:px-6 sm:py-5">
+    <div className="px-4 py-3.5 sm:px-5 sm:py-4">
       {/* Row 1: Header + Space Default & Picker Toggle */}
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-          <span className="step-pill shrink-0">03</span>
-          <h2 className="inline-flex items-center gap-1.5 text-[15px] font-bold tracking-tight text-[var(--ink)]">
-            <Sparkles className="h-4 w-4 text-[var(--brand)]" aria-hidden="true" />
-            <span>{t("测试项目")}</span>
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-sm font-semibold tracking-tight text-[var(--ink)]">
+            {t("测试项目")}
           </h2>
-          <Badge tone={selectedItems.length > 0 ? "neutral" : "warn"}>
+          <span
+            className={`text-xs font-medium tabular-nums ${
+              selectedItems.length > 0 ? "text-[var(--muted)]" : "text-[var(--warn)]"
+            }`}
+          >
             {t("已选 {0} 项", selectedItems.length)}
-          </Badge>
+          </span>
           {defaultItemsSource === "custom" && !activePresetId && !editingRuleId && (
             <Badge tone="brand" className="hidden sm:inline-flex">
               {t("空间默认")}
@@ -214,7 +188,7 @@ export function TestItemsBar({
               type="button"
               disabled={savingSpaceDefault}
               onClick={onOpenSaveSpaceDefault}
-              className="btn-ghost inline-flex items-center gap-1 rounded-xl px-2 py-1.5 text-xs font-semibold text-[var(--brand-ink)] hover:bg-[var(--brand-soft)] sm:gap-1.5 sm:px-2.5"
+              className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--brand-ink)]"
             >
               {savingSpaceDefault ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -229,7 +203,7 @@ export function TestItemsBar({
             type="button"
             aria-expanded={pickerOpen}
             onClick={() => setPickerOpen((v) => !v)}
-            className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-all sm:gap-1.5 sm:px-3 ${
+            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
               pickerOpen
                 ? "border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
                 : "btn-secondary"
@@ -246,24 +220,15 @@ export function TestItemsBar({
         </div>
       </div>
 
-      {/* Row 2: Color-Coded Modern Scenario Preset Cards (balanced 3x2 for 6 presets) */}
+      {/* Row 2: Compact Uniform Quick Preset Tiles */}
       {quickPresets.length > 0 && (
         <div
-          className={`grid grid-cols-2 gap-2.5 ${
-            quickPresets.length === 6
-              ? "sm:grid-cols-3"
-              : quickPresets.length === 5
-                ? "sm:grid-cols-3 xl:grid-cols-5"
-                : quickPresets.length >= 4
-                  ? "sm:grid-cols-4"
-                  : quickPresets.length === 3
-                    ? "sm:grid-cols-3"
-                    : "sm:grid-cols-2"
+          className={`grid grid-cols-2 gap-2 ${
+            quickPresets.length >= 3 ? "sm:grid-cols-3" : "sm:grid-cols-2"
           }`}
         >
           {quickPresets.map((preset) => {
             const active = effectiveActivePresetId === preset.id;
-            const accent = presetAccent(preset.id);
             return (
               <button
                 key={preset.id}
@@ -271,60 +236,32 @@ export function TestItemsBar({
                 aria-pressed={active}
                 title={preset.description}
                 onClick={() => onSelectPreset(preset.id)}
-                className={`group relative flex flex-col items-start gap-2 overflow-hidden rounded-2xl border p-3.5 text-left transition-all duration-150 ${
+                className={`group flex min-w-0 items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-colors ${
                   active
-                    ? "border-[var(--brand)] bg-[var(--brand-soft)] ring-1 ring-inset ring-[var(--brand-line)]"
-                    : "border-[var(--line)] bg-[var(--surface-2)]/38 hover:-translate-y-0.5 hover:border-[var(--brand-line)] hover:bg-[var(--surface)] hover:shadow-[var(--shadow-sm)]"
+                    ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                    : "border-[var(--line)] bg-[var(--surface-2)]/40 text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:bg-[var(--surface)] hover:text-[var(--ink)]"
                 }`}
               >
-                {/* Top color-coded accent bar: prominent when active, subtle reveal on hover */}
-                <span
-                  aria-hidden="true"
-                  className={`absolute inset-x-0 top-0 h-[2.5px] bg-gradient-to-r ${accent.bar} transition-opacity duration-150 ${
-                    active ? "opacity-100" : "opacity-0 group-hover:opacity-75"
-                  }`}
-                />
-
-                <div className="flex w-full items-center justify-between gap-2">
+                <span className="flex min-w-0 items-center gap-2">
                   <span
-                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition-all ${
+                    className={`shrink-0 ${
                       active
-                        ? `bg-gradient-to-br ${accent.iconBg} text-white`
-                        : "border border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] shadow-[var(--shadow-xs)] group-hover:text-[var(--brand)]"
+                        ? "text-[var(--brand)]"
+                        : "text-[var(--muted)] group-hover:text-[var(--ink)]"
                     }`}
                   >
-                    {accent.icon}
+                    {presetIcon(preset.id)}
                   </span>
-                  <div className="flex items-center gap-1">
-                    {active && (
-                      <Check className="h-3.5 w-3.5 text-[var(--brand)]" />
-                    )}
-                    <span
-                      className={`rounded-full px-2 py-0.5 font-mono text-[10.5px] font-bold tabular-nums ${
-                        active
-                          ? "bg-[var(--surface)]/90 text-[var(--brand-ink)]"
-                          : "bg-[var(--surface)] text-[var(--muted)]"
-                      }`}
-                    >
-                      {(preset.items ?? []).length}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="min-w-0 w-full">
-                  <div
-                    className={`truncate text-[13px] font-bold ${
-                      active ? "text-[var(--brand-ink)]" : "text-[var(--ink)]"
-                    }`}
-                  >
+                  <span className="truncate text-xs font-semibold">
                     {preset.name}
-                  </div>
-                  {preset.description && (
-                    <div className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-[var(--muted)]">
-                      {preset.description}
-                    </div>
-                  )}
-                </div>
+                  </span>
+                </span>
+                <span className="flex shrink-0 items-center gap-1">
+                  <span className="font-mono text-[11px] tabular-nums opacity-70">
+                    {(preset.items ?? []).length}
+                  </span>
+                  {active && <Check className="h-3.5 w-3.5 text-[var(--brand)]" />}
+                </span>
               </button>
             );
           })}
@@ -333,9 +270,9 @@ export function TestItemsBar({
 
       {/* Row 2B: Saved Custom Presets Strip */}
       {rules.length > 0 && (
-        <div className="mt-3.5 flex flex-wrap items-center gap-1.5">
-          <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--muted)]">
-            <Bookmark className="h-3.5 w-3.5" />
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--muted)]">
+            <Bookmark className="h-3 w-3" />
             {t("常用预设")}
           </span>
           <PagedList
@@ -355,10 +292,10 @@ export function TestItemsBar({
                     type="button"
                     aria-pressed={active}
                     onClick={() => onSelectRule(rule)}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-all ${
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                       active
-                        ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] shadow-[var(--shadow-xs)]"
-                        : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:bg-[var(--surface-2)]"
+                        ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                        : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
                     }`}
                   >
                     <span>{rule.name}</span>
@@ -373,80 +310,84 @@ export function TestItemsBar({
         </div>
       )}
 
-      {/* Row 3: Selected Test Item Tags (collapsible scannable pill strip) */}
-      <div className="mt-3.5 flex flex-wrap items-center gap-1.5">
-        {selectedItems.length === 0 ? (
-          <span className="text-xs font-medium text-[var(--warn)]">
-            {t("尚未选择检测项，请点击上方预设或「自选检测项」勾选。")}
-          </span>
-        ) : (
-          <>
-            {visibleSelectedTags.map((id) => {
-              const item = itemsById.get(id);
-              const label = item?.label || id;
-              const isUnavailable = unavailableSet.has(id);
-              return (
-                <span
-                  key={id}
-                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
-                    isUnavailable
-                      ? "border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]"
-                      : "border-[var(--line)] bg-[var(--surface-2)]/80 text-[var(--ink-2)]"
-                  }`}
+      {/* Row 3: Selected Test Item Chips (only shown for custom selections, rules, empty, or unavailable warnings) */}
+      {showSelectedChips && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+          {selectedItems.length === 0 ? (
+            <span className="text-xs font-medium text-[var(--warn)]">
+              {t("尚未选择检测项，请点击上方预设或「自选检测项」勾选。")}
+            </span>
+          ) : (
+            <>
+              {visibleSelectedTags.map((id) => {
+                const item = itemsById.get(id);
+                const label = item?.label || id;
+                const isUnavailable = unavailableSet.has(id);
+                return (
+                  <span
+                    key={id}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-medium ${
+                      isUnavailable
+                        ? "bg-[var(--warn-soft)] text-[var(--warn)]"
+                        : "bg-[var(--surface-2)] text-[var(--ink-2)]"
+                    }`}
+                  >
+                    {isUnavailable && (
+                      <AlertTriangle className="h-3 w-3 shrink-0" />
+                    )}
+                    <span>{label}</span>
+                    {item && (
+                      <button
+                        type="button"
+                        aria-label={t("移除 {0}", label)}
+                        onClick={() => onToggleItem(item, true)}
+                        className="ml-0.5 rounded-full p-0.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-3)] hover:text-[var(--ink)]"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </span>
+                );
+              })}
+              {hiddenTagCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setTagsExpanded(true)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--surface-2)]/70 px-2 py-0.5 text-xs font-medium text-[var(--brand-ink)] transition-colors hover:bg-[var(--brand-soft)]"
                 >
-                  {isUnavailable && <AlertTriangle className="h-3 w-3 shrink-0" />}
-                  <span>{label}</span>
-                  {item && (
-                    <button
-                      type="button"
-                      aria-label={t("移除 {0}", label)}
-                      onClick={() => onToggleItem(item, true)}
-                      className="ml-0.5 rounded-full p-0.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-3)] hover:text-[var(--ink)]"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  )}
-                </span>
-              );
-            })}
-            {hiddenTagCount > 0 && (
-              <button
-                type="button"
-                onClick={() => setTagsExpanded(true)}
-                className="inline-flex items-center gap-1 rounded-full border border-dashed border-[var(--line-strong)] bg-[var(--surface)] px-2.5 py-0.5 text-xs font-semibold text-[var(--brand-ink)] transition-colors hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)]"
-              >
-                +{hiddenTagCount} {t("展开全部")}
-              </button>
-            )}
-            {tagsExpanded && selectedItems.length > MAX_COLLAPSED_TAGS && (
-              <button
-                type="button"
-                onClick={() => setTagsExpanded(false)}
-                className="inline-flex items-center gap-1 rounded-full border border-[var(--line)] px-2.5 py-0.5 text-xs font-medium text-[var(--muted)] transition-colors hover:text-[var(--ink)]"
-              >
-                {t("收起")}
-              </button>
-            )}
-          </>
-        )}
+                  +{hiddenTagCount} {t("展开全部")}
+                </button>
+              )}
+              {tagsExpanded && selectedItems.length > MAX_COLLAPSED_TAGS && (
+                <button
+                  type="button"
+                  onClick={() => setTagsExpanded(false)}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-medium text-[var(--muted)] transition-colors hover:text-[var(--ink)]"
+                >
+                  {t("收起")}
+                </button>
+              )}
+            </>
+          )}
 
-        {unavailableSelected.length > 0 && (
-          <button
-            type="button"
-            onClick={onRemoveUnavailable}
-            className="inline-flex items-center gap-1 rounded-full border border-[var(--warn-line)] bg-[var(--warn-soft)] px-3 py-0.5 text-xs font-semibold text-[var(--warn)] transition-colors hover:bg-[var(--warn)] hover:text-white"
-          >
-            <AlertTriangle className="h-3 w-3" />
-            {t("移除 {0} 个不可用项", unavailableSelected.length)}
-          </button>
-        )}
-      </div>
+          {unavailableSelected.length > 0 && (
+            <button
+              type="button"
+              onClick={onRemoveUnavailable}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--warn-line)] bg-[var(--warn-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--warn)] transition-colors hover:bg-[var(--warn)] hover:text-white"
+            >
+              <AlertTriangle className="h-3 w-3" />
+              {t("移除 {0} 个不可用项", unavailableSelected.length)}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Expandable Categorized Item Picker Panel */}
       {pickerOpen && (
-        <div className="mt-4 rounded-2xl border border-[var(--line-strong)] bg-[var(--surface-2)]/42 p-4">
-          <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2.5">
-            <span className="text-xs font-bold text-[var(--ink)]">
+        <div className="mt-3 rounded-xl bg-[var(--surface-2)]/45 p-3.5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-[var(--ink)]">
               {t("全部可用检测项")}
             </span>
             <SearchInput
@@ -459,7 +400,7 @@ export function TestItemsBar({
             />
           </div>
 
-          <div className="space-y-4">
+          <div className="space-y-3.5">
             {groupedItems.map(([cat, list]) => {
               const availableList = list.filter(
                 (it) => availabilityOf(it).available
@@ -469,8 +410,8 @@ export function TestItemsBar({
               ).length;
               return (
                 <div key={cat}>
-                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--muted)]">
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-[var(--muted)]">
                       {t(CATEGORY_LABELS[cat] || cat)}{" "}
                       <span className="font-mono font-normal tabular-nums">
                         ({pickedCount}/{availableList.length})
@@ -482,7 +423,7 @@ export function TestItemsBar({
                           <button
                             type="button"
                             onClick={() => onSelectCategoryAll(availableList)}
-                            className="font-semibold text-[var(--brand-ink)] hover:underline"
+                            className="font-medium text-[var(--brand-ink)] hover:underline"
                           >
                             {t("全选")}
                           </button>
@@ -521,13 +462,13 @@ export function TestItemsBar({
                               ? item.description || ""
                               : avail.reason || ""
                           }
-                          className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition-all ${
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                             checked && !avail.available
                               ? "border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)]"
                               : checked
-                                ? "border-[var(--brand)] bg-[var(--brand-soft)] font-semibold text-[var(--brand-ink)] shadow-[var(--shadow-xs)]"
+                                ? "border-[var(--brand)] bg-[var(--brand-soft)] font-semibold text-[var(--brand-ink)]"
                                 : avail.available
-                                  ? "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--ink)]"
+                                  ? "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
                                   : "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)] opacity-55"
                           }`}
                         >

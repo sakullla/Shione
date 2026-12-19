@@ -139,11 +139,11 @@ export function DiagnosticPicker({
   const hasUpload = items.includes("bandwidth.upload");
 
   const routeGridClass = compact
-    ? "grid grid-cols-1 gap-2 sm:grid-cols-2"
-    : "grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3";
+    ? "grid grid-cols-1 gap-1.5 sm:grid-cols-2"
+    : "grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3";
   const appGridClass = compact
-    ? "grid grid-cols-1 gap-2 sm:grid-cols-2"
-    : "grid grid-cols-1 gap-2 sm:grid-cols-3";
+    ? "grid grid-cols-1 gap-1.5 sm:grid-cols-2"
+    : "grid grid-cols-1 gap-1.5 sm:grid-cols-3";
 
   function renderModeCard(meta: ModeCardMeta) {
     const selected = mode === meta.mode;
@@ -160,89 +160,85 @@ export function DiagnosticPicker({
         data-selected={selected ? "true" : undefined}
         data-disabled={isUnavailable ? "true" : undefined}
         disabled={cardDisabled}
+        title={isUnavailable ? reason : meta.desc()}
         onClick={() => {
           if (!disabled && !isUnavailable) {
             onChange(meta.mode);
           }
         }}
-        className="diag-mode-card group flex min-w-0 flex-col justify-between gap-2 rounded-xl p-3 text-left"
+        className={`group flex min-w-0 flex-col justify-between gap-1 rounded-xl border px-3 py-2 text-left transition-colors ${
+          selected
+            ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+            : isUnavailable
+              ? "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)]/40 opacity-60"
+              : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)] hover:bg-[var(--surface-2)]/45"
+        }`}
       >
-        <div className="space-y-1.5">
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <span
-                className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border ${
-                  selected
-                    ? "border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                    : isUnavailable
-                      ? "border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)]"
-                      : "border-[var(--diag-border)] bg-[var(--diag-surface-subtle)] text-[var(--brand-ink)]"
-                }`}
-              >
-                {meta.icon}
-              </span>
-              <span className="truncate text-xs font-semibold text-[var(--ink)]">
-                {t(diagnosticLabels[meta.mode])}
-              </span>
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              <span
-                className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold leading-none ${
-                  selected
-                    ? "bg-[var(--brand)] text-[var(--brand-on)]"
-                    : "border border-[var(--line)] bg-[var(--surface-2)]/80 text-[var(--muted)]"
-                }`}
-              >
-                {meta.tag()}
-              </span>
-              {selected && (
-                <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-[var(--brand)] text-[var(--brand-on)]">
-                  <Check className="h-2.5 w-2.5" />
-                </span>
-              )}
-            </div>
-          </div>
-          <p className="text-[11px] leading-relaxed text-[var(--muted)]">
-            {meta.desc()}
-          </p>
+        <div className="flex items-center justify-between gap-2">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span
+              className={`shrink-0 ${
+                selected
+                  ? "text-[var(--brand)]"
+                  : isUnavailable
+                    ? "text-[var(--muted)]"
+                    : "text-[var(--ink-2)]"
+              }`}
+            >
+              {meta.icon}
+            </span>
+            <span className="truncate text-xs font-semibold text-[var(--ink)]">
+              {t(diagnosticLabels[meta.mode])}
+            </span>
+          </span>
+          <span className="flex shrink-0 items-center gap-1">
+            <span
+              className={`rounded px-1.5 py-0.5 text-[10px] font-medium leading-none ${
+                selected
+                  ? "bg-[var(--brand)] text-[var(--brand-on)]"
+                  : "bg-[var(--surface-2)] text-[var(--muted)]"
+              }`}
+            >
+              {meta.tag()}
+            </span>
+            {selected && <Check className="h-3.5 w-3.5 text-[var(--brand)]" />}
+          </span>
         </div>
 
-        {isUnavailable && (
-          <div className="flex items-start gap-1.5 rounded-lg border border-[var(--bad-line)]/70 bg-[var(--bad-soft)]/55 px-2 py-1 text-[11px] leading-snug text-[var(--bad)]">
-            <Lock className="mt-0.5 h-3 w-3 shrink-0" />
-            <span className="min-w-0 break-words">{reason}</span>
+        {isUnavailable ? (
+          <div className="flex items-start gap-1 text-[11px] leading-snug text-[var(--muted)]">
+            <Lock className="mt-0.5 h-3 w-3 shrink-0 opacity-75" />
+            <span className="min-w-0 line-clamp-2 break-words">{reason}</span>
           </div>
+        ) : (
+          <p className="line-clamp-1 text-[11px] leading-snug text-[var(--muted)]">
+            {meta.desc()}
+          </p>
         )}
       </button>
     );
   }
 
   return (
-    <div className="diag-canvas rounded-2xl p-3.5 text-xs leading-relaxed sm:p-4">
+    <div className="rounded-xl bg-[var(--surface-2)]/40 p-3.5 text-xs leading-relaxed sm:p-4">
       {/* Header Row */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border border-[var(--diag-border-strong)] bg-[var(--brand-soft)] text-[var(--brand-ink)]">
-            <Radio className="h-3.5 w-3.5" />
+          <Radio className="h-3.5 w-3.5 shrink-0 text-[var(--brand)]" />
+          <span className="text-[13px] font-semibold text-[var(--ink)]">
+            {readOnly ? t("诊断配置预览") : t("高级网络诊断")}
           </span>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[13px] font-semibold text-[var(--ink)]">
-                {readOnly ? t("诊断配置预览") : t("高级网络诊断")}
+          {mode ? (
+            <span className="inline-flex items-center rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--brand-ink)]">
+              {t(diagnosticLabels[mode])}
+            </span>
+          ) : (
+            !readOnly && (
+              <span className="text-[11px] text-[var(--muted)]">
+                {t("普通测试")}
               </span>
-              {mode ? (
-                <span className="inline-flex items-center rounded-full border border-[var(--brand-line)] bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--brand-ink)]">
-                  {t(diagnosticLabels[mode])}
-                </span>
-              ) : (
-                !readOnly && (
-                  <span className="inline-flex items-center rounded-full border border-[var(--line)] bg-[var(--surface)] px-2 py-0.5 text-[11px] text-[var(--muted)]">
-                    {t("普通测试")}
-                  </span>
-                )
-              )}
-            </div>
-          </div>
+            )
+          )}
         </div>
 
         {!readOnly && mode && (
@@ -250,7 +246,7 @@ export function DiagnosticPicker({
             type="button"
             disabled={disabled}
             onClick={() => onChange("")}
-            className="btn-ghost inline-flex items-center gap-1 rounded-lg border border-[var(--line)] bg-[var(--surface)]/80 px-2.5 py-1 text-[11px] font-medium text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
+            className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--muted)] hover:text-[var(--ink)]"
           >
             <X className="h-3 w-3" />
             <span>{t("切回普通测试")}</span>
@@ -260,18 +256,18 @@ export function DiagnosticPicker({
 
       {/* Mode Selection Groups */}
       {!readOnly && (
-        <div className="mt-3.5 space-y-3.5">
+        <div className="mt-3 space-y-3">
           {!backends.length && (
-            <div className="flex items-center gap-2 rounded-xl border border-[var(--warn-line)] bg-[var(--warn-soft)]/55 px-3 py-2 text-xs text-[var(--ink)]">
+            <div className="flex items-center gap-2 rounded-lg bg-[var(--warn-soft)]/60 px-3 py-2 text-xs text-[var(--ink)]">
               <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--warn)]" />
               <span>{t("请先选择测速后端")}</span>
             </div>
           )}
 
           {/* Group 1: Path Observation */}
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
-              <span className="text-[11.5px] font-semibold tracking-tight text-[var(--ink)]">
+              <span className="text-[11px] font-semibold text-[var(--ink-2)]">
                 {t("路径观测")}
               </span>
               <span className="text-[11px] text-[var(--muted)]">
@@ -284,9 +280,9 @@ export function DiagnosticPicker({
           </div>
 
           {/* Group 2: Application Observation */}
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
-              <span className="text-[11.5px] font-semibold tracking-tight text-[var(--ink)]">
+              <span className="text-[11px] font-semibold text-[var(--ink-2)]">
                 {t("应用观测")}
               </span>
               <span className="text-[11px] text-[var(--muted)]">
@@ -304,7 +300,7 @@ export function DiagnosticPicker({
       {configChangedNotice && (
         <div
           role="status"
-          className="mt-3 flex items-start gap-2 rounded-xl border border-[var(--warn-line)] bg-[var(--warn-soft)]/70 p-3 text-xs text-[var(--ink)]"
+          className="mt-3 flex items-start gap-2 rounded-lg border border-[var(--warn-line)] bg-[var(--warn-soft)]/70 p-2.5 text-xs text-[var(--ink)]"
         >
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--warn)]" />
           <div className="min-w-0 space-y-0.5">
@@ -322,7 +318,7 @@ export function DiagnosticPicker({
       {error && (
         <div
           role="alert"
-          className="mt-3 flex items-start gap-2 rounded-xl border border-[var(--bad-line)] bg-[var(--bad-soft)]/70 p-3 text-xs font-medium text-[var(--bad)]"
+          className="mt-3 flex items-start gap-2 rounded-lg border border-[var(--bad-line)] bg-[var(--bad-soft)]/70 p-2.5 text-xs font-medium text-[var(--bad)]"
         >
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           <span className="min-w-0 break-words">{error}</span>
@@ -331,7 +327,7 @@ export function DiagnosticPicker({
 
       {/* Quick Trace -> Multi-round MTR Upgrade Callout */}
       {isTrace && !readOnly && upgradeMode && (
-        <div className="diag-card-subtle mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-xl px-3 py-2.5">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--surface)] px-3 py-2">
           <div className="min-w-0 flex-1 text-[11.5px] text-[var(--ink-2)]">
             {t("当前为单轮快速跟踪；如需统计丢包率与多轮延迟区间，可一键切换为多轮 MTR。")}
           </div>
@@ -339,7 +335,7 @@ export function DiagnosticPicker({
             type="button"
             disabled={Boolean(disabled || upgradeBlocked)}
             onClick={() => onChange(upgradeMode)}
-            className="btn-secondary inline-flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold text-[var(--brand-ink)]"
+            className="btn-secondary inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-[var(--brand-ink)]"
           >
             <ArrowUpRight className="h-3.5 w-3.5" />
             <span>{t("切换为多轮 MTR")}</span>
@@ -349,9 +345,9 @@ export function DiagnosticPicker({
 
       {/* Link & Budget Preview Cards */}
       {mode && (
-        <div className="mt-3 space-y-2.5">
+        <div className="mt-3 space-y-2">
           {!readOnly && (
-            <p className="text-[11.5px] text-[var(--muted)]">
+            <p className="text-[11px] text-[var(--muted)]">
               {mode === "loaded"
                 ? t("按所选方向测速并计入流量，不会自动添加未勾选的带宽测试。")
                 : t("本次仅运行所选高级诊断，不运行其余普通测速项。")}
@@ -375,7 +371,7 @@ export function DiagnosticPicker({
             return (
               <div
                 key={b.id}
-                className="diag-card space-y-2.5 rounded-xl p-3 tabular-nums sm:p-3.5"
+                className="space-y-2 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-3 tabular-nums"
               >
                 {/* Backend Header */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -386,10 +382,10 @@ export function DiagnosticPicker({
                     </strong>
                   </div>
                   <span
-                    className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                    className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
                       overNodeLimit
-                        ? "border-[var(--bad-line)] bg-[var(--bad-soft)] text-[var(--bad)]"
-                        : "border-[var(--line)] bg-[var(--surface-2)]/70 text-[var(--ink-2)]"
+                        ? "bg-[var(--bad-soft)] text-[var(--bad)]"
+                        : "bg-[var(--surface-2)] text-[var(--ink-2)]"
                     }`}
                   >
                     {count !== undefined
@@ -400,9 +396,9 @@ export function DiagnosticPicker({
 
                 {/* Origin -> Destination Route Diagram */}
                 {sides.length > 0 ? (
-                  <div className="space-y-1.5">
+                  <div className="space-y-1">
                     {sides.includes("entry") && (
-                      <div className="diag-card-subtle flex flex-wrap items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11.5px]">
+                      <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-[var(--surface-2)]/50 px-2.5 py-1.5 text-[11.5px]">
                         <span className="rounded bg-[var(--brand-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--brand-ink)]">
                           {t("入口线路")}
                         </span>
@@ -416,7 +412,7 @@ export function DiagnosticPicker({
                       </div>
                     )}
                     {sides.includes("exit") && (
-                      <div className="diag-card-subtle flex flex-wrap items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11.5px]">
+                      <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-[var(--surface-2)]/50 px-2.5 py-1.5 text-[11.5px]">
                         <span className="rounded bg-[var(--info-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--info)]">
                           {t("出口线路")}
                         </span>
@@ -431,7 +427,7 @@ export function DiagnosticPicker({
                     )}
                   </div>
                 ) : (
-                  <div className="diag-card-subtle flex flex-wrap items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11.5px]">
+                  <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-[var(--surface-2)]/50 px-2.5 py-1.5 text-[11.5px]">
                     <span className="rounded bg-[var(--brand-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--brand-ink)]">
                       {t("经代理观测")}
                     </span>
@@ -453,10 +449,10 @@ export function DiagnosticPicker({
                   </div>
                 )}
 
-                {/* Budget & Constraints Grid */}
+                {/* Budget & Constraints Strip */}
                 {sides.length > 0 ? (
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                    <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/40 px-2.5 py-2">
+                  <div className="grid grid-cols-1 gap-2 border-t border-[var(--line)] pt-2 sm:grid-cols-3">
+                    <div>
                       <div className="text-[10.5px] text-[var(--muted)]">
                         {t("协议与地址族")}
                       </div>
@@ -464,7 +460,7 @@ export function DiagnosticPicker({
                         {protoText}
                       </div>
                     </div>
-                    <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/40 px-2.5 py-2">
+                    <div>
                       <div className="text-[10.5px] text-[var(--muted)]">
                         {t("轮次 × 跳数 × 超时")}
                       </div>
@@ -472,7 +468,7 @@ export function DiagnosticPicker({
                         {t("{0} 轮 × {1} 跳 · {2} 秒", rounds, o.hops, o.timeout_seconds)}
                       </div>
                     </div>
-                    <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/40 px-2.5 py-2">
+                    <div>
                       <div className="text-[10.5px] text-[var(--muted)]">
                         {t("预计观测开销")}
                       </div>
@@ -484,8 +480,8 @@ export function DiagnosticPicker({
                     </div>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                    <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/40 px-2.5 py-2">
+                  <div className="grid grid-cols-1 gap-2 border-t border-[var(--line)] pt-2 sm:grid-cols-3">
+                    <div>
                       <div className="text-[10.5px] text-[var(--muted)]">
                         {t("采样预算")}
                       </div>
@@ -497,7 +493,7 @@ export function DiagnosticPicker({
                             : t("每节点最多 {0} 次握手。", budget.samples ?? "—")}
                       </div>
                     </div>
-                    <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/40 px-2.5 py-2">
+                    <div>
                       <div className="text-[10.5px] text-[var(--muted)]">
                         {t("超时限制")}
                       </div>
@@ -505,7 +501,7 @@ export function DiagnosticPicker({
                         {t("单次超时 {0} 秒，每项限时 {1} 秒", budget.single ?? "—", budget.timeout ?? "—")}
                       </div>
                     </div>
-                    <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/40 px-2.5 py-2">
+                    <div>
                       <div className="text-[10.5px] text-[var(--muted)]">
                         {mode === "loaded" ? t("带宽负载方向") : t("节点上限")}
                       </div>

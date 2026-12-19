@@ -219,18 +219,18 @@ export function InviteChrome({
   }
 
   return (
-    <div className="tide-backdrop relative flex min-h-[100dvh] flex-col bg-[var(--bg)] text-[var(--ink)]">
+    <div className="relative flex min-h-[100dvh] flex-col bg-[var(--bg)] text-[var(--ink)]">
       <header className="nav-glass sticky top-0 z-30 border-b border-[var(--line)]">
         <div
           className={`mx-auto flex h-12 ${widthClass} items-center justify-between gap-3 px-4 transition-[max-width] duration-200`}
         >
-          <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex min-w-0 items-center gap-2">
             <img
               src="/assets/mark.svg"
               alt=""
-              width={26}
-              height={26}
-              className="h-6.5 w-6.5 shrink-0 rounded-xl shadow-[var(--shadow-xs)]"
+              width={24}
+              height={24}
+              className="h-6 w-6 shrink-0 rounded-lg"
             />
             <div className="flex min-w-0 items-baseline gap-2">
               <span className="truncate text-sm font-bold tracking-tight text-[var(--ink)]">
@@ -321,19 +321,19 @@ export function InviteContextHero({
     return (
       <section className="card-surface overflow-hidden rounded-2xl">
         <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 sm:px-4">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="inline-flex min-w-0 items-center gap-1.5 text-[13.5px] font-semibold text-[var(--ink)]">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-[13px] font-semibold text-[var(--ink)]">
               <Users className="h-3.5 w-3.5 shrink-0 text-[var(--brand)]" />
               <span className="truncate">
                 {invite.group_title || invite.group_id}
               </span>
             </span>
-            <span className="text-xs text-[var(--muted)]">
+            <span className="text-[var(--muted)]">
               · {t("由 {0} 邀请", invite.sponsor_name || t("群成员"))}
             </span>
-            <Badge tone={invite.quota_scope === "personal" ? "info" : "neutral"}>
-              {inviteQuotaLabel(invite.quota_scope)}
-            </Badge>
+            <span className="text-[var(--muted)]">
+              · {inviteQuotaLabel(invite.quota_scope)}
+            </span>
             {invite.require_confirm && (
               <Badge tone="warn">{t("需发起人确认")}</Badge>
             )}
@@ -342,10 +342,10 @@ export function InviteContextHero({
           {showExpiryCountdown && (
             <div className="flex shrink-0 items-center gap-1.5">
               <span
-                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
                   expiryWarn
-                    ? "border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]"
-                    : "border-[var(--line)] bg-[var(--surface-2)]/75 text-[var(--ink-2)]"
+                    ? "bg-[var(--warn-soft)] text-[var(--warn)]"
+                    : "bg-[var(--surface-2)] text-[var(--ink-2)]"
                 }`}
               >
                 <Clock className="h-3 w-3" />
@@ -362,7 +362,7 @@ export function InviteContextHero({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 border-t border-[var(--line)] bg-[var(--ok-soft)]/40 px-3.5 py-1.5 text-[11px] text-[var(--ink-2)] sm:px-4">
+        <div className="flex items-center gap-1.5 border-t border-[var(--line)] bg-[var(--surface-2)]/30 px-3.5 py-1.5 text-[11px] text-[var(--muted)] sm:px-4">
           <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
           <span className="min-w-0 break-words">
             {t("原始订阅仅用于本次解析，绝不发往群聊或泄露给无关成员。")}
@@ -397,18 +397,24 @@ export function InviteContextHero({
                 </Badge>
               )}
             </div>
-            <p className="mt-0.5 text-xs text-[var(--muted)]">
-              {t("由 {0} 发起邀请", invite.sponsor_name || t("群成员"))}
+            <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--muted)]">
+              <span>{t("由 {0} 发起邀请", invite.sponsor_name || t("群成员"))}</span>
+              <span>·</span>
+              <span>{inviteQuotaLabel(invite.quota_scope)}</span>
+              <span>·</span>
+              <span>
+                {invite.require_confirm ? t("需发起人确认") : t("一键直接开测")}
+              </span>
             </p>
           </div>
 
           {showExpiryCountdown && (
             <div className="flex flex-wrap items-center gap-2 sm:shrink-0 sm:flex-col sm:items-end sm:gap-0.5">
               <span
-                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-semibold tabular-nums ${
+                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums ${
                   expiryWarn
-                    ? "border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]"
-                    : "border-[var(--line)] bg-[var(--surface-2)]/70 text-[var(--ink)]"
+                    ? "bg-[var(--warn-soft)] text-[var(--warn)]"
+                    : "bg-[var(--surface-2)] text-[var(--ink)]"
                 }`}
               >
                 <Clock className="h-3 w-3" />
@@ -424,32 +430,9 @@ export function InviteContextHero({
             </div>
           )}
         </div>
-
-        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-          <Badge tone={invite.quota_scope === "personal" ? "info" : "neutral"}>
-            {inviteQuotaLabel(invite.quota_scope)}
-          </Badge>
-          <Badge tone={invite.require_confirm ? "warn" : "ok"}>
-            {invite.require_confirm ? t("需发起人确认") : t("一键直接开测")}
-          </Badge>
-          {(invite.backends || []).map((bk) => (
-            <Badge key={bk.id} tone="neutral">
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  bk.state === "online"
-                    ? "bg-[var(--ok)]"
-                    : bk.state === "degraded"
-                      ? "bg-[var(--warn)]"
-                      : "bg-[var(--bad)]"
-                }`}
-              />
-              {bk.name || bk.id}
-            </Badge>
-          ))}
-        </div>
       </div>
 
-      <div className="flex items-center gap-2 border-t border-[var(--line)] bg-[var(--ok-soft)]/50 px-4 py-2 text-[11px] text-[var(--ink-2)] sm:px-5">
+      <div className="flex items-center gap-2 border-t border-[var(--line)] bg-[var(--surface-2)]/30 px-4 py-2 text-[11px] text-[var(--muted)] sm:px-5">
         <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
         <span>
           {t("原始订阅仅用于本次解析，绝不发往群聊或泄露给无关成员。")}
@@ -510,7 +493,7 @@ export function InviteUnauthenticatedState({
   return (
     <InviteChrome>
       <div className="pt-4 space-y-4">
-        <div className="card-surface overflow-hidden rounded-3xl shadow-[var(--shadow-md)]">
+        <div className="card-surface overflow-hidden rounded-2xl">
           <div className="border-b border-[var(--line)] px-5 py-7 text-center sm:px-6">
             <div className="mx-auto mb-3.5 flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]">
               <Send className="h-5 w-5" />
@@ -627,7 +610,7 @@ export function InviteErrorState({
   return (
     <InviteChrome>
       <div className="pt-6">
-        <div className="card-surface mx-auto max-w-lg rounded-3xl p-6 text-center shadow-[var(--shadow-md)] sm:p-8">
+        <div className="card-surface mx-auto max-w-lg rounded-2xl p-6 text-center sm:p-8">
           <div
             className={`mx-auto mb-4 flex h-13 w-13 items-center justify-center rounded-2xl border ${toneBox[desc.tone]}`}
           >
@@ -711,7 +694,7 @@ export function InviteReleasedState({
   return (
     <InviteChrome>
       <div className="pt-6">
-        <div className="card-surface mx-auto max-w-lg rounded-3xl p-6 text-center shadow-[var(--shadow-md)] sm:p-8">
+        <div className="card-surface mx-auto max-w-lg rounded-2xl p-6 text-center sm:p-8">
           <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)]">
             <CheckCircle2 className="h-5 w-5" />
           </div>

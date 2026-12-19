@@ -1973,7 +1973,7 @@ function InviteSession({
             </div>
 
             {inputSummary.isHTTPURL && (
-              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/55 px-3 py-2 text-xs">
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--surface-2)]/50 px-3 py-2 text-xs">
                 <span className="text-[var(--ink-2)]">
                   {t("检测到 HTTP(S) 链接，解析方式：")}
                 </span>
@@ -2519,10 +2519,9 @@ function InviteSession({
               </div>
             )}
           </div>
-        </section>
 
-        {/* Collapsible Quick Filter */}
-        <section className="card-surface overflow-hidden rounded-2xl">
+          {/* Integrated Collapsible Quick Filter inside unified composer card */}
+          <div className="border-t border-[var(--line)] bg-[var(--surface-2)]/18">
           {invite.filter_locked ? (
             <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs sm:px-4">
               <div className="flex items-center gap-2 font-medium text-[var(--ink-2)]">
@@ -2574,8 +2573,8 @@ function InviteSession({
                 className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--surface-2)]/50 sm:px-4"
               >
                 <div className="flex items-center gap-2">
-                  <Filter className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
-                  <span className="text-xs font-semibold text-[var(--ink)]">
+                  <Filter className="h-3.5 w-3.5 text-[var(--muted)]" />
+                  <span className="text-xs font-medium text-[var(--ink-2)]">
                     {t("代理节点筛选（可选）")}
                   </span>
                   {activeFilterCount > 0 && (
@@ -2592,7 +2591,7 @@ function InviteSession({
               </button>
 
               {filterOpen && (
-                <div className="space-y-3 border-t border-[var(--line)] px-3.5 py-3 sm:px-4">
+                <div className="space-y-3 border-t border-[var(--line)] bg-[var(--surface)] px-3.5 py-3 sm:px-4">
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div className="space-y-1">
                       <label
@@ -2661,7 +2660,7 @@ function InviteSession({
                                   : [...prev, proto]
                               )
                             }
-                            className={`rounded-full border px-2.5 py-1 font-mono text-[11px] font-medium uppercase transition-colors ${
+                            className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] font-medium uppercase transition-colors ${
                               on
                                 ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
                                 : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
@@ -2677,6 +2676,7 @@ function InviteSession({
               )}
             </>
           )}
+          </div>
         </section>
 
         </>}
