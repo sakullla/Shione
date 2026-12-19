@@ -564,6 +564,8 @@ func RenderViewWithOptions(view model.ReportView, opts Options) ([]byte, error) 
 		return nil, err
 	}
 	customTitle := opts.hasCustomTitle()
+	// A caller may hide the last diagnostic column at render time.
+	mode := diagnosticMode(view)
 	view = applyViewOptions(view, opts)
 	norm := normalized(opts)
 	lang := norm.Lang
@@ -575,7 +577,7 @@ func RenderViewWithOptions(view model.ReportView, opts Options) ([]byte, error) 
 	var height int
 	var renderAt func(band *image.RGBA, activeScale int)
 
-	if sheet := prepareDiagnostics(view, opts); len(sheet.blocks) > 0 {
+	if sheet := prepareDiagnosticMode(view, opts, mode); len(sheet.blocks) > 0 {
 		width = diagnosticWidth
 		height = max(pageMinH, sheet.draw(sheetCanvas{face: face, pal: pal}, view, opts))
 		if (width+height)*scale > autoPageMaxDimSum {

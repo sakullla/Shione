@@ -305,12 +305,26 @@ func (en diagnosticText) appBlock(m model.MetricView, o *diagnostics.Observation
 		counts := en.pick("有效 / 超时 / 失败", "Valid / timeout / fail")
 		b.facts = []diagnosticFact{{en.pick("空闲中位数", "Idle median"), idle}, {counts, baseCounts}, {direction + en.pick("中位数", " median"), load}, {counts, loadCounts}, {en.pick("延迟增量", "Change"), delta}}
 	case diagnostics.HTTP:
-		b.context = en.pick("首次请求   ·   获取连接可能包含 DNS 和 TLS，总耗时与各阶段不累加", "First request   ·   Connection may include DNS and TLS. Do not add the phases to total TTFB.")
+		b.context = en.pick("首次请求", "First request")
 		if o.HTTPStatus >= 100 && o.HTTPStatus < 600 {
-			b.context = fmt.Sprintf("HTTP %d   ·   ", o.HTTPStatus) + b.context
+			b.context += fmt.Sprintf(" HTTP %d", o.HTTPStatus)
 		}
-		labels := map[string]string{"complete": en.pick("请求完成", "Completed"), "redirect": en.pick("重定向", "Redirect"), "restricted": en.pick("请求受限", "Restricted"), "failed": en.pick("请求失败", "Failed"), "unobservable": en.pick("阶段不可见", "Not observable")}
-		b.outcome = labels[o.HTTPState]
+		b.context += en.pick("   ·   整组结果 ", "   ·   Overall ") + StatusLabelLang(m.Status, en.pick("zh", "en"))
+		b.context += en.pick("   ·   获取连接可能包含 DNS 和 TLS，各阶段不累加", "   ·   Connection may include DNS and TLS. Phases are not additive.")
+		// Only the first request is traced. Its result and color must not
+		// inherit the aggregate status of subsequent attempts.
+		switch o.HTTPState {
+		case "complete":
+			b.outcome, b.tone = en.pick("请求完成", "Completed"), model.StatusSuccess
+		case "redirect":
+			b.outcome, b.tone = en.pick("重定向", "Redirect"), model.StatusPartial
+		case "restricted":
+			b.outcome, b.tone = en.pick("请求受限", "Restricted"), model.StatusRestricted
+		case "failed":
+			b.outcome, b.tone = en.pick("请求失败", "Failed"), model.StatusFailed
+		default:
+			b.outcome, b.tone = en.pick("阶段不可见", "Not observable"), model.StatusUnknown
+		}
 		keys := []string{"dns", "connection", "tls", "wait", "ttfb"}
 		names := []string{"DNS", en.pick("经节点获取连接", "Connection"), "TLS", en.pick("发完至首字节", "Response wait"), en.pick("首字节总耗时", "Total TTFB")}
 		for i, key := range keys {

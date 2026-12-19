@@ -18,8 +18,36 @@ type diagnosticSheet struct {
 	nodeHeights []int
 }
 
+const modeItemPrefix = "diagnostics.mode."
+
+// The selected test mode belongs to the whole task, independently of its
+// visible measurement columns. Never copy an observation into an empty page.
+func resultDiagnosticMode(result model.ResultSet) string {
+	route := slices.Contains(selectedItems(result), routeItem)
+	for i := range result.Measurements {
+		m := &result.Measurements[i]
+		if o := m.Diagnostic; o != nil && o.Mode != "" && diagnostics.Valid(o.Mode) {
+			return o.Mode
+		}
+		route = route || m.ItemID == routeItem
+	}
+	if route {
+		return routeItem
+	}
+	return ""
+}
+
 func diagnosticMode(v model.ReportView) string {
 	route := false
+	for _, item := range v.Items {
+		if !item.Selected {
+			continue
+		}
+		if mode, ok := strings.CutPrefix(item.ItemID, modeItemPrefix); ok && (mode == routeItem || mode != "" && diagnostics.Valid(mode)) {
+			return mode
+		}
+		route = route || item.ItemID == routeItem
+	}
 	for _, n := range v.Nodes {
 		for _, m := range n.Metrics {
 			if o := m.Diagnostic; o != nil && o.Mode != "" && diagnostics.Valid(o.Mode) {
@@ -34,30 +62,47 @@ func diagnosticMode(v model.ReportView) string {
 	return ""
 }
 
+func (en diagnosticText) diagnosticTitle(mode string) string {
+	switch {
+	case strings.HasPrefix(mode, "trace_"):
+		return en.pick("单次路由快照", "Traceroute snapshot")
+	case diagnostics.Route(mode):
+		return en.pick("MTR 线路诊断", "MTR route diagnostics")
+	case mode == diagnostics.Loaded:
+		return en.pick("负载延迟", "Loaded latency")
+	case mode == diagnostics.HTTP:
+		return en.pick("代理请求分段耗时", "Proxy request timings")
+	case mode == diagnostics.Stability:
+		return en.pick("延迟稳定性", "Latency stability")
+	}
+	return en.pick("线路诊断", "Route diagnostics")
+}
+
 func prepareDiagnostics(v model.ReportView, opts Options) diagnosticSheet {
-	mode := diagnosticMode(v)
+	return prepareDiagnosticMode(v, opts, diagnosticMode(v))
+}
+
+func prepareDiagnosticMode(v model.ReportView, opts Options, mode string) diagnosticSheet {
 	if mode == "" {
 		return diagnosticSheet{}
 	}
 	lang := opts.effectiveLang()
 	en := diagnosticText(isEnglish(lang))
-	trace := strings.HasPrefix(mode, "trace_")
-	sheet := diagnosticSheet{title: en.pick("线路诊断", "Route diagnostics")}
-	switch {
-	case trace:
-		sheet.title = en.pick("单次路由快照", "Traceroute snapshot")
-	case diagnostics.Route(mode):
-		sheet.title = en.pick("MTR 线路诊断", "MTR route diagnostics")
-	case mode == diagnostics.Loaded:
-		sheet.title = en.pick("负载延迟", "Loaded latency")
-	case mode == diagnostics.HTTP:
-		sheet.title = en.pick("代理请求分段耗时", "Proxy request timings")
-	case mode == diagnostics.Stability:
-		sheet.title = en.pick("延迟稳定性", "Latency stability")
+	sheet := diagnosticSheet{title: en.diagnosticTitle(mode)}
+	if len(v.Nodes) == 0 {
+		empty := diagnosticBlock{title: en.pick("本页没有节点", "No nodes on this page"), context: en.pick("未取得诊断数据", "No diagnostic data")}
+		sheet.blocks = []diagnosticBlock{empty}
+		sheet.nodeHeights = []int{empty.height() + reportTopGap}
+		return sheet
 	}
 	var ids []string
 	for i, n := range v.Nodes {
 		ordinal := v.Page.Index*v.Page.Size + i + 1
+		if raw, ok := strings.CutPrefix(n.Name, "#"); ok {
+			if id, err := strconv.Atoi(raw); err == nil && id > 0 && id <= v.Page.Total {
+				ordinal = id
+			}
+		}
 		before := len(sheet.blocks)
 		hasLoad := make(map[string]bool)
 		baseline := make(map[string]*diagnostics.Distribution)
@@ -145,6 +190,12 @@ func prepareDiagnostics(v model.ReportView, opts Options) diagnosticSheet {
 			sheet.blocks = append(sheet.blocks, diagnosticBlock{
 				title:   fmt.Sprintf(en.pick("节点 #%d   ·   后端 %d   ·   %s", "Node #%d   ·   Backend %d   ·   %s"), ordinal, backend, name),
 				outcome: StatusLabelLang(m.Status, lang), tone: m.Status, context: text,
+			})
+		}
+		if len(sheet.blocks) == before {
+			sheet.blocks = append(sheet.blocks, diagnosticBlock{
+				title:   fmt.Sprintf(en.pick("节点 #%d", "Node #%d"), ordinal),
+				context: en.pick("没有可显示的诊断指标，请检查报告列设置", "No visible diagnostic metrics. Check report columns."),
 			})
 		}
 		h := 0

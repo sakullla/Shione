@@ -722,7 +722,17 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 		}
 		view.BackendNames[id] = name
 	}
+	mode := resultDiagnosticMode(result)
 	view.Items = filterItemViews(itemViewsLang(result, lang, maskIP), hidden)
+	var ordinals map[string]int
+	if mode != "" {
+		// Alias numbers must follow the submission, even when rendering just
+		// one page of a sorted view. Keep the node ID for metric lookup only.
+		ordinals = make(map[string]int, len(result.NodeOrder))
+		for i, id := range result.NodeOrder {
+			ordinals[id] = i + 1
+		}
+	}
 	taskCanceled := result.State == model.TaskCanceled || result.State == model.TaskCanceling
 	taskActive := result.State == model.TaskPending || result.State == model.TaskRunning
 	// missingCell classifies a selected cell without a measurement by the run
@@ -790,7 +800,9 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 	}
 	for index, nodeID := range order[start:end] {
 		name := result.NodeNames[nodeID]
-		if name == "" {
+		if mode != "" {
+			name = "#" + strconv.Itoa(ordinals[nodeID])
+		} else if name == "" {
 			name = loc.nodeFallback(start + index + 1)
 		}
 		proto := result.NodeProtocols[nodeID]
@@ -965,6 +977,12 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 		view.Nodes = append(view.Nodes, node)
 	}
 	view.Stats = nodeStats(view.Nodes)
+	if mode != "" && diagnosticMode(view) != mode {
+		// No observation on this page can identify the mode. Preserve just
+		// the selected test type, without restoring a hidden measurement.
+		view.Items = append(view.Items, model.ItemView{ItemID: modeItemPrefix + mode,
+			Label: diagnosticText(loc.en).diagnosticTitle(mode), Selected: true, Enabled: true})
+	}
 	return view
 }
 

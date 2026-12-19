@@ -110,6 +110,95 @@ func TestDiagnosticPublicPNGAndIndependentDestinations(t *testing.T) {
 	}
 }
 
+func TestDiagnosticHiddenAndEmptyPageStayPrivate(t *testing.T) {
+	apps := appObservations()
+	apps["route"] = diagnosticFixture()
+	for name, rs := range apps {
+		t.Run(name, func(t *testing.T) {
+			hidden := Options{HideColumns: rs.SelectedItems, ViewMode: model.ReportViewTopology}
+			page := model.NewPage(0, 1, 1)
+			unfiltered := BuildView(rs, page, Options{})
+			v := BuildView(rs, page, hidden)
+			if len(v.Nodes[0].Metrics) != 0 {
+				t.Fatal("hidden metrics returned")
+			}
+			sheet := prepareDiagnostics(v, hidden)
+			if len(sheet.blocks) != 1 || len(sheet.blocks[0].facts) > 0 || len(sheet.blocks[0].rows) > 0 {
+				t.Fatal("missing safe placeholder for a hidden diagnostic")
+			}
+			a, err := RenderPage(rs, page, hidden)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unfiltered.Nodes[0].Name = "different private name"
+			unfiltered.BackendNames["privateBackend"] = "another private label"
+			b, err := RenderViewWithOptions(unfiltered, hidden)
+			if err != nil || !bytes.Equal(a.PNG, b) {
+				t.Fatal("private names or render-time filtering changed hidden PNG")
+			}
+			rs.NodeOrder = append(rs.NodeOrder, "other")
+			rs.NodeNames["other"] = "another private name"
+			missing := BuildView(rs, model.NewPage(1, 1, 2), Options{})
+			if blocks := prepareDiagnostics(missing, Options{}).blocks; len(blocks) != 1 || !strings.Contains(blocks[0].title, "#2") {
+				t.Fatal("page without observations fell back to ordinary rendering")
+			}
+			rs.NodeOrder = nil
+			empty := BuildView(rs, model.NewPage(0, 1, 0), hidden)
+			if len(prepareDiagnostics(empty, hidden).blocks) == 0 {
+				t.Fatal("empty diagnostic lost its identity")
+			}
+			AutoPageLayout(empty, hidden)
+		})
+	}
+}
+
+func TestDiagnosticOrdinalSurvivesSortAndPagination(t *testing.T) {
+	rs := diagnosticFixture()
+	rs.NodeOrder = append(rs.NodeOrder, "another")
+	rs.NodeNames["privateNode"] = "Z"
+	rs.NodeNames["another"] = "A"
+	other := rs.Measurements[0]
+	other.NodeID = "another"
+	rs.Measurements = append(rs.Measurements, other)
+	for _, size := range []int{1, 2} {
+		for _, order := range []string{model.SortOriginal, model.SortName} {
+			opts := Options{SortBy: order, PageSize: size}
+			for _, v := range BuildViews(rs, opts) {
+				blocks := prepareDiagnostics(v, opts).blocks
+				for i, n := range v.Nodes {
+					want := map[string]string{"privateNode": "#1", "another": "#2"}[n.NodeID]
+					for _, b := range blocks[2*i : 2*i+2] {
+						if !strings.Contains(b.title, want) {
+							t.Fatalf("sort %s node %s: got %s, want %s", order, n.Name, b.title, want)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestDiagnosticHTTPFirstSampleTone(t *testing.T) {
+	for _, sample := range []struct {
+		state, label string
+		group, tone  model.MeasurementStatus
+	}{
+		{"failed", "请求失败", model.StatusSuccess, model.StatusFailed},
+		{"complete", "请求完成", model.StatusRestricted, model.StatusSuccess},
+		{"restricted", "请求受限", model.StatusSuccess, model.StatusRestricted},
+		{"redirect", "重定向", model.StatusFailed, model.StatusPartial},
+		{"unobservable", "阶段不可见", model.StatusSuccess, model.StatusUnknown},
+	} {
+		rs := appObservations()["http"]
+		m := &rs.Measurements[0]
+		m.Status, m.Diagnostic.HTTPState = sample.group, sample.state
+		b := prepareDiagnostics(diagnosticView(rs, Options{}), Options{}).blocks[0]
+		if b.outcome != sample.label || b.tone != sample.tone || !strings.Contains(b.context, StatusLabelLang(sample.group, "zh")) {
+			t.Fatalf("first HTTP %s got %+v", sample.state, b)
+		}
+	}
+}
+
 func TestDiagnosticTracePartialAndFailures(t *testing.T) {
 	rs := diagnosticFixture()
 	o := rs.Measurements[0].Diagnostic
@@ -295,6 +384,12 @@ func TestDiagnosticRenderSamples(t *testing.T) {
 		t.Fatal(err)
 	}
 	samples := appObservations()
+	firstFailed := appObservations()["http"]
+	http := firstFailed.Measurements[0].Diagnostic
+	http.HTTPState, http.HTTPStatus, http.Reused = "failed", 0, false
+	http.Phases = map[string]float64{"connection": 42}
+	samples["first-failed"] = firstFailed
+	samples["hidden"] = diagnosticFixture()
 	samples["route"] = diagnosticFixture()
 	standard := diagnosticFixture()
 	standard.Measurements[0].Diagnostic.Segments[0].Protocol = "tcp"
@@ -335,7 +430,11 @@ func TestDiagnosticRenderSamples(t *testing.T) {
 			if lang == "en" {
 				theme = model.ReportThemeDark
 			}
-			page, err := RenderPage(rs, model.NewPage(0, 1, 1), Options{Lang: lang, Theme: theme})
+			opts := Options{Lang: lang, Theme: theme}
+			if name == "hidden" {
+				opts.HideColumns = []string{routeItem}
+			}
+			page, err := RenderPage(rs, model.NewPage(0, 1, 1), opts)
 			if err != nil {
 				t.Fatal(err)
 			}
