@@ -3844,4 +3844,9 @@ export const EN_DICT: Record<string, string> = {
   "速度单位仅支持 MB/s 或 Mbps。": "Speed unit must be MB/s or Mbps.",
   "报告风格仅支持现代热力、经典饱满或克制极简。": "Report style must be modern, classic, or minimal.",
   "单节点视图仅支持详单卡片或紧凑表格。": "Single-node view must be card or table.",
+  "本列最高": "Fastest in column",
+  "汇总": "Summary",
+  "已复制节点名": "Node name copied",
+  "上一个节点": "Previous node",
+  "下一个节点": "Next node",
 };

@@ -839,6 +839,15 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   const drawerRow = drawerNodeId
     ? rows.find((r) => r.nodeId === drawerNodeId) || null
     : null;
+  const drawerNavList = useMemo(() => {
+    if (!drawerNodeId) return displayedRows;
+    return displayedRows.some((r) => r.nodeId === drawerNodeId)
+      ? displayedRows
+      : rows;
+  }, [drawerNodeId, displayedRows, rows]);
+  const drawerNodeIdx = drawerNodeId
+    ? drawerNavList.findIndex((r) => r.nodeId === drawerNodeId)
+    : -1;
 
   // Build shared DropdownMenu items for secondary header actions
   const moreMenuItems: DropdownMenuItem[] = [
@@ -1413,6 +1422,18 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         onSelectBackend={hasMultiBackend ? setActiveBackendTab : undefined}
         speedUnit={speedUnit}
         onSpeedUnitChange={handleSpeedUnitChange}
+        nodeIndex={drawerNodeIdx >= 0 ? drawerNodeIdx : undefined}
+        totalNodes={drawerNavList.length}
+        onPrevNode={
+          drawerNodeIdx > 0
+            ? () => setDrawerNodeId(drawerNavList[drawerNodeIdx - 1].nodeId)
+            : undefined
+        }
+        onNextNode={
+          drawerNodeIdx >= 0 && drawerNodeIdx < drawerNavList.length - 1
+            ? () => setDrawerNodeId(drawerNavList[drawerNodeIdx + 1].nodeId)
+            : undefined
+        }
       />
 
       {/* Initiator-only Filtered Node Export Modal */}

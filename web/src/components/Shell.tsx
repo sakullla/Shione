@@ -312,9 +312,6 @@ export function Shell({
                       {item.icon}
                     </span>
                     <span>{item.label}</span>
-                    {active && (
-                      <StarGlint className="h-2.5 w-2.5 text-[var(--brand)]" />
-                    )}
                   </a>
                 );
               })}

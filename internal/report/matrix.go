@@ -308,21 +308,21 @@ func sizeMatrix(face *fontFace, v model.ReportView, opts Options) matrixLayout {
 	speedMinW := 94
 
 	if ultraWide {
-		minColW = 76
-		maxColW = 136
-		maxNameW = 196
-		maxEntryW = 160
-		colPad = 14
-		seriesDefaultW = 92
-		speedMinW = 84
-	} else if wide {
-		minColW = 80
+		minColW = 78
 		maxColW = 148
-		maxNameW = 236
-		maxEntryW = 188
+		maxNameW = 204
+		maxEntryW = 168
 		colPad = 16
-		seriesDefaultW = 104
-		speedMinW = 88
+		seriesDefaultW = 96
+		speedMinW = 86
+	} else if wide {
+		minColW = 82
+		maxColW = 156
+		maxNameW = 240
+		maxEntryW = 192
+		colPad = 18
+		seriesDefaultW = 108
+		speedMinW = 90
 	}
 
 	l.columns = make([]int, len(cols))
@@ -363,7 +363,9 @@ func sizeMatrix(face *fontFace, v model.ReportView, opts Options) matrixLayout {
 			}
 			valCap := maxColW
 			if wide && strings.HasPrefix(col.itemID, "service.") {
-				valCap = 144
+				valCap = 156
+			} else if col.itemID == "topology.exit_ip" || col.itemID == "topology.node_entry" {
+				valCap = max(maxColW, 172)
 			}
 			valStr := matrixCellValue(m, col.kind, maskIP, lang, speedUnit)
 			valW := int(math.Ceil(face.measureW(valStr, 12, weightSemiBold))) + colPad
@@ -853,11 +855,11 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 		for _, col := range l.cols {
 			cw := col.width
 			if len(l.backends) > 1 {
-				c.textCenterMidW(x, cw, y+4, 19, 12, weightSemiBold, fitW(face, col.label, 12, weightSemiBold, cw-8), pal.ink)
+				c.textCenterMidW(x, cw, y+5, 19, 12, weightSemiBold, fitW(face, col.label, 12, weightSemiBold, cw-10), pal.ink)
 				bName := loc.localizeBackendName(v.BackendNames[col.backendID])
-				c.textCenterMidW(x, cw, y+24, 17, 11, weightMedium, fitW(face, bName, 11, weightMedium, cw-8), pal.muted)
+				c.textCenterMidW(x, cw, y+25, 17, 11, weightMedium, fitW(face, bName, 11, weightMedium, cw-10), pal.muted)
 			} else {
-				c.textCenterMidW(x, cw, y, p.headerRowH, 12, weightSemiBold, fitW(face, col.label, 12, weightSemiBold, cw-8), pal.ink)
+				c.textCenterMidW(x, cw, y, p.headerRowH, 12, weightSemiBold, fitW(face, col.label, 12, weightSemiBold, cw-10), pal.ink)
 			}
 			x += cw
 		}

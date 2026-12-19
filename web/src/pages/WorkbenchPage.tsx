@@ -52,6 +52,7 @@ import { TestItemsBar } from "@/components/workbench/TestItemsBar";
 import { AdvancedDrawer } from "@/components/workbench/AdvancedDrawer";
 import { RecentTasksBar } from "@/components/workbench/RecentTasksBar";
 import { StarGlint } from "@/components/AnimeVisuals";
+import { FlagText } from "@/components/FlagText";
 import type {
   BackendDispatchMode,
   CatalogView,
@@ -1388,6 +1389,7 @@ export function WorkbenchPage({
             <div aria-hidden="true" className="prism-ribbon opacity-90" />
 
             {/* Step 01: High-focus Proxy Node Source Input */}
+            <div id="wb-step-source">
             <InputCanvas
               inputText={inputText}
               onInputTextChange={(val) => {
@@ -1440,8 +1442,10 @@ export function WorkbenchPage({
                 />
               </div>
             )}
+            </div>
 
             {/* Step 02: Flat First-Screen Test Backend Selector Bar */}
+            <div id="wb-step-backend">
             <BackendSelectorBar
               backends={catalog?.backends || []}
               selectedBackends={selectedBackends}
@@ -1451,8 +1455,10 @@ export function WorkbenchPage({
               selectionMode={selectionMode}
             onToggleBackend={toggleBackend}
           />
+          </div>
 
           {/* Step 2B: One-Row Presets + Selected Items Tags + Space Default */}
+          <div id="wb-step-items">
           <TestItemsBar
             groupId={activeGroup}
             quickPresets={catalog?.quick_presets || []}
@@ -1482,10 +1488,11 @@ export function WorkbenchPage({
               setSpaceDefaultModalOpen(true);
             }}
           />
+          </div>
 
           {/* Optional Diagnostics / Non-Blocking Preview / Advanced Drawer */}
           {(launchError || preview || advancedOpen) && (
-            <div className="space-y-4 border-b border-[var(--line)] bg-[var(--surface-2)]/28 p-5 sm:p-6">
+            <div className="space-y-4 border-t border-[var(--line)] bg-[var(--surface-2)]/28 p-5 sm:p-6">
               {/* Inline Launch Error & Structured Diagnostics */}
               {launchError && (() => {
                 const diagUnavailable = Array.isArray(diagnostics?.unavailable)
@@ -1802,7 +1809,7 @@ export function WorkbenchPage({
                                       className="inline-flex items-center gap-1 rounded-md border border-[var(--line)] bg-[var(--surface-2)]/70 px-2 py-0.5 text-xs"
                                     >
                                       <span className="max-w-[180px] truncate text-[var(--ink)]">
-                                        {n.name}
+                                        <FlagText text={n.name} size="xs" />
                                       </span>
                                       <span className="font-mono text-[10px] uppercase text-[var(--muted)]">
                                         {n.protocol}
@@ -1970,12 +1977,27 @@ export function WorkbenchPage({
                   </Badge>
                 </div>
 
-                {/* Live Pre-Flight Telemetry Checklist */}
-                <div className="mt-4 space-y-2 rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/42 p-3 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[var(--muted)]">{t("节点来源")}</span>
+                {/* Interactive Pre-Flight Telemetry Checklist */}
+                <div className="mt-4 divide-y divide-[var(--line)]/60 rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/42 px-2 py-1 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const el = document.getElementById("wb-step-source");
+                      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+                      el?.querySelector("textarea")?.focus();
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2 py-2 text-left transition-colors hover:bg-[var(--surface)]/65"
+                  >
+                    <span className="inline-flex items-center gap-1.5 text-[var(--muted)]">
+                      {hasInputSource ? (
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
+                      ) : (
+                        <span className="h-2 w-2 shrink-0 rounded-full border border-[var(--muted)]/60" />
+                      )}
+                      <span>{t("节点来源")}</span>
+                    </span>
                     <span
-                      className={`max-w-[190px] truncate font-semibold tabular-nums ${
+                      className={`max-w-[180px] truncate font-semibold tabular-nums ${
                         hasInputSource ? "text-[var(--ink)]" : "text-[var(--muted)]"
                       }`}
                     >
@@ -1990,12 +2012,27 @@ export function WorkbenchPage({
                             : formatBytes(inputByteSize))
                         : t("待输入")}
                     </span>
-                  </div>
+                  </button>
 
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[var(--muted)]">{t("测速后端")}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      document
+                        .getElementById("wb-step-backend")
+                        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2 py-2 text-left transition-colors hover:bg-[var(--surface)]/65"
+                  >
+                    <span className="inline-flex items-center gap-1.5 text-[var(--muted)]">
+                      {selectedBackendNames.length > 0 ? (
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
+                      ) : (
+                        <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--warn)]" />
+                      )}
+                      <span>{t("测速后端")}</span>
+                    </span>
                     <span
-                      className={`max-w-[190px] truncate font-semibold ${
+                      className={`max-w-[180px] truncate font-semibold ${
                         selectedBackendNames.length > 0
                           ? "text-[var(--brand-ink)]"
                           : "text-[var(--warn)]"
@@ -2005,11 +2042,26 @@ export function WorkbenchPage({
                         ? selectedBackendNames.join(" + ")
                         : t("未选择")}
                     </span>
-                  </div>
+                  </button>
 
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[var(--muted)]">{t("测试项目")}</span>
-                    <span className="max-w-[190px] truncate font-semibold tabular-nums text-[var(--ink)]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      document
+                        .getElementById("wb-step-items")
+                        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2 py-2 text-left transition-colors hover:bg-[var(--surface)]/65"
+                  >
+                    <span className="inline-flex items-center gap-1.5 text-[var(--muted)]">
+                      {selectedItems.length > 0 ? (
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
+                      ) : (
+                        <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--warn)]" />
+                      )}
+                      <span>{t("测试项目")}</span>
+                    </span>
+                    <span className="max-w-[180px] truncate font-semibold tabular-nums text-[var(--ink)]">
                       {editingRule
                         ? editingRule.name
                         : activePreset
@@ -2021,10 +2073,10 @@ export function WorkbenchPage({
                         </span>
                       )}
                     </span>
-                  </div>
+                  </button>
 
                   {(advancedOverrideCount > 0 || ephemeral) && (
-                    <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--line)] pt-2">
+                    <div className="flex flex-wrap items-center gap-1.5 px-2 pb-1.5 pt-2">
                       {advancedOverrideCount > 0 && (
                         <Badge tone="brand" className="tabular-nums">
                           {t("高级参数")} +{advancedOverrideCount}

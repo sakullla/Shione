@@ -7,9 +7,11 @@ import {
   ChevronRight,
   Columns3,
   Loader2,
+  RotateCcw,
   Sparkles,
 } from "lucide-react";
 import { t } from "@/i18n";
+import { FlagSprite, FlagText } from "@/components/FlagText";
 import { PagedList } from "@/components/PagedList";
 import {
   MetricCellView,
@@ -17,6 +19,7 @@ import {
   type ColumnPeaks,
 } from "@/components/NodeMetricBadges";
 import { SpeedSparkbar } from "@/components/SpeedSparkbar";
+import { parseFlagCode } from "@/lib/flags";
 import {
   Badge,
   Card,
@@ -303,6 +306,8 @@ function UnlockBadgeChip({
           : measurement.partial_label || t("部分")
         : cell.text;
 
+  const flagCode = parseFlagCode(region);
+
   return (
     <span
       title={titleText}
@@ -313,6 +318,7 @@ function UnlockBadgeChip({
         className={`h-1.5 w-1.5 shrink-0 rounded-full ${UNLOCK_DOT_TONE[cell.tone]}`}
       />
       <span className="truncate font-semibold">{label}</span>
+      {flagCode && <FlagSprite code={flagCode} size="xs" />}
       {suffix && (
         <span className="shrink-0 opacity-85">{suffix}</span>
       )}
@@ -427,19 +433,33 @@ export function NodeResultsTable({
     [selectedItems]
   );
 
-  // Peak bandwidth thresholds per item for highlighting top-performing cells
-  const itemMaxPeaks = useMemo(() => {
-    const map = new Map<string, number>();
+  // Peak bandwidth thresholds & valid counts per item for highlighting top-performing cells
+  const { itemMaxPeaks, itemValidAvgCount, itemValidPeakCount } = useMemo(() => {
+    const peaks = new Map<string, number>();
+    const avgCnt = new Map<string, number>();
+    const peakCnt = new Map<string, number>();
     for (const r of rows) {
       for (const id of visibleItems) {
         if (!isBandwidthItemId(id)) continue;
-        const pk = extractPeakSpeedMbps(r.measurements.get(id));
-        if (pk !== null && pk > (map.get(id) ?? 0)) {
-          map.set(id, pk);
+        const meas = r.measurements.get(id);
+        const avg = extractAvgSpeedMbps(meas);
+        if (avg !== null && avg > 0) {
+          avgCnt.set(id, (avgCnt.get(id) ?? 0) + 1);
+        }
+        const pk = extractPeakSpeedMbps(meas);
+        if (pk !== null && pk > 0) {
+          peakCnt.set(id, (peakCnt.get(id) ?? 0) + 1);
+          if (pk > (peaks.get(id) ?? 0)) {
+            peaks.set(id, pk);
+          }
         }
       }
     }
-    return map;
+    return {
+      itemMaxPeaks: peaks,
+      itemValidAvgCount: avgCnt,
+      itemValidPeakCount: peakCnt,
+    };
   }, [rows, visibleItems]);
 
   type DesktopCol =
@@ -596,6 +616,87 @@ export function NodeResultsTable({
     showSpeedMax,
     showSpeedSeries,
   ]);
+
+  const hasActiveFilterOrSearch = Boolean(search.trim() || rowFilter !== "all");
+
+  // Compute live per-column summary stats over the currently filtered rows
+  const desktopFooterStats = useMemo(() => {
+    if (isCompare || rows.length === 0) return [];
+    return desktopColumns.map((col) => {
+      if (col.kind === "bw_avg") {
+        let sum = 0;
+        let cnt = 0;
+        for (const r of rows) {
+          const v = extractAvgSpeedMbps(r.measurements.get(col.itemId));
+          if (v !== null && v > 0) {
+            sum += v;
+            cnt++;
+          }
+        }
+        if (cnt === 0) return { text: "—", tone: "neutral" as Tone, title: "" };
+        const avg = sum / cnt;
+        return {
+          text: formatSpeedCompact(avg, speedUnit),
+          tone: "neutral" as Tone,
+          title: `${t("平均")} (${cnt}/${rows.length})`,
+        };
+      }
+      if (col.kind === "bw_max") {
+        const top = itemMaxPeaks.get(col.itemId) ?? 0;
+        if (top <= 0) return { text: "—", tone: "neutral" as Tone, title: "" };
+        return {
+          text: formatSpeedCompact(top, speedUnit),
+          tone: "neutral" as Tone,
+          title: t("本列最高"),
+        };
+      }
+      if (col.kind === "bw_series") {
+        let maxSamples = 0;
+        for (const r of rows) {
+          const n = r.measurements.get(col.itemId)?.samples?.length ?? 0;
+          if (n > maxSamples) maxSamples = n;
+        }
+        return {
+          text: maxSamples > 0 ? `${maxSamples}s` : "—",
+          tone: "neutral" as Tone,
+          title: maxSamples > 0 ? t("采样时长") : "",
+        };
+      }
+      // Regular metric: compute success rate (plus min latency for ms columns)
+      let ok = 0;
+      let evaluated = 0;
+      let bestMs = Infinity;
+      let isMs = false;
+      for (const r of rows) {
+        const m = r.measurements.get(col.itemId);
+        if (!m) continue;
+        evaluated++;
+        if (m.status === "success") {
+          ok++;
+          if (m.unit === "ms" && m.has_value && Number.isFinite(m.value)) {
+            isMs = true;
+            if (m.value < bestMs) bestMs = m.value;
+          }
+        }
+      }
+      if (evaluated === 0) return { text: "—", tone: "neutral" as Tone, title: "" };
+      const pct = Math.round((ok / evaluated) * 100);
+      const tone: Tone = pct >= 80 ? "ok" : pct >= 50 ? "warn" : "bad";
+      if (isMs && Number.isFinite(bestMs)) {
+        return {
+          text: `${pct}%`,
+          sub: `${t("最低")} ${Math.round(bestMs)}ms`,
+          tone,
+          title: `${ok}/${evaluated}`,
+        };
+      }
+      return {
+        text: `${pct}%`,
+        tone,
+        title: `${ok}/${evaluated}`,
+      };
+    });
+  }, [isCompare, rows, desktopColumns, itemMaxPeaks, speedUnit]);
 
   const sortSelectValue =
     sortCol.startsWith("item:") ||
@@ -756,8 +857,21 @@ export function NodeResultsTable({
         <PagedList key={listKey} items={rows} pageSize={100}>
           {(page) =>
             page.length === 0 ? (
-              <div className="px-4 py-10 text-center text-xs text-[var(--muted)]">
-                {t("没有符合当前筛选条件的节点")}
+              <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-10 text-center text-xs text-[var(--muted)]">
+                <span>{t("没有符合当前筛选条件的节点")}</span>
+                {hasActiveFilterOrSearch && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSearchChange("");
+                      onRowFilterChange("all");
+                    }}
+                    className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    {t("重置筛选")}
+                  </button>
+                )}
               </div>
             ) : (
               <>
@@ -812,7 +926,7 @@ export function NodeResultsTable({
                               }`}
                             />
                             <span className="truncate text-[14px] font-semibold text-[var(--ink)]">
-                              {row.name}
+                              <FlagText text={row.name} size="sm" />
                             </span>
                           </div>
                           <div className="flex shrink-0 items-center gap-1.5">
@@ -1045,7 +1159,7 @@ export function NodeResultsTable({
                   <table className="w-full border-collapse text-left text-[13px]">
                     <thead>
                       <tr className="border-b border-[var(--line)] bg-[var(--surface-2)]/55 text-xs font-semibold tracking-wide text-[var(--muted)]">
-                        <th className="sticky left-0 z-10 border-r border-[var(--line)] bg-[var(--surface)] px-4 py-2.5">
+                        <th className="sticky-col-shadow sticky left-0 z-10 border-r border-[var(--line)] bg-[var(--surface)] px-4 py-2.5">
                           <button
                             type="button"
                             onClick={() => handleHeaderSort("name")}
@@ -1095,26 +1209,34 @@ export function NodeResultsTable({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--line)]">
-                      {page.map((row) => (
+                      {page.map((row, rowIdx) => (
                         <tr
                           key={row.nodeId}
                           onClick={() => onSelectNode(row.nodeId)}
                           className="group cursor-pointer transition-colors hover:bg-[var(--surface-2)]/65"
                         >
-                          <td className="sticky left-0 z-10 max-w-[260px] truncate border-r border-[var(--line)] bg-[var(--surface)] px-4 py-3 font-medium text-[var(--ink)] transition-colors group-hover:bg-[var(--surface-2)]">
-                            <span className="inline-flex max-w-full items-center gap-2">
-                              <span
-                                className={`h-2 w-2 shrink-0 rounded-full ${
-                                  row.queued
-                                    ? "bg-[var(--muted)]/60"
-                                    : row.inProgress && !row.hasFailure
-                                      ? "bg-[var(--info)] animate-pulse"
-                                      : row.healthy
-                                        ? "bg-[var(--ok)]"
-                                        : "bg-[var(--bad)]"
-                                }`}
+                          <td className="sticky-col-shadow sticky left-0 z-10 max-w-[270px] border-r border-[var(--line)] bg-[var(--surface)] px-4 py-3 font-medium text-[var(--ink)] transition-colors group-hover:bg-[var(--surface-2)]">
+                            <span className="flex w-full items-center justify-between gap-2">
+                              <span className="inline-flex min-w-0 items-center gap-2">
+                                <span
+                                  className={`h-2 w-2 shrink-0 rounded-full ${
+                                    row.queued
+                                      ? "bg-[var(--muted)]/60"
+                                      : row.inProgress && !row.hasFailure
+                                        ? "bg-[var(--info)] animate-pulse"
+                                        : row.healthy
+                                          ? "bg-[var(--ok)]"
+                                          : "bg-[var(--bad)]"
+                                  }`}
+                                />
+                                <span className="truncate">
+                                  <FlagText text={row.name} size="sm" />
+                                </span>
+                              </span>
+                              <ChevronRight
+                                aria-hidden="true"
+                                className="h-3.5 w-3.5 shrink-0 text-[var(--muted)] opacity-0 transition-all group-hover:translate-x-0.5 group-hover:opacity-75"
                               />
-                              <span className="truncate">{row.name}</span>
                             </span>
                           </td>
                           {showProtocolCol && (
@@ -1148,6 +1270,7 @@ export function NodeResultsTable({
                                 ? columnPeaks.maxUploadMbps
                                 : columnPeaks.maxDownloadMbps;
                               const isPeak =
+                                (itemValidAvgCount.get(col.itemId) ?? 0) >= 2 &&
                                 avgMbps !== null &&
                                 maxRef > 0 &&
                                 avgMbps >= maxRef * 0.995 &&
@@ -1178,6 +1301,7 @@ export function NodeResultsTable({
                               const peakMbps = extractPeakSpeedMbps(meas);
                               const colTop = itemMaxPeaks.get(col.itemId) ?? 0;
                               const isTopPeak =
+                                (itemValidPeakCount.get(col.itemId) ?? 0) >= 2 &&
                                 peakMbps !== null &&
                                 colTop > 0 &&
                                 peakMbps >= colTop * 0.995 &&
@@ -1213,6 +1337,11 @@ export function NodeResultsTable({
                                   <SpeedSparkbar
                                     measurement={meas}
                                     speedUnit={speedUnit}
+                                    tooltipPlacement={
+                                      rowIdx === 0 && page.length > 1
+                                        ? "bottom"
+                                        : "top"
+                                    }
                                     scaleMaxMbps={
                                       itemMaxPeaks.get(col.itemId) ||
                                       (col.itemId.includes("upload")
@@ -1240,6 +1369,50 @@ export function NodeResultsTable({
                         </tr>
                       ))}
                     </tbody>
+                    {desktopFooterStats.length > 0 && rows.length >= 2 && (
+                      <tfoot>
+                        <tr className="border-t border-[var(--line-strong)] bg-[var(--surface-2)]/55 text-xs font-semibold tabular-nums text-[var(--ink-2)]">
+                          <td className="sticky-col-shadow sticky left-0 z-10 border-r border-[var(--line)] bg-[var(--surface-2)] px-4 py-2.5">
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className="font-mono text-[11px] text-[var(--muted)]">
+                                Σ
+                              </span>
+                              <span>{t("汇总")}</span>
+                              <span className="font-mono text-[11px] font-medium text-[var(--muted)]">
+                                ({rows.length})
+                              </span>
+                            </span>
+                          </td>
+                          {showProtocolCol && <td className="px-3 py-2.5" />}
+                          {desktopFooterStats.map((stat, idx) => (
+                            <td
+                              key={desktopColumns[idx]?.key || idx}
+                              title={stat.title || undefined}
+                              className="whitespace-nowrap px-3 py-2.5"
+                            >
+                              <span
+                                className={
+                                  stat.tone === "ok"
+                                    ? "text-[var(--ok)]"
+                                    : stat.tone === "warn"
+                                      ? "text-[var(--warn)]"
+                                      : stat.tone === "bad"
+                                        ? "text-[var(--bad)]"
+                                        : "text-[var(--ink-2)]"
+                                }
+                              >
+                                {stat.text}
+                              </span>
+                              {"sub" in stat && stat.sub && (
+                                <span className="ml-1.5 text-[10.5px] font-normal text-[var(--muted)]">
+                                  {stat.sub}
+                                </span>
+                              )}
+                            </td>
+                          ))}
+                        </tr>
+                      </tfoot>
+                    )}
                   </table>
                 </div>
               </>
@@ -1253,8 +1426,21 @@ export function NodeResultsTable({
         <PagedList key={listKey} items={compareRows} pageSize={100}>
           {(page) =>
             page.length === 0 ? (
-              <div className="px-4 py-10 text-center text-xs text-[var(--muted)]">
-                {t("没有符合当前筛选条件的节点")}
+              <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-10 text-center text-xs text-[var(--muted)]">
+                <span>{t("没有符合当前筛选条件的节点")}</span>
+                {hasActiveFilterOrSearch && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSearchChange("");
+                      onRowFilterChange("all");
+                    }}
+                    className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    {t("重置筛选")}
+                  </button>
+                )}
               </div>
             ) : (
               <>
@@ -1273,7 +1459,7 @@ export function NodeResultsTable({
                             }`}
                           />
                           <span className="truncate text-[13.5px] font-semibold text-[var(--ink)]">
-                            {row.name}
+                            <FlagText text={row.name} size="sm" />
                           </span>
                         </div>
                         {row.protocol && (
@@ -1374,8 +1560,8 @@ export function NodeResultsTable({
                           key={row.nodeId}
                           className="group transition-colors hover:bg-[var(--surface-2)]/65"
                         >
-                          <td className="sticky left-0 z-10 min-w-[160px] max-w-[240px] truncate border-r border-[var(--line)] bg-[var(--surface)] px-4 py-2.5 font-medium text-[var(--ink)] transition-colors group-hover:bg-[var(--surface-2)]">
-                            {row.name}
+                          <td className="sticky-col-shadow sticky left-0 z-10 min-w-[160px] max-w-[240px] truncate border-r border-[var(--line)] bg-[var(--surface)] px-4 py-2.5 font-medium text-[var(--ink)] transition-colors group-hover:bg-[var(--surface-2)]">
+                            <FlagText text={row.name} size="sm" />
                           </td>
                           <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] uppercase text-[var(--muted)]">
                             {row.protocol || "—"}

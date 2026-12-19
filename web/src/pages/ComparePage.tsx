@@ -20,6 +20,7 @@ import {
   type TaskCompareSortKey,
 } from "@/lib/taskCompare";
 import { PagedList } from "@/components/PagedList";
+import { FlagText } from "@/components/FlagText";
 import {
   AlertBanner,
   Badge,
@@ -567,7 +568,7 @@ export function ComparePage({
                           >
                             <td className="max-w-[240px] px-4 py-2.5">
                               <div className="truncate font-semibold text-[var(--ink)]">
-                                {row.name}
+                                <FlagText text={row.name} size="sm" />
                               </div>
                               {row.protocol && (
                                 <span className="font-mono text-[10px] uppercase text-[var(--muted)]">

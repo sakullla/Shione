@@ -1402,13 +1402,22 @@ func (f *fontFace) drawTextWScaled(dst *image.RGBA, x, top float64, text string,
 		token, rest, r, flag := nextTextToken(text)
 		text = rest
 		if flag {
-			if hasPrev && prevRune != ' ' && prevRune != '\t' && prevRune != '\n' {
-				pen += float64(2 * scale)
+			drawX := pen
+			if hasPrev {
+				if prevRune != ' ' && prevRune != '\t' && prevRune != '\n' {
+					pen += float64(2 * scale)
+					drawX = pen
+				} else {
+					// Optically center inline flags inside their advance box when
+					// preceded by whitespace so left/right gaps match symmetrically
+					// (e.g. "解锁 🇺🇸 US · DNS?") while line-start flags stay flush.
+					drawX = pen + (flagAdvanceFor(size, scale)-float64(flagWidthFor(size, scale)))*0.5
+				}
 			}
 			fw := flagWidthFor(size, scale)
 			fh := max(1, (fw*3+2)/4)
 			fy := int(math.Round(baseline - 0.38*float64(size) - float64(fh)/2.0))
-			regionflags.DrawWithOptions(dst, int(math.Round(pen)), fy, fw, token, regionflags.DrawOptions{
+			regionflags.DrawWithOptions(dst, int(math.Round(drawX)), fy, fw, token, regionflags.DrawOptions{
 				Scale:       scale,
 				BorderColor: flagBorder,
 			})

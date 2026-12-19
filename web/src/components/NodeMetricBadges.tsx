@@ -1,12 +1,16 @@
 import React from "react";
+import { Crown } from "lucide-react";
+import { getLang, t } from "@/i18n";
+import { FlagSprite, FlagText } from "@/components/FlagText";
 import { formatMetricCell, readableReason, type Tone } from "@/lib/format";
+import { parseFlagCode } from "@/lib/flags";
 import {
   DEFAULT_SPEED_UNIT,
   formatSpeedNumber,
   speedHeatTier,
   type SpeedUnit,
 } from "@/lib/speedUnit";
-import type { Measurement } from "@/types/api";
+import type { Measurement, NetworkInfo } from "@/types/api";
 
 export interface ColumnPeaks {
   maxDownloadMbps: number;
@@ -126,19 +130,23 @@ export function SpeedHeatBadge({
   const numStr = formatSpeedNumber(mbps, speedUnit);
   return (
     <span
+      title={isPeak ? t("本列最高") : undefined}
       className={`inline-flex items-center gap-1 rounded-md font-semibold leading-none tabular-nums ${
         compact ? "px-1.5 py-0.5 text-[11px]" : "px-2 py-1 text-[12px]"
       }`}
       style={{
         backgroundColor: `var(--heat-s${tier}-bg)`,
         color: `var(--heat-s${tier}-fg)`,
+        boxShadow: isPeak
+          ? `inset 0 0 0 1px color-mix(in srgb, var(--heat-s${tier}-top) 45%, transparent)`
+          : "inset 0 0 0 1px color-mix(in srgb, currentColor 16%, transparent)",
       }}
     >
       {isPeak && (
-        <span
+        <Crown
           aria-hidden="true"
-          className="h-1.5 w-1.5 shrink-0 rounded-full"
-          style={{ backgroundColor: `var(--heat-s${tier}-top)` }}
+          className="h-3 w-3 shrink-0 opacity-90"
+          style={{ color: `var(--heat-s${tier}-top)` }}
         />
       )}
       <span>
@@ -226,6 +234,138 @@ export function BandwidthBar({
   );
 }
 
+function isTopologyAttributionItem(m: Measurement): boolean {
+  return (
+    m.item_id === "topology.exit_ip" ||
+    m.item_id === "topology.node_entry" ||
+    m.item_id === "topology.exit_v4" ||
+    m.item_id === "topology.exit_v6"
+  );
+}
+
+interface ParsedNetworkDisplay {
+  flagCode: string | null;
+  region: string;
+  asn: string;
+  cidr: string;
+  extraCount: number;
+  org: string;
+}
+
+function parseNetworkDisplay(m: Measurement): ParsedNetworkDisplay | null {
+  const lang = getLang();
+  const extraCount =
+    m.item_id === "topology.node_entry" && (m.entrances?.length ?? 0) > 1
+      ? (m.entrances?.length ?? 1) - 1
+      : 0;
+  const net: NetworkInfo | null | undefined =
+    m.item_id === "topology.node_entry" && m.entrances?.length
+      ? m.entrances[0]
+      : m.network;
+
+  if (net && (net.country || net.region || net.region_en || net.asn || net.ip)) {
+    const flagCode = parseFlagCode(net.country || net.flag);
+    const region =
+      (lang === "en" ? net.region_en || net.region : net.region) ||
+      net.country ||
+      "";
+    const asn = net.asn && net.asn > 0 ? `AS${net.asn}` : "";
+    const cidr = net.ip || "";
+    const org = net.organization || "";
+    return { flagCode, region, asn, cidr, extraCount, org };
+  }
+
+  const raw = (m.text || "").trim();
+  if (!raw) return null;
+  const parts = raw
+    .split(/\s*[·•]\s*/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return null;
+
+  let region = "";
+  let asn = "";
+  let cidr = "";
+  for (const part of parts) {
+    if (!asn && /^AS\d+$/i.test(part)) {
+      asn = part.toUpperCase();
+    } else if (
+      !cidr &&
+      (/^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$/.test(part) ||
+        /^[0-9a-f:]+:[0-9a-f:]*(\/\d{1,3})?$/i.test(part))
+    ) {
+      cidr = part;
+    } else if (!region) {
+      region = part;
+    }
+  }
+  if (!region && !asn && !cidr) return null;
+  return { flagCode: null, region, asn, cidr, extraCount, org: "" };
+}
+
+function NetworkAttributionCell({
+  measurement,
+  compact = false,
+  titleText,
+}: {
+  measurement: Measurement;
+  compact?: boolean;
+  titleText?: string;
+}) {
+  const parsed = parseNetworkDisplay(measurement);
+  if (!parsed) {
+    return (
+      <span
+        title={titleText}
+        className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--ink)]"
+      >
+        <FlagText text={measurement.text || ""} size={compact ? "xs" : "sm"} />
+      </span>
+    );
+  }
+
+  const tooltip = [
+    titleText,
+    parsed.org,
+    parsed.cidr && parsed.asn ? `${parsed.asn} · ${parsed.cidr}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return (
+    <span
+      title={tooltip || undefined}
+      className={`inline-flex max-w-full items-center gap-1.5 leading-tight ${
+        compact ? "text-[11px]" : "text-[12px]"
+      }`}
+    >
+      {parsed.flagCode && (
+        <FlagSprite code={parsed.flagCode} size={compact ? "xs" : "sm"} />
+      )}
+      {parsed.region && (
+        <span className="truncate font-medium text-[var(--ink)]">
+          <FlagText text={parsed.region} size={compact ? "xs" : "sm"} />
+        </span>
+      )}
+      {parsed.asn && (
+        <span className="shrink-0 rounded border border-[var(--line)] bg-[var(--surface-2)]/85 px-1.5 py-px font-mono text-[10.5px] font-medium text-[var(--ink-2)] tabular-nums">
+          {parsed.asn}
+        </span>
+      )}
+      {parsed.cidr && !compact && (
+        <span className="shrink-0 font-mono text-[11px] text-[var(--muted)] tabular-nums">
+          {parsed.cidr}
+        </span>
+      )}
+      {parsed.extraCount > 0 && (
+        <span className="shrink-0 rounded-full bg-[var(--brand-soft)] px-1.5 py-px font-mono text-[9.5px] font-semibold text-[var(--brand-ink)] tabular-nums">
+          +{parsed.extraCount}
+        </span>
+      )}
+    </span>
+  );
+}
+
 export function MetricCellView({
   measurement,
   peaks,
@@ -239,6 +379,20 @@ export function MetricCellView({
 }) {
   const cell = formatMetricCell(measurement, { speedUnit });
   const titleText = cell.sub || readableReason(measurement) || undefined;
+
+  if (
+    measurement &&
+    measurement.status === "success" &&
+    isTopologyAttributionItem(measurement)
+  ) {
+    return (
+      <NetworkAttributionCell
+        measurement={measurement}
+        compact={compact}
+        titleText={titleText}
+      />
+    );
+  }
 
   if (
     measurement &&
@@ -287,13 +441,20 @@ export function MetricCellView({
       measurement.ip_quality ||
       measurement.item_id === "network.ip_risk")
   ) {
+    const svcFlagCode =
+      measurement.kind === "service"
+        ? parseFlagCode(measurement.service_region)
+        : null;
     return (
       <span
         title={titleText}
         className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium leading-snug ${TONE_PILL[cell.tone]}`}
       >
         <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT[cell.tone]}`} />
-        <span className="truncate">{cell.text}</span>
+        {svcFlagCode && <FlagSprite code={svcFlagCode} size="xs" />}
+        <span className="truncate">
+          <FlagText text={cell.text} size="xs" />
+        </span>
         {cell.badge && (
           <span
             className={`rounded-full px-1.5 py-px font-mono text-[9px] font-semibold ${
@@ -314,7 +475,7 @@ export function MetricCellView({
       title={titleText}
       className={`inline-flex items-center gap-1 text-[12px] font-medium tabular-nums ${TONE_TEXT[cell.tone]}`}
     >
-      <span>{cell.text}</span>
+      <FlagText text={cell.text} size={compact ? "xs" : "sm"} />
       {cell.badge && (
         <span
           className={`rounded px-1 py-px font-mono text-[10px] font-semibold ${

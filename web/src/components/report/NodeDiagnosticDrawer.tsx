@@ -1,15 +1,28 @@
-import React, { useMemo } from "react";
-import { AlertTriangle, ArrowRight, Globe, ShieldCheck, Sparkles } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowRight,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Globe,
+  ShieldCheck,
+  Sparkles,
+} from "lucide-react";
 import { t } from "@/i18n";
+import { FlagSprite, FlagText } from "@/components/FlagText";
 import { Badge, Drawer } from "@/components/ui";
 import { SpeedChart } from "@/components/SpeedChart";
 import {
+  copyText,
   failureOwnerLabel,
   formatBytes,
   formatIPType,
   formatMetricCell,
   readableReason,
 } from "@/lib/format";
+import { parseFlagCode } from "@/lib/flags";
 import {
   findNodeBandwidthMeasurements,
   formatNetworkSummary,
@@ -39,6 +52,11 @@ export interface NodeDiagnosticDrawerProps {
   onSelectBackend?: (backendId: string) => void;
   speedUnit?: SpeedUnit;
   onSpeedUnitChange?: (unit: SpeedUnit) => void;
+  /** Optional 0-based index & navigation callbacks for rapid node-to-node inspection. */
+  nodeIndex?: number;
+  totalNodes?: number;
+  onPrevNode?: () => void;
+  onNextNode?: () => void;
 }
 
 export function NodeDiagnosticDrawer({
@@ -54,7 +72,49 @@ export function NodeDiagnosticDrawer({
   onSelectBackend,
   speedUnit = DEFAULT_SPEED_UNIT,
   onSpeedUnitChange,
+  nodeIndex,
+  totalNodes,
+  onPrevNode,
+  onNextNode,
 }: NodeDiagnosticDrawerProps) {
+  const [copiedName, setCopiedName] = useState(false);
+
+  useEffect(() => {
+    setCopiedName(false);
+  }, [row?.nodeId]);
+
+  // Keyboard Up/Down navigation between nodes while drawer is open
+  useEffect(() => {
+    if (!open || (!onPrevNode && !onNextNode)) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === "ArrowUp" && onPrevNode) {
+        e.preventDefault();
+        onPrevNode();
+      } else if (e.key === "ArrowDown" && onNextNode) {
+        e.preventDefault();
+        onNextNode();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onPrevNode, onNextNode]);
+
+  const showNodePager =
+    typeof nodeIndex === "number" &&
+    typeof totalNodes === "number" &&
+    totalNodes > 1 &&
+    (Boolean(onPrevNode) || Boolean(onNextNode));
   const { download: downloadMeas, upload: uploadMeas } = useMemo(
     () =>
       row
@@ -119,9 +179,59 @@ export function NodeDiagnosticDrawer({
       title={
         row ? (
           <div className="flex flex-col gap-1.5">
-            <span className="break-words text-[15px] font-semibold text-[var(--ink)]">
-              {row.name}
-            </span>
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span className="break-words text-[15px] font-semibold text-[var(--ink)]">
+                  <FlagText text={row.name} size="md" />
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = await copyText(row.name);
+                    if (ok) {
+                      setCopiedName(true);
+                      window.setTimeout(() => setCopiedName(false), 1500);
+                    }
+                  }}
+                  title={copiedName ? t("已复制节点名") : t("复制节点名")}
+                  aria-label={t("复制节点名")}
+                  className="btn-ghost inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--muted)] hover:text-[var(--ink)]"
+                >
+                  {copiedName ? (
+                    <Check className="h-3.5 w-3.5 text-[var(--ok)]" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+              {showNodePager && (
+                <div className="flex shrink-0 items-center gap-1 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/70 p-0.5 text-[11px] font-mono tabular-nums text-[var(--muted)]">
+                  <button
+                    type="button"
+                    disabled={!onPrevNode}
+                    onClick={onPrevNode}
+                    title={`${t("上一个节点")} (↑)`}
+                    aria-label={t("上一个节点")}
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-[var(--surface)] hover:text-[var(--ink)] disabled:opacity-35"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <span className="px-1 text-[10.5px] font-semibold text-[var(--ink-2)]">
+                    {(nodeIndex ?? 0) + 1}/{totalNodes}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!onNextNode}
+                    onClick={onNextNode}
+                    title={`${t("下一个节点")} (↓)`}
+                    aria-label={t("下一个节点")}
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-[var(--surface)] hover:text-[var(--ink)] disabled:opacity-35"
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
             <div className="flex flex-wrap items-center gap-1.5">
               {row.protocol && (
                 <Badge tone="neutral">{row.protocol.toUpperCase()}</Badge>
@@ -209,11 +319,14 @@ export function NodeDiagnosticDrawer({
                     <div className="mt-1 space-y-1">
                       {row.entrances.map((ent, idx) => {
                         const info = formatNetworkSummary(ent, lang);
+                        const flagCode = parseFlagCode(ent.country || info.flag);
                         return (
                           <div key={idx} className="text-xs leading-snug text-[var(--ink)]">
-                            <div className="font-medium">
-                              {info.flag ? `${info.flag} ` : ""}
-                              {info.region || info.label}
+                            <div className="inline-flex items-center gap-1.5 font-medium">
+                              {flagCode && <FlagSprite code={flagCode} size="sm" />}
+                              <span>
+                                <FlagText text={info.region || info.label} size="sm" />
+                              </span>
                             </div>
                             <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 font-mono text-[11px] text-[var(--muted)]">
                               {info.ip && <span>{info.ip}</span>}
@@ -243,9 +356,16 @@ export function NodeDiagnosticDrawer({
                   </div>
                   {exitSummary ? (
                     <div className="mt-1 text-xs leading-snug text-[var(--ink)]">
-                      <div className="font-medium">
-                        {exitSummary.flag ? `${exitSummary.flag} ` : ""}
-                        {exitSummary.region || exitSummary.label}
+                      <div className="inline-flex items-center gap-1.5 font-medium">
+                        {parseFlagCode(row.exitNetwork?.country || exitSummary.flag) && (
+                          <FlagSprite
+                            code={row.exitNetwork?.country || exitSummary.flag}
+                            size="sm"
+                          />
+                        )}
+                        <span>
+                          <FlagText text={exitSummary.region || exitSummary.label} size="sm" />
+                        </span>
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 font-mono text-[11px] text-[var(--muted)]">
                         {exitSummary.ip && <span>{exitSummary.ip}</span>}

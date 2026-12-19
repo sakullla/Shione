@@ -7,8 +7,10 @@ import React, {
 } from "react";
 import { ArrowRight, ChevronDown, ChevronUp, GitBranch } from "lucide-react";
 import { t } from "@/i18n";
+import { FlagSprite, FlagText } from "@/components/FlagText";
 import { PagedList } from "@/components/PagedList";
 import { Badge, Card, SearchInput } from "@/components/ui";
+import { parseFlagCode } from "@/lib/flags";
 import type {
   TopologyEntryGroup,
   TopologyFlowSummary,
@@ -46,7 +48,9 @@ function NodeChip({
       className="group/chip inline-flex max-w-full items-center gap-1.5 rounded-md border border-[var(--line)] bg-[var(--surface)] px-2 py-1 text-left text-[11px] font-medium text-[var(--ink-2)] transition-all hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-ink)]"
     >
       <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${nodeDotClass(node)}`} />
-      <span className="max-w-[165px] truncate">{node.name}</span>
+      <span className="max-w-[165px] truncate">
+        <FlagText text={node.name} size="xs" />
+      </span>
       {Number.isFinite(node.minLatency) && (
         <span className="shrink-0 font-mono text-[10px] text-[var(--muted)] tabular-nums group-hover/chip:text-[var(--brand-ink)]">
           {Math.round(node.minLatency)}ms
@@ -144,10 +148,14 @@ function EntryFlowRow({
                 {group.totalNodes} {t("节点")}
               </Badge>
             </div>
-            <div className="mt-1.5 flex items-start gap-1.5 text-xs font-semibold leading-snug text-[var(--ink)]">
-              {group.flag && <span className="shrink-0">{group.flag}</span>}
+            <div className="mt-1.5 flex items-center gap-1.5 text-xs font-semibold leading-snug text-[var(--ink)]">
+              {parseFlagCode(group.flag) ? (
+                <FlagSprite code={group.flag} size="sm" />
+              ) : (
+                group.flag && <span className="shrink-0">{group.flag}</span>
+              )}
               <span className="break-words">
-                {group.region || group.label}
+                <FlagText text={group.region || group.label} size="sm" />
               </span>
             </div>
             {(group.asn || group.organization) && (
@@ -263,9 +271,13 @@ function EntryFlowRow({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
-                    {ex.flag && <span>{ex.flag}</span>}
+                    {parseFlagCode(ex.flag) ? (
+                      <FlagSprite code={ex.flag} size="sm" />
+                    ) : (
+                      ex.flag && <span>{ex.flag}</span>
+                    )}
                     <span className="font-semibold text-[var(--ink)]">
-                      {ex.region || ex.label}
+                      <FlagText text={ex.region || ex.label} size="sm" />
                     </span>
                     {ex.asn && (
                       <span className="rounded bg-[var(--surface-2)] px-1.5 py-px font-mono text-[10px] text-[var(--muted)]">
@@ -342,7 +354,7 @@ function EntryFlowRow({
               {t("入口")} #{index + 1}
             </div>
             <div className="mt-0.5 text-xs font-semibold text-[var(--ink)]">
-              {group.label}
+              <FlagText text={group.label} size="sm" />
             </div>
           </div>
           <Badge tone="neutral" className="tabular-nums">

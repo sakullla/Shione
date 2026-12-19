@@ -16,7 +16,6 @@ import {
   Zap,
 } from "lucide-react";
 import { t } from "@/i18n";
-import { StarGlint } from "@/components/AnimeVisuals";
 import { PagedList } from "@/components/PagedList";
 import { Badge, SearchInput } from "@/components/ui";
 import type { ItemAvailability } from "@/lib/itemAvailability";
@@ -132,9 +131,42 @@ export function TestItemsBar({
 }: TestItemsBarProps) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [itemSearch, setItemSearch] = useState("");
+  const [tagsExpanded, setTagsExpanded] = useState(false);
   const unavailableSet = useMemo(
     () => new Set(unavailableSelected),
     [unavailableSelected]
+  );
+
+  // When loaded from space defaults without an explicit preset click, highlight
+  // the quick preset whose item set matches selectedItems identically so the
+  // user gets instant visual confirmation of what is currently active.
+  const effectiveActivePresetId = useMemo(() => {
+    if (activePresetId) return activePresetId;
+    if (editingRuleId || selectedItems.length === 0) return "";
+    const selSet = new Set(selectedItems);
+    for (const preset of quickPresets) {
+      const pItems = preset.items ?? [];
+      if (
+        pItems.length === selSet.size &&
+        pItems.every((id) => selSet.has(id))
+      ) {
+        return preset.id;
+      }
+    }
+    return "";
+  }, [activePresetId, editingRuleId, quickPresets, selectedItems]);
+
+  const MAX_COLLAPSED_TAGS = 10;
+  const visibleSelectedTags = useMemo(
+    () =>
+      tagsExpanded || selectedItems.length <= MAX_COLLAPSED_TAGS
+        ? selectedItems
+        : selectedItems.slice(0, MAX_COLLAPSED_TAGS),
+    [selectedItems, tagsExpanded]
+  );
+  const hiddenTagCount = Math.max(
+    0,
+    selectedItems.length - visibleSelectedTags.length
   );
 
   const groupedItems = useMemo(() => {
@@ -214,21 +246,23 @@ export function TestItemsBar({
         </div>
       </div>
 
-      {/* Row 2: Color-Coded Modern Anime Scenario Preset Cards */}
+      {/* Row 2: Color-Coded Modern Scenario Preset Cards (balanced 3x2 for 6 presets) */}
       {quickPresets.length > 0 && (
         <div
           className={`grid grid-cols-2 gap-2.5 ${
-            quickPresets.length === 5
-              ? "sm:grid-cols-3 xl:grid-cols-5"
-              : quickPresets.length >= 4
-                ? "sm:grid-cols-4"
-                : quickPresets.length === 3
-                  ? "sm:grid-cols-3"
-                  : "sm:grid-cols-2"
+            quickPresets.length === 6
+              ? "sm:grid-cols-3"
+              : quickPresets.length === 5
+                ? "sm:grid-cols-3 xl:grid-cols-5"
+                : quickPresets.length >= 4
+                  ? "sm:grid-cols-4"
+                  : quickPresets.length === 3
+                    ? "sm:grid-cols-3"
+                    : "sm:grid-cols-2"
           }`}
         >
           {quickPresets.map((preset) => {
-            const active = activePresetId === preset.id;
+            const active = effectiveActivePresetId === preset.id;
             const accent = presetAccent(preset.id);
             return (
               <button
@@ -240,14 +274,14 @@ export function TestItemsBar({
                 className={`group relative flex flex-col items-start gap-2 overflow-hidden rounded-2xl border p-3.5 text-left transition-all duration-150 ${
                   active
                     ? "border-[var(--brand)] bg-[var(--brand-soft)] shadow-[0_6px_18px_-8px_var(--brand-glow)] ring-1 ring-inset ring-[var(--brand-line)]"
-                    : "border-[var(--line)] bg-[var(--surface-2)]/40 hover:-translate-y-0.5 hover:border-[var(--brand-line)] hover:bg-[var(--surface)] hover:shadow-[var(--shadow-sm)]"
+                    : "border-[var(--line)] bg-[var(--surface-2)]/38 hover:-translate-y-0.5 hover:border-[var(--brand-line)] hover:bg-[var(--surface)] hover:shadow-[var(--shadow-sm)]"
                 }`}
               >
-                {/* Top color-coded prism stripe */}
+                {/* Top color-coded accent bar: prominent when active, subtle reveal on hover */}
                 <span
                   aria-hidden="true"
-                  className={`absolute inset-x-0 top-0 h-[2.5px] bg-gradient-to-r ${accent.bar} transition-opacity ${
-                    active ? "opacity-100" : "opacity-35 group-hover:opacity-85"
+                  className={`absolute inset-x-0 top-0 h-[2.5px] bg-gradient-to-r ${accent.bar} transition-opacity duration-150 ${
+                    active ? "opacity-100" : "opacity-0 group-hover:opacity-75"
                   }`}
                 />
 
@@ -263,7 +297,7 @@ export function TestItemsBar({
                   </span>
                   <div className="flex items-center gap-1">
                     {active && (
-                      <StarGlint className="h-3 w-3 text-[var(--brand)]" />
+                      <Check className="h-3.5 w-3.5 text-[var(--brand)]" />
                     )}
                     <span
                       className={`rounded-full px-2 py-0.5 font-mono text-[10.5px] font-bold tabular-nums ${
@@ -286,7 +320,7 @@ export function TestItemsBar({
                     {preset.name}
                   </div>
                   {preset.description && (
-                    <div className="mt-0.5 line-clamp-1 text-[11px] text-[var(--muted)]">
+                    <div className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-[var(--muted)]">
                       {preset.description}
                     </div>
                   )}
@@ -339,41 +373,61 @@ export function TestItemsBar({
         </div>
       )}
 
-      {/* Row 3: Selected Test Item Tags (scannable pill strip) */}
+      {/* Row 3: Selected Test Item Tags (collapsible scannable pill strip) */}
       <div className="mt-3.5 flex flex-wrap items-center gap-1.5">
         {selectedItems.length === 0 ? (
           <span className="text-xs font-medium text-[var(--warn)]">
             {t("尚未选择检测项，请点击上方预设或「自选检测项」勾选。")}
           </span>
         ) : (
-          selectedItems.map((id) => {
-            const item = itemsById.get(id);
-            const label = item?.label || id;
-            const isUnavailable = unavailableSet.has(id);
-            return (
-              <span
-                key={id}
-                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
-                  isUnavailable
-                    ? "border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]"
-                    : "border-[var(--line)] bg-[var(--surface-2)]/80 text-[var(--ink-2)]"
-                }`}
+          <>
+            {visibleSelectedTags.map((id) => {
+              const item = itemsById.get(id);
+              const label = item?.label || id;
+              const isUnavailable = unavailableSet.has(id);
+              return (
+                <span
+                  key={id}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
+                    isUnavailable
+                      ? "border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]"
+                      : "border-[var(--line)] bg-[var(--surface-2)]/80 text-[var(--ink-2)]"
+                  }`}
+                >
+                  {isUnavailable && <AlertTriangle className="h-3 w-3 shrink-0" />}
+                  <span>{label}</span>
+                  {item && (
+                    <button
+                      type="button"
+                      aria-label={t("移除 {0}", label)}
+                      onClick={() => onToggleItem(item, true)}
+                      className="ml-0.5 rounded-full p-0.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-3)] hover:text-[var(--ink)]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </span>
+              );
+            })}
+            {hiddenTagCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setTagsExpanded(true)}
+                className="inline-flex items-center gap-1 rounded-full border border-dashed border-[var(--line-strong)] bg-[var(--surface)] px-2.5 py-0.5 text-xs font-semibold text-[var(--brand-ink)] transition-colors hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)]"
               >
-                {isUnavailable && <AlertTriangle className="h-3 w-3 shrink-0" />}
-                <span>{label}</span>
-                {item && (
-                  <button
-                    type="button"
-                    aria-label={t("移除 {0}", label)}
-                    onClick={() => onToggleItem(item, true)}
-                    className="ml-0.5 rounded-full p-0.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-3)] hover:text-[var(--ink)]"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-              </span>
-            );
-          })
+                +{hiddenTagCount} {t("展开全部")}
+              </button>
+            )}
+            {tagsExpanded && selectedItems.length > MAX_COLLAPSED_TAGS && (
+              <button
+                type="button"
+                onClick={() => setTagsExpanded(false)}
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--line)] px-2.5 py-0.5 text-xs font-medium text-[var(--muted)] transition-colors hover:text-[var(--ink)]"
+              >
+                {t("收起")}
+              </button>
+            )}
+          </>
         )}
 
         {unavailableSelected.length > 0 && (

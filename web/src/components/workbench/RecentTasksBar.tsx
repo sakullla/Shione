@@ -142,6 +142,21 @@ export function RecentTasksBar({
                           · {task.progress.nodes_total} {t("节点")}
                         </span>
                       ) : null}
+                      {(() => {
+                        const bNames = (task.backends || [])
+                          .map((id) => task.backend_names?.[id] || id)
+                          .filter(Boolean);
+                        if (bNames.length === 0) return null;
+                        const label =
+                          bNames.length > 1
+                            ? `${bNames[0]} +${bNames.length - 1}`
+                            : bNames[0];
+                        return (
+                          <span className="max-w-[112px] truncate text-[var(--ink-2)]/80">
+                            · {label}
+                          </span>
+                        );
+                      })()}
                     </div>
                   </div>
                 </a>

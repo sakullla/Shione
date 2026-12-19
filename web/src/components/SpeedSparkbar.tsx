@@ -27,6 +27,8 @@ export interface SpeedSparkbarProps {
   scaleMaxMbps?: number;
   compact?: boolean;
   interactive?: boolean;
+  /** Flip hover tooltip below the waveform (e.g. first table row) to prevent clipping. */
+  tooltipPlacement?: "top" | "bottom";
   className?: string;
 }
 
@@ -89,6 +91,7 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
   scaleMaxMbps,
   compact = false,
   interactive = !compact,
+  tooltipPlacement = "top",
   className = "",
 }: SpeedSparkbarProps) {
   const uid = useId().replace(/:/g, "");
@@ -189,9 +192,12 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
         : `${t("平均")} ${formatSpeed(data.avgMbps, speedUnit)}`;
     const fillId = `sp-flat-${uid}`;
 
+    const tooltipPosClass =
+      tooltipPlacement === "bottom" ? "top-full mt-1.5" : "bottom-full mb-1.5";
+
     return (
       <div
-        className={`relative inline-flex select-none items-center overflow-hidden rounded-lg border border-[var(--line)]/80 bg-[var(--surface-2)]/45 ${
+        className={`relative inline-flex select-none items-center rounded-lg border border-[var(--line)]/80 bg-[var(--surface-2)]/45 ${
           compact ? "h-[30px] w-full" : "h-[28px] w-[124px]"
         } ${interactive ? "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]" : ""} ${className}`}
         tabIndex={interactive ? 0 : undefined}
@@ -206,7 +212,7 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
         <svg
           viewBox={`0 0 ${svgW} ${svgH}`}
           preserveAspectRatio="none"
-          className="h-full w-full"
+          className="h-full w-full overflow-hidden rounded-[7px]"
           aria-hidden="true"
         >
           <defs>
@@ -234,7 +240,9 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
         </svg>
 
         {isHovered && (
-          <div className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-lg border border-[var(--line-strong)] bg-[var(--surface-elevated)] px-2 py-1 text-[11px] font-medium text-[var(--ink)] shadow-[var(--shadow-md)] tabular-nums">
+          <div
+            className={`pointer-events-none absolute left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-lg border border-[var(--line-strong)] bg-[var(--surface-elevated)] px-2 py-1 text-[11px] font-medium text-[var(--ink)] shadow-[var(--shadow-md)] tabular-nums ${tooltipPosClass}`}
+          >
             {singleLabel}
           </div>
         )}
@@ -429,7 +437,11 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
       )}
 
       {interactive && activePoint && (
-        <div className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-lg border border-[var(--line-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink)] shadow-[var(--shadow-md)] tabular-nums">
+        <div
+          className={`pointer-events-none absolute left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-lg border border-[var(--line-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink)] shadow-[var(--shadow-md)] tabular-nums ${
+            tooltipPlacement === "bottom" ? "top-full mt-1.5" : "bottom-full mb-1.5"
+          }`}
+        >
           <span className="font-semibold text-[var(--muted)]">
             {activePoint.sec}s
           </span>

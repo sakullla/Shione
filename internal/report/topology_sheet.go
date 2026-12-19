@@ -289,6 +289,11 @@ func topologyRowsLang(v model.ReportView, lang string, maskIP bool) ([]entryGrou
 		if cmp := compareEntryRef(a.entry, b.entry); cmp != 0 {
 			return cmp < 0
 		}
+		aUnknown := strings.TrimSpace(a.network.Country) == ""
+		bUnknown := strings.TrimSpace(b.network.Country) == ""
+		if aUnknown != bUnknown {
+			return !aUnknown
+		}
 		if a.network.Country != b.network.Country {
 			return a.network.Country < b.network.Country
 		}
@@ -711,7 +716,11 @@ func prepareTopology(face *fontFace, v model.ReportView, opts Options) preparedT
 				totalNodeLines += len(wl)
 			}
 			nodeGap := max(0, len(rg.nodes)-1) * 3
-			rh = max(rh, totalNodeLines*17+nodeGap+14)
+			padY := 14
+			if len(rg.nodes) > 1 {
+				padY = 16
+			}
+			rh = max(rh, totalNodeLines*17+nodeGap+padY)
 			sec.rows = append(sec.rows, topoExitRow{
 				vals:      rg.vals,
 				lines:     lines,
@@ -1187,13 +1196,13 @@ func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW
 						px := cx + (cw-pw)/2
 						py := top + (h-ph)/2
 						if multiNode {
-							py = top + 7
+							py = top + 8
 						}
 						c.roundRectBorder(px, py, pw, ph, 4, pal.badgeNeutral.bg, pal.badgeNeutral.border)
 						c.textCenterMidW(px, pw, py, ph, 11, weightMedium, val, pal.badgeNeutral.fg)
 					} else if len(lines) == 1 {
 						if multiNode {
-							c.textCenterMidW(cx, cw, top+7, 18, 12, wt, lines[0], pal.subtle)
+							c.textCenterMidW(cx, cw, top+8, 18, 12, wt, lines[0], pal.subtle)
 						} else {
 							c.textCenterMidW(cx, cw, top, h, 12, wt, lines[0], pal.subtle)
 						}
@@ -1211,7 +1220,7 @@ func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW
 				}
 				if len(lines) == 1 {
 					if multiNode {
-						c.textMidW(cx+10, top+7, 18, 12, wt, lines[0], colInk)
+						c.textMidW(cx+10, top+8, 18, 12, wt, lines[0], colInk)
 					} else {
 						c.textMidW(cx+10, top, h, 12, wt, lines[0], colInk)
 					}
@@ -1235,7 +1244,7 @@ func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW
 			blockH := totalLines*17 + nodeGap
 			ny := top + (h-blockH)/2
 			if multiNode {
-				ny = top + 7
+				ny = top + 8
 				// Subtle vertical guide rail marks grouped nodes while keeping all flags flush-aligned.
 				railH := max(12, blockH-2)
 				c.roundRect(cx+6, ny+1, 2, railH, 1, blendRGBA(pal.surface, pal.accent, 0.55))

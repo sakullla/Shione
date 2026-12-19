@@ -265,10 +265,16 @@
     content: "";
     position: absolute;
     pointer-events: none;
-    width: 10px;
-    height: 10px;
+    width: 9px;
+    height: 9px;
     z-index: 2;
+    opacity: 0.42;
     transition: opacity 0.2s ease, border-color 0.2s ease;
+  }
+
+  .hud-frame:hover::before,
+  .hud-frame:hover::after {
+    opacity: 0.82;
   }
 
   .hud-frame::before {
@@ -285,6 +291,15 @@
     border-right: 1.5px solid var(--hud-corner);
     border-bottom: 1.5px solid var(--hud-corner);
     border-bottom-right-radius: 4px;
+  }
+
+  /* Soft right-edge drop shadow on sticky first table column during horizontal scroll */
+  .sticky-col-shadow {
+    box-shadow: 6px 0 12px -8px rgba(15, 27, 56, 0.22);
+  }
+
+  :root[data-theme="dark"] .sticky-col-shadow {
+    box-shadow: 8px 0 16px -8px rgba(0, 0, 0, 0.55);
   }
 
   /* Signature iridescent top prism hairline */

@@ -733,3 +733,73 @@ func TestPolishVisualInvariants(t *testing.T) {
 		t.Errorf("expected passive entrance notes to omit entry column, got entry width=%d", ml.entry)
 	}
 }
+
+func TestUltraWideExitSingleLineAndTopologyUnknownSortLast(t *testing.T) {
+	face, err := loadedFont()
+	if err != nil {
+		t.Fatalf("load font: %v", err)
+	}
+
+	// 1. Ultra-wide unlock matrix keeps "🇸🇬 新加坡 · AS49304" on one crisp line.
+	metrics := []model.MetricView{
+		{ItemID: "latency.tcp", Label: "TCP 延迟", Status: model.StatusSuccess, Unit: model.UnitMillisecond, HasValue: true, Value: 46},
+		{ItemID: "topology.exit_ip", Label: "出口", Status: model.StatusSuccess, HasText: true, Text: "🇸🇬 新加坡 · AS49304", Network: &netinfo.Network{Country: "SG", ASN: 49304}},
+	}
+	for i := 0; i < 12; i++ {
+		metrics = append(metrics, model.MetricView{
+			ItemID:         fmt.Sprintf("service.svc%d", i),
+			Label:          fmt.Sprintf("Service%d", i),
+			Status:         model.StatusSuccess,
+			Summary:        "解锁 🇺🇸 US",
+			UnlockRelation: model.UnlockRelationCrossRegion,
+			ServiceRegion:  "US",
+			ExitRegion:     "SG",
+		})
+	}
+	wideView := model.ReportView{
+		Title: "汐音测试报告",
+		Nodes: []model.NodeView{
+			{NodeID: "n1", Name: "SG-TEST-02-2.0倍率", Protocol: "ANYTLS", Metrics: metrics},
+		},
+	}
+	opts := Options{Lang: model.ReportLangZH}
+	ml := sizeMatrix(face, wideView, opts)
+	pm := ml.prepare(face, wideView, false, opts)
+	if len(pm.rows) != 1 || len(pm.rows[0].cells) < 2 {
+		t.Fatalf("unexpected matrix rows: %+v", pm.rows)
+	}
+	if len(pm.rows[0].cells[1]) != 1 {
+		t.Errorf("exit column wrapped awkwardly into %d lines: %v (col width=%d)", len(pm.rows[0].cells[1]), pm.rows[0].cells[1], ml.cols[1].width)
+	}
+
+	// 2. Topology sheet sorts unresolved/unknown exit rows after resolved countries within an entry group.
+	entryNet := netinfo.Network{Country: "CN", ASN: 58466, Organization: "CHINANET", Family: "IPv4", CIDR: "116.63.90.0/24"}
+	topoView := model.ReportView{
+		Title: "汐音 · 节点拓扑分析",
+		Nodes: []model.NodeView{
+			{
+				NodeID:  "n-unknown",
+				Name:    "NZ-Timeout",
+				Entries: []netinfo.Network{entryNet},
+				Metrics: []model.MetricView{
+					{ItemID: "topology.exit_ip", Label: "出口", Status: model.StatusTimeout, Reason: "出口回显请求超时"},
+				},
+			},
+			{
+				NodeID:  "n-hk",
+				Name:    "HK-01",
+				Entries: []netinfo.Network{entryNet},
+				Metrics: []model.MetricView{
+					{ItemID: "topology.exit_ip", Label: "出口", Status: model.StatusSuccess, Network: &netinfo.Network{Country: "HK", ASN: 41378, Organization: "Kirino LLC", Family: "IPv4", CIDR: "212.107.28.0/24"}},
+				},
+			},
+		},
+	}
+	_, exits, _ := topologyRowsLang(topoView, model.ReportLangZH, true)
+	if len(exits) != 2 {
+		t.Fatalf("got %d exits, want 2", len(exits))
+	}
+	if exits[0].network.Country != "HK" || exits[1].network.Country != "" {
+		t.Errorf("expected resolved exit HK first and unknown last, got [%q, %q]", exits[0].network.Country, exits[1].network.Country)
+	}
+}
