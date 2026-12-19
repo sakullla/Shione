@@ -5,11 +5,13 @@ import {
   ChevronRight,
   Clock,
   Columns3,
+  Globe,
   History,
   Hourglass,
   Loader2,
   RefreshCw,
   RotateCcw,
+  Route,
   Shield,
   Square,
   Trash2,
@@ -37,10 +39,27 @@ import {
   SegmentedControl,
   Skeleton,
 } from "@/components/ui";
-import { diagnosticReviewLink } from "@/lib/diagnostics";
+import {
+  diagnosticLabels,
+  diagnosticReviewLink,
+  isDiagnosticMode,
+  routeSides,
+  type DiagnosticMode,
+} from "@/lib/diagnostics";
 import type { TaskStatus } from "@/types/api";
 
 type HistoryFilter = "all" | "running" | "completed" | "issues";
+type HistoryTypeFilter = "all" | "regular" | "diagnostic";
+
+function diagnosticModeIcon(mode: DiagnosticMode) {
+  if (routeSides(mode).length > 0) {
+    return <Route className="h-3 w-3 shrink-0" />;
+  }
+  if (mode === "http_timing") {
+    return <Globe className="h-3 w-3 shrink-0" />;
+  }
+  return <Activity className="h-3 w-3 shrink-0" />;
+}
 
 function formatDurationMs(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return "";
@@ -118,6 +137,7 @@ function statusDotClass(state?: string): string {
 export interface HistoryBookmark {
   query: string;
   filter: HistoryFilter;
+  typeFilter?: HistoryTypeFilter;
   selected: string[];
   offset: number;
   page: number;
@@ -138,17 +158,19 @@ export function HistoryPage({ bookmark }: {
   const [tasks, setTasks] = useState<TaskStatus[]>([]);
   const [query, setQuery] = useState(initialBookmark.current?.query ?? "");
   const [stateFilter, setStateFilter] = useState<HistoryFilter>(initialBookmark.current?.filter ?? "all");
+  const [typeFilter, setTypeFilter] = useState<HistoryTypeFilter>(initialBookmark.current?.typeFilter ?? "all");
   const [selected, setSelected] = useState<Set<string>>(() => new Set(initialBookmark.current?.selected));
   const [busyId, setBusyId] = useState<string>("");
   const [batchBusy, setBatchBusy] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const latest = useRef({ query, stateFilter, selected });
-  latest.current = { query, stateFilter, selected };
+  const latest = useRef({ query, stateFilter, typeFilter, selected });
+  latest.current = { query, stateFilter, typeFilter, selected };
   useLayoutEffect(() => () => {
     const current = latest.current;
     bookmark.current = {
       query: current.query, filter: current.stateFilter,
+      typeFilter: current.typeFilter,
       selected: Array.from(current.selected), page: page.current, offset: window.scrollY,
     };
   }, [bookmark]);
@@ -239,12 +261,25 @@ export function HistoryPage({ bookmark }: {
     };
   }, [hasActiveTasks, loadTasks]);
 
-  // Real-time counts per status category
+  // Real-time counts per task type & status category
+  const typeCounts = useMemo(() => {
+    let regular = 0;
+    let diagnostic = 0;
+    for (const item of tasks) {
+      if (isDiagnosticMode(item.diagnostic_mode)) diagnostic++;
+      else regular++;
+    }
+    return { all: tasks.length, regular, diagnostic };
+  }, [tasks]);
+
   const statusCounts = useMemo(() => {
     let running = 0;
     let completed = 0;
     let issues = 0;
     for (const item of tasks) {
+      const isDiag = isDiagnosticMode(item.diagnostic_mode);
+      if (typeFilter === "regular" && isDiag) continue;
+      if (typeFilter === "diagnostic" && !isDiag) continue;
       if (!isTerminalState(item.state)) {
         running++;
       } else if (item.state === "completed") {
@@ -253,12 +288,15 @@ export function HistoryPage({ bookmark }: {
         issues++;
       }
     }
-    return { all: tasks.length, running, completed, issues };
-  }, [tasks]);
+    return { all: running + completed + issues, running, completed, issues };
+  }, [tasks, typeFilter]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return tasks.filter((item) => {
+      const isDiag = isDiagnosticMode(item.diagnostic_mode);
+      if (typeFilter === "regular" && isDiag) return false;
+      if (typeFilter === "diagnostic" && !isDiag) return false;
       if (stateFilter === "running" && isTerminalState(item.state))
         return false;
       if (stateFilter === "completed" && item.state !== "completed")
@@ -269,10 +307,13 @@ export function HistoryPage({ bookmark }: {
       )
         return false;
       if (!q) return true;
+      const diagLabel = isDiag ? t(diagnosticLabels[item.diagnostic_mode!]) : "";
       const hay = [
         item.title,
         item.source_label,
         item.report_number ? `#${item.report_number}` : "",
+        diagLabel,
+        item.diagnostic_mode || "",
         ...(item.item_labels || []),
         ...(item.backends || []).map((id) => item.backend_names?.[id] || id),
         formatDateTime(item.created_at),
@@ -281,7 +322,7 @@ export function HistoryPage({ bookmark }: {
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [tasks, query, stateFilter, lang]);
+  }, [tasks, query, stateFilter, typeFilter, lang]);
 
   const deletableVisible = useMemo(
     () => filtered.filter((x) => isTerminalState(x.state)),
@@ -458,6 +499,29 @@ export function HistoryPage({ bookmark }: {
           />
 
           <div className="max-w-full overflow-x-auto">
+            <SegmentedControl<HistoryTypeFilter>
+              ariaLabel={t("测试类型筛选")}
+              className="max-sm:grid max-sm:w-full max-sm:grid-cols-3 max-sm:[&>button]:min-h-9"
+              size="sm"
+              value={typeFilter}
+              onChange={value => { page.current = 0; setTypeFilter(value); }}
+              options={[
+                { value: "all", label: t("全部"), badge: typeCounts.all },
+                {
+                  value: "regular",
+                  label: t("普通测速"),
+                  badge: typeCounts.regular,
+                },
+                {
+                  value: "diagnostic",
+                  label: t("高级诊断"),
+                  badge: typeCounts.diagnostic,
+                },
+              ]}
+            />
+          </div>
+
+          <div className="max-w-full overflow-x-auto">
             <SegmentedControl<HistoryFilter>
               ariaLabel={t("任务状态筛选")}
               className="max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:[&>button]:min-h-9"
@@ -547,12 +611,13 @@ export function HistoryPage({ bookmark }: {
           icon={<History className="h-5 w-5" />}
           title={t("暂无匹配的测试记录")}
           action={
-            query || stateFilter !== "all" ? (
+            query || stateFilter !== "all" || typeFilter !== "all" ? (
               <button
                 type="button"
                 onClick={() => {
                   setQuery("");
                   setStateFilter("all");
+                  setTypeFilter("all");
                 }}
                 className="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium"
               >
@@ -597,7 +662,7 @@ export function HistoryPage({ bookmark }: {
           </div>
 
           <PagedList
-            key={JSON.stringify([activeGroup, query, stateFilter])}
+            key={JSON.stringify([activeGroup, query, stateFilter, typeFilter])}
             items={filtered}
             pageSize={25}
             initialPage={page.current}
@@ -690,6 +755,18 @@ export function HistoryPage({ bookmark }: {
                                 #{task.report_number}
                               </span>
                             ) : null}
+                            {isDiagnosticMode(task.diagnostic_mode) && (
+                              <Badge
+                                tone={
+                                  routeSides(task.diagnostic_mode).length > 0
+                                    ? "brand"
+                                    : "info"
+                                }
+                              >
+                                {diagnosticModeIcon(task.diagnostic_mode)}
+                                <span>{t(diagnosticLabels[task.diagnostic_mode])}</span>
+                              </Badge>
+                            )}
                             <Badge tone={statusTone(task.state)}>
                               {statusLabel(task.state)}
                               {!terminal &&
@@ -812,9 +889,13 @@ export function HistoryPage({ bookmark }: {
 
                         <div className="col-start-2 flex shrink-0 items-center justify-end gap-1 self-center">
                           {terminal && reviewLink && (
-                            <a href={reviewLink} aria-label={t("重新诊断")}
-                              className="btn-ghost rounded-lg px-1.5 py-2 text-xs font-semibold text-[var(--brand-ink)]">
-                              {t("重新诊断")}
+                            <a
+                              href={reviewLink}
+                              aria-label={t("重新诊断")}
+                              className="inline-flex items-center gap-1 rounded-xl border border-[var(--brand-line)] bg-[var(--brand-soft)]/70 px-2.5 py-1.5 text-xs font-semibold text-[var(--brand-ink)] transition-colors hover:bg-[var(--brand-soft)]"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              <span>{t("重新诊断")}</span>
                             </a>
                           )}
                           {terminal && !task.diagnostic_mode && !task.ephemeral && (

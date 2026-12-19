@@ -16,7 +16,9 @@ import {
   EyeOff,
   Gauge,
   Loader2,
+  Network,
   Plus,
+  Radar,
   RefreshCw,
   Server,
   Trash2,
@@ -1145,6 +1147,13 @@ export function AdminBackends({
             <div className="divide-y divide-[var(--line)]">
               {pagedBackends.items.map((b) => {
               const probe = probeResults[b.id];
+              const diag = b.diagnostic_summary;
+              const diagSpec =
+                diag?.enabled && diag.family && diag.protocol
+                  ? `IPv${diag.family} ${diag.protocol.toUpperCase()}${
+                      diag.protocol !== "icmp" && diag.port ? `:${diag.port}` : ""
+                    }`
+                  : "";
               const kernelLabel =
                 b.kernel && (b.kernel.name || b.kernel.version)
                   ? [b.kernel.name, b.kernel.version].filter(Boolean).join(" ")
@@ -1262,6 +1271,14 @@ export function AdminBackends({
                         {b.legacy_agent && (
                           <Badge tone="warn">{t("建议迁移")}</Badge>
                         )}
+                        {diag?.enabled ? (
+                          <Badge tone="brand">
+                            <Radar className="h-3 w-3" />
+                            {t("高级测试已启用")}
+                          </Badge>
+                        ) : (
+                          <Badge tone="neutral">{t("高级测试未启用")}</Badge>
+                        )}
                       </div>
 
                       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--muted)]">
@@ -1338,6 +1355,39 @@ export function AdminBackends({
                         )}
                       </div>
 
+                      {/* Diagnostic policy & probe binding summary */}
+                      {diag?.enabled && (
+                        <div className="diag-card-subtle mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl px-3 py-2 text-[11.5px] text-[var(--ink-2)] tabular-nums">
+                          <span className="inline-flex items-center gap-1 font-semibold text-[var(--brand-ink)]">
+                            <Radar className="h-3.5 w-3.5 shrink-0" />
+                            {diag.entry_count > 0
+                              ? t("授权入口 {0} 个", diag.entry_count)
+                              : t("仅应用诊断")}
+                          </span>
+                          {diagSpec && (diag.entry_count > 0 || diag.probe) && (
+                            <span className="rounded-md border border-[var(--diag-border)] bg-[var(--diag-surface)] px-1.5 py-px font-mono text-[10.5px]">
+                              {diagSpec}
+                            </span>
+                          )}
+                          {diag.max_nodes ? (
+                            <span className="text-[var(--muted)]">
+                              {t("上限 {0} 节点", diag.max_nodes)}
+                            </span>
+                          ) : null}
+                          <span className="inline-flex min-w-0 items-center gap-1 text-[var(--muted)]">
+                            <Network className="h-3 w-3 shrink-0" />
+                            {diag.probe ? (
+                              <span className="truncate font-mono text-[11px] text-[var(--ink-2)]">
+                                {diag.probe}
+                                {diag.target ? ` → ${diag.target}` : ""}
+                              </span>
+                            ) : (
+                              <span>{t("未绑定出口探针")}</span>
+                            )}
+                          </span>
+                        </div>
+                      )}
+
                       {/* Failure diagnostic line */}
                       {(failureText || probe?.error) && (
                         <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-[var(--bad-line)] bg-[var(--bad-soft)]/55 px-3 py-2 text-[11.5px] text-[var(--bad)]">
@@ -1388,8 +1438,12 @@ export function AdminBackends({
                         {t("探活")}
                       </button>
 
-                      <button type="button" onClick={() => setDiagnosticBackend(b)}
-                        className="btn-secondary rounded-xl px-3 py-1.5 text-xs font-medium">
+                      <button
+                        type="button"
+                        onClick={() => setDiagnosticBackend(b)}
+                        className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium"
+                      >
+                        <Radar className="h-3.5 w-3.5" />
                         {t("高级测试")}
                       </button>
                       {b.legacy_agent && b.migration && (
@@ -1561,8 +1615,12 @@ export function AdminBackends({
       />
 
       {diagnosticBackend && (
-        <DiagnosticSettings key={diagnosticBackend.id} backend={diagnosticBackend}
-          close={() => setDiagnosticBackend(null)} />
+        <DiagnosticSettings
+          key={diagnosticBackend.id}
+          backend={diagnosticBackend}
+          onSaved={onReload}
+          close={() => setDiagnosticBackend(null)}
+        />
       )}
       <StandardBackendEditModal
         open={stdEditOpen}
