@@ -282,7 +282,13 @@ export function DiagnosticSettings({
   }
 
   function removeEntryToken(target: string) {
-    setEntryTokens((prev) => prev.filter((item) => item !== target));
+    setEntryTokens((prev) =>
+      prev.filter(
+        (item) =>
+          item !== target &&
+          parseDiagnosticEntries(item, policy.family).valid[0] !== target
+      )
+    );
   }
 
   function clearInvalidEntries() {

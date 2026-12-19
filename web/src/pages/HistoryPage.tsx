@@ -501,7 +501,7 @@ export function HistoryPage({ bookmark }: {
           <div className="max-w-full overflow-x-auto">
             <SegmentedControl<HistoryTypeFilter>
               ariaLabel={t("测试类型筛选")}
-              className="max-sm:grid max-sm:w-full max-sm:grid-cols-3 max-sm:[&>button]:min-h-9"
+              className="max-sm:[&>button]:min-h-9"
               size="sm"
               value={typeFilter}
               onChange={value => { page.current = 0; setTypeFilter(value); }}
@@ -524,7 +524,7 @@ export function HistoryPage({ bookmark }: {
           <div className="max-w-full overflow-x-auto">
             <SegmentedControl<HistoryFilter>
               ariaLabel={t("任务状态筛选")}
-              className="max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:[&>button]:min-h-9"
+              className="max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:[&>button]:min-h-9 max-sm:[&>button]:min-w-0 max-sm:[&>button>span:first-child]:truncate"
               size="sm"
               value={stateFilter}
               onChange={value => { page.current = 0; setStateFilter(value); }}

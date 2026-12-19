@@ -49,6 +49,21 @@ export interface RouteQuickSummary {
   incomparableSides: number;
   missingSides: number;
   changedHops: number;
+  destinationChanged: boolean;
+}
+
+function isSegmentDestinationChanged(
+  diff: RouteDiffResult,
+  left?: Segment,
+  right?: Segment
+): boolean {
+  return Boolean(
+    diff.destination?.stateChanged ||
+      diff.destination?.leftRttMs !== diff.destination?.rightRttMs ||
+      diff.destination?.leftLossPct !== diff.destination?.rightLossPct ||
+      left?.destination?.avg_ms !== right?.destination?.avg_ms ||
+      left?.destination?.loss_pct !== right?.destination?.loss_pct
+  );
 }
 
 export function summarizeRouteDiffPair(
@@ -66,6 +81,7 @@ export function summarizeRouteDiffPair(
   let incomparableSides = 0;
   let missingSides = 0;
   let changedHops = 0;
+  let destinationChanged = false;
   for (const side of sides) {
     const left = a?.segments?.find((s) => s.side === side);
     const right = b?.segments?.find((s) => s.side === side);
@@ -73,13 +89,23 @@ export function summarizeRouteDiffPair(
     if (diff.comparable) {
       comparableSides++;
       changedHops += diff.changedCount;
+      if (isSegmentDestinationChanged(diff, left, right)) {
+        destinationChanged = true;
+      }
     } else if (diff.reason === "missing_segment") {
       missingSides++;
     } else {
       incomparableSides++;
     }
   }
-  return { sides, comparableSides, incomparableSides, missingSides, changedHops };
+  return {
+    sides,
+    comparableSides,
+    incomparableSides,
+    missingSides,
+    changedHops,
+    destinationChanged,
+  };
 }
 
 function mismatchReasonLabel(reason: RouteDiffMismatchReason): string {
@@ -430,6 +456,7 @@ function SegmentDiffSection({
   }
 
   const dest = diff.destination;
+  const destChanged = isSegmentDestinationChanged(diff, left, right);
   const visibleRows = onlyChangedHops
     ? diff.rows.filter((r) => r.changed)
     : diff.rows;
@@ -467,7 +494,18 @@ function SegmentDiffSection({
                 {num(right.rounds)}/{num(right.requested_rounds)} {t("轮")}
               </span>
             )}
-            <Badge tone={diff.changedCount > 0 ? "info" : "ok"}>
+            {destChanged && diff.changedCount === 0 && (
+              <Badge tone="info">{t("终点变化")}</Badge>
+            )}
+            <Badge
+              tone={
+                diff.changedCount > 0
+                  ? "info"
+                  : destChanged
+                    ? "neutral"
+                    : "ok"
+              }
+            >
               {t("{0} 个跳号的观测值变化", diff.changedCount)}
             </Badge>
           </div>

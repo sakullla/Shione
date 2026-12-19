@@ -13,6 +13,7 @@ import {
 import {
   RouteDiffPanel,
   summarizeRouteDiffPair,
+  type RouteQuickSummary,
 } from "@/components/report/RouteDiffPanel";
 import { t } from "@/i18n";
 import { useApp } from "@/context/AppContext";
@@ -92,6 +93,46 @@ function diffBadge(kind: TaskCompareDiffKind) {
     default:
       return <Badge tone="neutral">{t("无变化")}</Badge>;
   }
+}
+
+function routeQuickStatus(quick: RouteQuickSummary): {
+  tone: "info" | "warn" | "ok";
+  shortLabel: string;
+  pillLabel: string;
+} {
+  if (quick.changedHops > 0) {
+    return {
+      tone: "info",
+      shortLabel: t("{0} 跳变化", quick.changedHops),
+      pillLabel: t("路由 · {0} 跳变化", quick.changedHops),
+    };
+  }
+  if (quick.destinationChanged) {
+    return {
+      tone: "info",
+      shortLabel: t("终点变化"),
+      pillLabel: t("路由 · 终点变化"),
+    };
+  }
+  if (quick.incomparableSides > 0) {
+    return {
+      tone: "warn",
+      shortLabel: t("条件不匹配"),
+      pillLabel: t("路由 · 条件不匹配"),
+    };
+  }
+  if (quick.missingSides > 0 || quick.comparableSides === 0) {
+    return {
+      tone: "warn",
+      shortLabel: t("缺少同段"),
+      pillLabel: t("路由 · 缺少同段"),
+    };
+  }
+  return {
+    tone: "ok",
+    shortLabel: t("一致"),
+    pillLabel: t("路由 · 一致"),
+  };
 }
 
 function taskOptionLabel(task: TaskStatus): string {
@@ -669,6 +710,7 @@ export function ComparePage({
                           report.backendA,
                           report.backendB
                         );
+                        const quickStatus = routeQuickStatus(quick);
                         return (
                           <button
                             key={row.matchKey}
@@ -684,17 +726,14 @@ export function ComparePage({
                             <span className="max-w-[180px] truncate font-semibold text-[var(--ink)]">
                               <FlagText text={row.name} size="xs" />
                             </span>
-                            {quick.incomparableSides > 0 ? (
-                              <Badge tone="warn">{t("条件不匹配")}</Badge>
-                            ) : quick.missingSides > 0 && quick.comparableSides === 0 ? (
-                              <Badge tone="warn">{t("缺少同段")}</Badge>
-                            ) : quick.changedHops > 0 ? (
-                              <Badge tone="info" className="tabular-nums">
-                                {t("{0} 跳变化", quick.changedHops)}
-                              </Badge>
-                            ) : (
-                              <Badge tone="ok">{t("一致")}</Badge>
-                            )}
+                            <Badge
+                              tone={quickStatus.tone}
+                              className={
+                                quick.changedHops > 0 ? "tabular-nums" : undefined
+                              }
+                            >
+                              {quickStatus.shortLabel}
+                            </Badge>
                           </button>
                         );
                       })}
@@ -858,22 +897,21 @@ export function ComparePage({
                                     report.backendA,
                                     report.backendB
                                   );
-                                  const summaryText =
-                                    quick.incomparableSides > 0
-                                      ? t("路由 · 条件不匹配")
-                                      : quick.missingSides > 0 && quick.comparableSides === 0
-                                        ? t("路由 · 缺少同段")
-                                        : quick.changedHops > 0
-                                          ? t("路由 · {0} 跳变化", quick.changedHops)
-                                          : t("路由 · 一致");
+                                  const quickStatus = routeQuickStatus(quick);
+                                  const pillClass =
+                                    quickStatus.tone === "warn"
+                                      ? "border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)] hover:bg-[var(--warn-soft)]/80"
+                                      : quickStatus.tone === "ok"
+                                        ? "border-[var(--ok-line)] bg-[var(--ok-soft)] text-[var(--ok)] hover:bg-[var(--ok-soft)]/80"
+                                        : "border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]/80";
                                   return (
                                     <button
                                       type="button"
                                       onClick={() => focusRouteNode(row.matchKey)}
-                                      className="inline-flex items-center gap-1 rounded-md border border-[var(--brand-line)] bg-[var(--brand-soft)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--brand-ink)] transition-colors hover:bg-[var(--brand-soft)]/80"
+                                      className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] font-semibold transition-colors ${pillClass}`}
                                     >
                                       <Route className="h-3 w-3" />
-                                      <span>{summaryText}</span>
+                                      <span>{quickStatus.pillLabel}</span>
                                     </button>
                                   );
                                 })()}
