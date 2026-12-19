@@ -444,8 +444,12 @@ export function SharePage({ token }: { token: string }) {
           latency_color: pngLatencyColor,
           speed_color: pngSpeedColor,
           scale_tiers: pngScaleTiers,
-          latency_thresholds: effectiveThresholds.latency,
-          speed_thresholds: effectiveThresholds.speed,
+          latency_thresholds: pngOverrides.scaleTiers
+            ? undefined
+            : effectiveThresholds.latency,
+          speed_thresholds: pngOverrides.scaleTiers
+            ? undefined
+            : effectiveThresholds.speed,
         },
         theme
       ),
@@ -455,6 +459,7 @@ export function SharePage({ token }: { token: string }) {
       pngLatencyColor,
       pngSpeedColor,
       pngScaleTiers,
+      pngOverrides.scaleTiers,
       effectiveThresholds,
       theme,
     ]

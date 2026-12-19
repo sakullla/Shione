@@ -46,6 +46,7 @@ import {
   ReportVisualPreview,
 } from "@/components/report";
 import {
+  mergeReportPreferences,
   normalizeReportColorPreset,
   normalizeReportLatencyColor,
   normalizeReportSpeedColor,
@@ -210,7 +211,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
       setCustomReportEnabled(hasOverride);
       setGroupReportPrefs(
         hasOverride
-          ? { ...instDefaults, ...(g.policy.report_prefs || {}) }
+          ? mergeReportPreferences(instDefaults, g.policy.report_prefs)
           : { ...instDefaults }
       );
     } catch (e) {
@@ -1072,10 +1073,19 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                 onChange={(checked) => {
                   setCustomReportEnabled(checked);
                   if (checked) {
-                    setGroupReportPrefs((prev) => ({
-                      ...instanceReportDefaults,
-                      ...prev,
-                    }));
+                    setGroupReportPrefs((prev) => {
+                      const {
+                        latency_thresholds: _lt,
+                        speed_thresholds: _st,
+                        ...rest
+                      } = prev;
+                      return mergeReportPreferences(instanceReportDefaults, {
+                        ...rest,
+                        scale_tiers: normalizeScaleTiers(
+                          prev.scale_tiers || instanceReportDefaults.scale_tiers
+                        ),
+                      });
+                    });
                   }
                 }}
                 label={t("启用群独立外观")}
@@ -1163,7 +1173,14 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                       groupReportPrefs.scale_tiers
                     )}
                     onScaleTiersChange={(v) =>
-                      setGroupReportPrefs((p) => ({ ...p, scale_tiers: v }))
+                      setGroupReportPrefs((p) => {
+                        const {
+                          latency_thresholds: _lt,
+                          speed_thresholds: _st,
+                          ...rest
+                        } = p;
+                        return { ...rest, scale_tiers: v };
+                      })
                     }
                   />
 

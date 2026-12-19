@@ -961,6 +961,61 @@ export function resolveColorScales(spec: ColorScaleSpec = {}): ResolvedColorScal
 }
 
 /**
+ * mergeReportPreferences overlays non-empty fields from `overlay` onto `base`,
+ * strictly mirroring Go `internal/model/render.go` `ReportPreferences.Merge`:
+ * - When `overlay` specifies an explicit valid `scale_tiers` (7 or 9), any
+ *   inherited `latency_thresholds` / `speed_thresholds` from `base` are cleared
+ *   unless `overlay` supplies its own non-empty custom thresholds for that axis.
+ * - When `overlay` omits `scale_tiers` (or passes 0 / invalid), inherited
+ *   custom thresholds from `base` are preserved unless `overlay` replaces them.
+ * - Explicit empty `hide_columns: []` replaces `base.hide_columns`, while empty
+ *   threshold arrays are ignored (matching Go `len(ov.*Thresholds) > 0`).
+ * - Arrays are shallow-cloned so mutating the returned object never aliases inputs.
+ */
+export function mergeReportPreferences<T extends ReportColorPrefsLike>(
+  base?: T | null,
+  overlay?: Partial<T> | null
+): T {
+  const out: Record<string, unknown> = {};
+  if (base) {
+    for (const [k, v] of Object.entries(base)) {
+      if (v === undefined) continue;
+      out[k] = Array.isArray(v) ? [...v] : v;
+    }
+  }
+  if (!overlay) return out as T;
+
+  const hasValidOverlayTiers =
+    overlay.scale_tiers === 7 || overlay.scale_tiers === 9;
+  const hasOverlayLatencyThresholds =
+    Array.isArray(overlay.latency_thresholds) &&
+    overlay.latency_thresholds.length > 0;
+  const hasOverlaySpeedThresholds =
+    Array.isArray(overlay.speed_thresholds) &&
+    overlay.speed_thresholds.length > 0;
+
+  for (const [k, v] of Object.entries(overlay)) {
+    if (v === undefined || v === null) continue;
+    if (typeof v === "string" && v.trim() === "") continue;
+    if (typeof v === "number" && v === 0) continue;
+    if (k === "scale_tiers" && v !== 7 && v !== 9) continue;
+    if (Array.isArray(v) && v.length === 0 && k !== "hide_columns") continue;
+    out[k] = Array.isArray(v) ? [...v] : v;
+  }
+
+  if (hasValidOverlayTiers) {
+    if (!hasOverlayLatencyThresholds) {
+      delete out.latency_thresholds;
+    }
+    if (!hasOverlaySpeedThresholds) {
+      delete out.speed_thresholds;
+    }
+  }
+
+  return out as T;
+}
+
+/**
  * resolveWebColorConfig resolves effective ReportPreferences against the active
  * Web UI light/dark chrome so Web/Mini App/SharePage tables and charts follow
  * the task's active color preset, monochrome overrides, style, and thresholds

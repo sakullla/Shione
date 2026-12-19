@@ -158,6 +158,33 @@ describe("buildPngReportUrl", () => {
     assert.equal(merged.watermark_text, "KeepMe");
   });
 
+  it("mergeReportPrefsForSave clears legacy custom thresholds when clearCustomThresholds is true", () => {
+    const merged = mergeReportPrefsForSave(
+      {
+        theme: "light",
+        latency_color: "emerald",
+        latency_thresholds: [80, 180, 320],
+        speed_thresholds: [20, 80, 200],
+        view_mode: "matrix",
+        watermark_text: "KeepMe",
+      },
+      {
+        theme: "dark",
+        scale_tiers: 9,
+      },
+      { clearCustomThresholds: true }
+    );
+    assert.equal(merged.theme, "dark");
+    assert.equal(merged.scale_tiers, 9);
+    assert.equal(merged.latency_color, "emerald");
+    assert.equal(merged.view_mode, "matrix");
+    assert.equal(merged.watermark_text, "KeepMe");
+    assert.equal(merged.latency_thresholds, undefined);
+    assert.equal(merged.speed_thresholds, undefined);
+    assert.equal("latency_thresholds" in merged, false);
+    assert.equal("speed_thresholds" in merged, false);
+  });
+
   it("returns empty string when basePath is empty", () => {
     assert.equal(
       buildPngReportUrl("", {

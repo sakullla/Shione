@@ -51,6 +51,7 @@ import {
   mergeReportPrefsForSave,
 } from "@/lib/pngReport";
 import {
+  mergeReportPreferences,
   normalizeReportColorPreset,
   normalizeReportLatencyColor,
   normalizeReportSpeedColor,
@@ -110,26 +111,12 @@ import type {
   UserPreferences,
 } from "@/types/api";
 
-function mergeEffectiveReportPrefs(
-  base?: ReportPreferences | null,
-  overlay?: ReportPreferences | null
-): ReportPreferences {
-  const out: ReportPreferences = { ...(base || {}) };
-  if (!overlay) return out;
-  for (const [k, v] of Object.entries(overlay)) {
-    if (v === undefined || v === null) continue;
-    if (typeof v === "string" && v.trim() === "") continue;
-    if (typeof v === "number" && v === 0 && k !== "page_size") continue;
-    if (Array.isArray(v) && v.length === 0 && k !== "hide_columns") continue;
-    (out as Record<string, unknown>)[k] = v;
-  }
-  return out;
-}
-
 type ReportViewMode = "table" | "compare" | "topology" | "png";
 
 export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   const { account, activeGroup, theme, lang } = useApp();
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
   const { toast, confirm } = useToast();
 
   const [loading, setLoading] = useState(true);
@@ -281,6 +268,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       scaleTiers: false,
       watermark: false,
     });
+    setPngTheme(themeRef.current);
     setPngColorPreset("default");
     setPngLatencyColor("follow");
     setPngSpeedColor("follow");
@@ -342,9 +330,9 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         // Group task: Group > Instance > Built-in
         // Personal task: User > Instance > Built-in
         const rp: ReportPreferences = st.group_id
-          ? mergeEffectiveReportPrefs(instDefaults, groupRp)
-          : mergeEffectiveReportPrefs(instDefaults, userRp);
-        if (rp.theme) setPngTheme(rp.theme);
+          ? mergeReportPreferences(instDefaults, groupRp)
+          : mergeReportPreferences(instDefaults, userRp);
+        setPngTheme(rp.theme || themeRef.current);
         setPngStyle(normalizeReportStyle(rp.style));
         setSpeedUnit(
           rp.speed_unit
@@ -720,8 +708,12 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           latency_color: pngLatencyColor,
           speed_color: pngSpeedColor,
           scale_tiers: pngScaleTiers,
-          latency_thresholds: effectiveThresholds.latency,
-          speed_thresholds: effectiveThresholds.speed,
+          latency_thresholds: pngOverrides.scaleTiers
+            ? undefined
+            : effectiveThresholds.latency,
+          speed_thresholds: pngOverrides.scaleTiers
+            ? undefined
+            : effectiveThresholds.speed,
         },
         theme
       ),
@@ -731,6 +723,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       pngLatencyColor,
       pngSpeedColor,
       pngScaleTiers,
+      pngOverrides.scaleTiers,
       effectiveThresholds,
       theme,
     ]
@@ -913,7 +906,9 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         patch.watermark_text = pngWatermarkText.trim();
         patch.watermark_opacity = pngWatermarkOpacity;
       }
-      const rp: ReportPreferences = mergeReportPrefsForSave(existing, patch);
+      const rp: ReportPreferences = mergeReportPrefsForSave(existing, patch, {
+        clearCustomThresholds: pngOverrides.scaleTiers,
+      });
       const saved = await apiPut<UserPreferences>("/v1/preferences", {
         ...(userPrefs || {}),
         report_prefs: rp,

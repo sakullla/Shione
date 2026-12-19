@@ -57,16 +57,25 @@ export interface ReportPrefsLike {
 /**
  * mergeReportPrefsForSave overlays updated PNG Studio fields onto existing
  * stored report_prefs without wiping unrelated fields such as custom
- * latency_thresholds, speed_thresholds, or view_mode.
+ * latency_thresholds, speed_thresholds, or view_mode. When `clearCustomThresholds`
+ * is true (e.g. the user explicitly selected 7-tier or 9-tier granularity in
+ * PNG Studio), inherited/legacy custom thresholds are removed so the explicit
+ * `scale_tiers` takes effect instead of being shadowed.
  */
 export function mergeReportPrefsForSave<T extends ReportPrefsLike>(
   existing: T | null | undefined,
-  patch: Partial<T>
+  patch: Partial<T>,
+  opts?: { clearCustomThresholds?: boolean }
 ): T {
-  return {
+  const merged: T = {
     ...(existing || ({} as T)),
     ...patch,
   };
+  if (opts?.clearCustomThresholds) {
+    delete merged.latency_thresholds;
+    delete merged.speed_thresholds;
+  }
+  return merged;
 }
 
 export interface HeadersLike {

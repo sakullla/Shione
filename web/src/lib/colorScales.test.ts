@@ -18,6 +18,7 @@ import {
   hexToRGBA,
   latencyBucket,
   lossBucket,
+  mergeReportPreferences,
   rateBucket,
   resolveColorScales,
   resolveWebColorConfig,
@@ -598,5 +599,123 @@ describe("Monotonicity, monochrome auto direction, extreme values, and fallback"
     const dark = resolveWebColorConfig({ color_preset: "default" }, "dark");
     assert.equal(dark.theme, "dark");
     assert.equal(dark.speedCells.length, 7);
+  });
+});
+
+describe("mergeReportPreferences (Go ReportPreferences.Merge parity)", () => {
+  it("clears inherited base custom thresholds when overlay sets explicit scale_tiers (7 or 9)", () => {
+    const base = {
+      theme: "light",
+      style: "modern",
+      color_preset: "default",
+      scale_tiers: 7,
+      latency_thresholds: [50, 150, 300],
+      speed_thresholds: [10, 50, 200],
+    };
+
+    const merged9 = mergeReportPreferences(base, { scale_tiers: 9 });
+    assert.equal(merged9.scale_tiers, 9);
+    assert.equal(merged9.latency_thresholds, undefined);
+    assert.equal(merged9.speed_thresholds, undefined);
+    assert.equal("latency_thresholds" in merged9, false);
+    assert.equal("speed_thresholds" in merged9, false);
+    const scales9 = resolveWebColorConfig(merged9, "light");
+    assert.equal(scales9.scaleTiers, 9);
+    assert.deepEqual(scales9.latencyThresholds, defaultLatencyThresholds(9));
+    assert.deepEqual(scales9.speedThresholds, defaultSpeedThresholds(9));
+    assert.equal(scales9.latencyCells.length, 9);
+    assert.equal(scales9.speedCells.length, 9);
+
+    const merged7 = mergeReportPreferences(base, { scale_tiers: 7 });
+    assert.equal(merged7.scale_tiers, 7);
+    assert.equal(merged7.latency_thresholds, undefined);
+    assert.equal(merged7.speed_thresholds, undefined);
+    const scales7 = resolveWebColorConfig(merged7, "light");
+    assert.equal(scales7.scaleTiers, 7);
+    assert.deepEqual(scales7.latencyThresholds, defaultLatencyThresholds(7));
+    assert.deepEqual(scales7.speedThresholds, defaultSpeedThresholds(7));
+    assert.equal(scales7.latencyCells.length, 7);
+    assert.equal(scales7.speedCells.length, 7);
+  });
+
+  it("handles partial and full custom threshold overrides alongside explicit scale_tiers", () => {
+    const base = {
+      latency_thresholds: [50, 150, 300],
+      speed_thresholds: [10, 50, 200],
+    };
+
+    const latOnly = mergeReportPreferences(base, {
+      scale_tiers: 9,
+      latency_thresholds: [25, 75, 200, 400],
+    });
+    assert.equal(latOnly.scale_tiers, 9);
+    assert.deepEqual(latOnly.latency_thresholds, [25, 75, 200, 400]);
+    assert.equal(latOnly.speed_thresholds, undefined);
+    const latOnlyScales = resolveWebColorConfig(latOnly, "light");
+    assert.deepEqual(latOnlyScales.latencyThresholds, [25, 75, 200, 400]);
+    assert.deepEqual(latOnlyScales.speedThresholds, defaultSpeedThresholds(9));
+
+    const spdOnly = mergeReportPreferences(base, {
+      scale_tiers: 9,
+      speed_thresholds: [16, 80, 400],
+    });
+    assert.equal(spdOnly.scale_tiers, 9);
+    assert.equal(spdOnly.latency_thresholds, undefined);
+    assert.deepEqual(spdOnly.speed_thresholds, [16, 80, 400]);
+    const spdOnlyScales = resolveWebColorConfig(spdOnly, "light");
+    assert.deepEqual(spdOnlyScales.latencyThresholds, defaultLatencyThresholds(9));
+    assert.deepEqual(spdOnlyScales.speedThresholds, [16, 80, 400]);
+
+    const both = mergeReportPreferences(base, {
+      scale_tiers: 9,
+      latency_thresholds: [25, 75, 200],
+      speed_thresholds: [16, 80, 400],
+    });
+    assert.equal(both.scale_tiers, 9);
+    assert.deepEqual(both.latency_thresholds, [25, 75, 200]);
+    assert.deepEqual(both.speed_thresholds, [16, 80, 400]);
+  });
+
+  it("preserves base custom thresholds when overlay omits or passes zero/invalid scale_tiers", () => {
+    const base = {
+      theme: "light",
+      color_preset: "default",
+      scale_tiers: 7,
+      latency_thresholds: [50, 150, 300],
+      speed_thresholds: [10, 50, 200],
+      hide_columns: ["protocol"],
+    };
+
+    const colorOnly = mergeReportPreferences(base, {
+      color_preset: "vivid",
+      latency_color: "emerald",
+    });
+    assert.equal(colorOnly.color_preset, "vivid");
+    assert.equal(colorOnly.latency_color, "emerald");
+    assert.equal(colorOnly.scale_tiers, 7);
+    assert.deepEqual(colorOnly.latency_thresholds, [50, 150, 300]);
+    assert.deepEqual(colorOnly.speed_thresholds, [10, 50, 200]);
+
+    const zeroAndInvalid = mergeReportPreferences(base, {
+      scale_tiers: 0,
+      theme: "",
+    });
+    assert.equal(zeroAndInvalid.theme, "light");
+    assert.equal(zeroAndInvalid.scale_tiers, 7);
+    assert.deepEqual(zeroAndInvalid.latency_thresholds, [50, 150, 300]);
+    assert.deepEqual(zeroAndInvalid.speed_thresholds, [10, 50, 200]);
+
+    const badTiers = mergeReportPreferences(base, {
+      scale_tiers: 5,
+      hide_columns: [],
+    });
+    assert.equal(badTiers.scale_tiers, 7);
+    assert.deepEqual(badTiers.latency_thresholds, [50, 150, 300]);
+    assert.deepEqual(badTiers.speed_thresholds, [10, 50, 200]);
+    assert.deepEqual(badTiers.hide_columns, []);
+
+    // Returned threshold arrays must not alias base inputs
+    (colorOnly.latency_thresholds as number[])[0] = 999;
+    assert.equal(base.latency_thresholds[0], 50);
   });
 });

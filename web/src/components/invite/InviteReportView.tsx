@@ -476,8 +476,12 @@ export function InviteReportView({
           latency_color: pngLatencyColor,
           speed_color: pngSpeedColor,
           scale_tiers: pngScaleTiers,
-          latency_thresholds: invite.report_prefs?.latency_thresholds,
-          speed_thresholds: invite.report_prefs?.speed_thresholds,
+          latency_thresholds: pngOverrides.scaleTiers
+            ? undefined
+            : invite.report_prefs?.latency_thresholds,
+          speed_thresholds: pngOverrides.scaleTiers
+            ? undefined
+            : invite.report_prefs?.speed_thresholds,
         },
         theme
       ),
@@ -487,6 +491,7 @@ export function InviteReportView({
       pngLatencyColor,
       pngSpeedColor,
       pngScaleTiers,
+      pngOverrides.scaleTiers,
       invite.report_prefs?.latency_thresholds,
       invite.report_prefs?.speed_thresholds,
       theme,
