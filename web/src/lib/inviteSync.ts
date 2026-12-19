@@ -1,3 +1,7 @@
+import type { InviteContext, PreviewResponse } from "../types/api.ts";
+import { diagnosticBlock, diagnosticLabels, diagnosticBackends } from "./diagnostics.ts";
+import { t } from "../i18n/index.ts";
+
 // Pure helpers for reconciling InvitePage selection/thread state against fresh
 // server InviteContext payloads and handling mid-flight sponsor lock / backend
 // drift without deadlocking (R10).
@@ -356,4 +360,49 @@ export function shouldResyncInviteOnError(
     return true;
   }
   return status === 400 || status === 409;
+}
+
+// A restored preview is a server-owned snapshot. Do not reconstruct the
+// source or resubmit current form defaults when continuing on another device.
+export function restoredInviteDraft(invite: InviteContext | null, id: string): PreviewResponse | null {
+  const draft = invite?.draft_preview;
+  if (!invite?.can_submit || invite.role !== "invitee" || invite.id !== id || !["open", "claimed"].includes(invite.state) ||
+      !draft?.draft_id || draft.draft_id !== invite.draft_id ||
+      !Number.isInteger(draft.revision) || draft.revision < 1 || draft.revision !== invite.draft_revision ||
+      !(draft.filtered > 0) || (invite.draft_nodes != null && invite.draft_nodes !== draft.filtered) ||
+      !draft.selected_backends?.length || !draft.selection?.selected?.length) return null;
+  const mode = draft.params?.diagnostic || "";
+  if ((invite.diagnostic || "") !== mode || (mode && (!invite.allow_pick || !Object.hasOwn(diagnosticLabels, mode)))) {
+    return null;
+  }
+  return draft;
+}
+
+export function restoredDraftBlock(invite: InviteContext, draft: PreviewResponse, now: number) {
+  if (Date.parse(invite.expires_at) <= now ||
+      (invite.claim_expires_at && Date.parse(invite.claim_expires_at) <= now)) {
+    return t("邀请或领取时间已过，请刷新邀请。");
+  }
+  if (draft.restrictions?.length) return draft.restrictions[0];
+  const current = [...(invite.available_backends || []), ...(invite.backends || [])];
+  const mode = draft.params?.diagnostic || "";
+  const saved = diagnosticBackends(draft.selected_backends, draft.backends);
+  for (const host of saved) {
+    const live = current.find(b => b.id === host.id);
+    if (!live || live.state === "offline") return t("原测速后端不可用，请刷新邀请或更换输入。");
+    if (mode && (!host.diagnostics?.version || host.diagnostics.version !== live.diagnostics?.version)) {
+      return t("诊断配置已变化，请重新预览。");
+    }
+  }
+  return diagnosticBlock(mode, saved, draft.selection.selected, draft.filtered);
+}
+
+export function restoredDraftBody(draft: PreviewResponse) {
+  const mode = draft.params?.diagnostic;
+  return {
+    draft_id: draft.draft_id,
+    revision: draft.revision,
+    backends: [...draft.selected_backends],
+    ...(mode ? { diagnostic: mode } : {}),
+  };
 }

@@ -29,7 +29,7 @@ import {
 import { t } from "@/i18n";
 import { useApp } from "@/context/AppContext";
 import { useToast } from "@/context/ToastContext";
-import { api, apiPost, ApiError } from "@/lib/api";
+import { api, apiPost, ApiError, formatItemLabel } from "@/lib/api";
 import {
   detectInputSummary,
   formatBytes,
@@ -43,6 +43,9 @@ import {
   canSelectInviteBackends,
   extractPreviewFromSubmitError,
   reconcileInviteSelection,
+  restoredDraftBlock,
+  restoredDraftBody,
+  restoredInviteDraft,
   shouldResyncInviteOnError,
 } from "@/lib/inviteSync";
 import {
@@ -136,15 +139,18 @@ function presetIcon(p: InvitePresetOption): React.ReactNode {
   }
 }
 
-export function InvitePage({
+type InviteProps = { inviteId: string; unauthenticated?: boolean; onRequestLogin?: () => void };
+
+export function InvitePage(props: InviteProps) {
+  // Switching invitations must also clear local file reads, input and draft state.
+  return <InviteSession key={JSON.stringify([props.inviteId, props.unauthenticated])} {...props} />;
+}
+
+function InviteSession({
   inviteId,
   unauthenticated = false,
   onRequestLogin,
-}: {
-  inviteId: string;
-  unauthenticated?: boolean;
-  onRequestLogin?: () => void;
-}) {
+}: InviteProps) {
   const { account, lang, openLaunchInWorkspace } = useApp();
   const { toast, confirm } = useToast();
   const mini = isMiniApp();
@@ -202,6 +208,9 @@ export function InvitePage({
   const [preview, setPreview] = useState<InvitePreviewResponse | null>(null);
   const [previewConfigKey, setPreviewConfigKey] = useState("");
   const [previewing, setPreviewing] = useState(false);
+  const [replaceDraft, setReplaceDraft] = useState(false);
+  const [rejectedDraft, setRejectedDraft] = useState("");
+  const inviteRequest = useRef(0);
   const [previewError, setPreviewError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const previewSeqRef = useRef(0);
@@ -254,6 +263,7 @@ export function InvitePage({
   const loadInvite = useCallback(
     async (opts?: { silent?: boolean }) => {
       if (unauthenticated || !cleanId) return null;
+      const request = ++inviteRequest.current;
       if (!opts?.silent) {
         setLoading(true);
         setLoadError(null);
@@ -262,6 +272,7 @@ export function InvitePage({
         const data = await api<InviteContext>(
           `/v1/telegram/invites/${encodeURIComponent(cleanId)}`
         );
+        if (unmountedRef.current || request !== inviteRequest.current) return null;
         if (data.server_now) {
           const parsed = Date.parse(data.server_now);
           if (!Number.isNaN(parsed)) {
@@ -313,6 +324,7 @@ export function InvitePage({
         }
         return data;
       } catch (err) {
+        if (unmountedRef.current || request !== inviteRequest.current) return null;
         const isFatal =
           err instanceof ApiError &&
           FATAL_INVITE_ERROR_CODES.has(err.code || "");
@@ -338,7 +350,7 @@ export function InvitePage({
         }
         return null;
       } finally {
-        if (!opts?.silent) {
+        if (request === inviteRequest.current && !opts?.silent) {
           setLoading(false);
         }
       }
@@ -1194,11 +1206,22 @@ export function InvitePage({
     if (fileInputRef.current) fileInputRef.current.value = "";
   }
 
+  const restored = !replaceDraft && !inputText && !preview
+    ? restoredInviteDraft(invite, cleanId) : null;
+  const restoredKey = restored ? JSON.stringify([restored.draft_id, restored.revision]) : "";
+  const restoredError = restored && invite
+    ? rejectedDraft === restoredKey
+      ? t("这份草稿无法再次提交，请刷新邀请或更换输入。")
+      : restoredDraftBlock(invite, restored, syncedNowMs)
+    : "";
+  const effectiveMode = restored ? restored.params?.diagnostic || "" : diagnostic;
+
   // One-click atomic direct submit: uses POST /v1/telegram/invites/{id}/submit
   // with input in a single HTTP request (or reuses a fresh optional preview draft).
   async function handleSubmit() {
     if (
-      !invite ||
+      !invite?.can_submit ||
+      refreshingInvite ||
       !cleanId ||
       submitting ||
       releasing ||
@@ -1207,6 +1230,11 @@ export function InvitePage({
       submittingRef.current ||
       releasingRef.current
     ) {
+      return;
+    }
+    if (restored) {
+      if (restoredError) return;
+      await sendSubmission(restoredDraftBody(restored), restored.filtered);
       return;
     }
     const raw = inputText.trim();
@@ -1251,8 +1279,6 @@ export function InvitePage({
         ? "share_links"
         : "subscription_url"
       : "auto";
-    const reqConfigKey = currentConfigKey;
-
     const submitBody = buildInviteSubmitBody({
       diagnostic,
       input: {
@@ -1275,6 +1301,12 @@ export function InvitePage({
         : null,
     });
 
+    await sendSubmission(submitBody, activePreview?.filtered);
+  }
+
+  async function sendSubmission(submitBody: Record<string, unknown>, draftNodes?: number) {
+    if (!invite?.can_submit || submittingRef.current || releasingRef.current) return;
+    const reqConfigKey = currentConfigKey;
     // Invalidate any in-flight preview callback before starting atomic submit
     previewSeqRef.current += 1;
     previewLock.current = null;
@@ -1297,11 +1329,15 @@ export function InvitePage({
               can_submit: false,
               task_id: res.task_id || prev.task_id,
               draft_id: res.draft_id || prev.draft_id,
-              diagnostic,
-              draft_nodes: res.draft_nodes ?? activePreview?.filtered ?? prev.draft_nodes,
+              diagnostic: effectiveMode,
+              draft_preview: undefined,
+              draft_nodes: res.draft_nodes ?? draftNodes ?? prev.draft_nodes,
             }
           : prev
       );
+      setInputText("");
+      setFileName("");
+      setPreview(null);
       if (res.status) {
         setTaskStatus(res.status);
       }
@@ -1327,6 +1363,10 @@ export function InvitePage({
           claimExpiresAt: claimExp,
         });
         setInvite(null);
+      } else if (restored) {
+        setRejectedDraft(restoredKey);
+        setPreviewError(err instanceof Error ? err.message : t("提交失败，请重试。"));
+        await loadInvite({ silent: true });
       } else if (err instanceof ApiError && (err.status === 0 || err.status === 504)) {
         setPreviewError(t("上次提交结果未知，正在核对邀请状态。"));
         await loadInvite({ silent: true });
@@ -1546,21 +1586,23 @@ export function InvitePage({
   }
 
   // State 9: Active Guest Submission Form — Mobile First-Screen Direct Input
-  const matchedPreview = preview && !previewStale ? preview : null;
+  const matchedPreview = restored ?? (preview && !previewStale ? preview : null);
   const primaryDisabled =
     submitting ||
     releasing ||
     previewing ||
-    !inputText.trim() ||
-    inputTooLarge ||
-    needsBackendSelection ||
-    customSelectionEmpty ||
-    (Boolean(matchedPreview) && matchedPreview!.filtered <= 0);
+    refreshingInvite ||
+    !invite.can_submit ||
+    (restored ? Boolean(restoredError) :
+      !inputText.trim() || inputTooLarge || needsBackendSelection || customSelectionEmpty ||
+      (Boolean(matchedPreview) && matchedPreview!.filtered <= 0));
 
   const primaryLabel = submitting
     ? matchedPreview
       ? t("正在提交…")
       : t("正在解析并提交…")
+    : restored
+      ? invite.require_confirm ? t("提交给发起人确认") : effectiveMode ? t("开始诊断") : t("开始测试")
     : needsBackendSelection
       ? t("请先选择测速后端")
       : matchedPreview && matchedPreview.filtered <= 0
@@ -1583,7 +1625,7 @@ export function InvitePage({
     <div className="min-w-0">
       <p className="mb-2 break-words text-xs text-[var(--muted)]">
         {invite.group_title || t("群共享空间")} · {invite.quota_label}
-        {diagnostic && <> · {t(diagnosticLabels[diagnostic])}</>}
+        {effectiveMode && <> · {t(diagnosticLabels[effectiveMode])}</>}
         {invite.require_confirm && <> · {t("等待发起人确认后开测")}</>}
       </p>
     <div className="flex items-center gap-2.5">
@@ -1591,7 +1633,7 @@ export function InvitePage({
         type="button"
         disabled={submitting || releasing}
         onClick={handleRelease}
-        className="btn-secondary inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--bad)]"
+        className="btn-secondary inline-flex shrink-0 items-center gap-1.5 rounded-xl px-2 py-2.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--bad)] sm:px-3.5"
       >
         {releasing ? (
           <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1605,7 +1647,7 @@ export function InvitePage({
         data-main="true"
         disabled={primaryDisabled}
         onClick={handleSubmit}
-        className="btn-primary flex min-w-0 flex-1 items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold"
+        className="btn-primary flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-2 py-2.5 text-sm font-semibold sm:px-5"
       >
         {submitting ? (
           <Loader2 className="h-4 w-4 animate-spin" />
@@ -1614,7 +1656,7 @@ export function InvitePage({
         ) : (
           <Play className="h-4 w-4 fill-current" />
         )}
-        <span className="truncate">{primaryLabel}</span>
+        <span className="min-w-0 whitespace-normal text-balance leading-tight">{primaryLabel}</span>
       </button>
     </div>
     </div>
@@ -1631,6 +1673,51 @@ export function InvitePage({
           compact
         />
 
+        {restored ? (
+          <section className="card-surface overflow-hidden rounded-2xl text-xs leading-relaxed">
+            <div className="space-y-3 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h1 className="text-sm font-semibold">{t("继续上次的草稿")}</h1>
+                <Badge tone="brand">{t("命中 {0} / {1} 个节点", restored.filtered, restored.valid)}</Badge>
+              </div>
+              <p className="text-[var(--muted)]">{t("将按以下条件提交已保存的节点，无需重新粘贴订阅。")}</p>
+              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 break-words">
+                <dt className="text-[var(--muted)]">{t("测速后端")}</dt>
+                <dd className="min-w-0">{diagnosticBackends(restored.selected_backends, restored.backends)
+                  .map(host => host.name || host.id).join(" / ")}</dd>
+                <dt className="text-[var(--muted)]">{t("测试项目")}</dt>
+                <dd>{effectiveMode ? t(diagnosticLabels[effectiveMode]) : restored.selection.selected
+                  .map(id => formatItemLabel(id, offeredLabelMap)).join(" · ")}</dd>
+                {Boolean(restored.estimate?.download_bytes || restored.estimate?.upload_bytes) && <>
+                  <dt className="text-[var(--muted)]">{t("预计流量")}</dt>
+                  <dd>{t("下载")} {formatBytes(restored.estimate.download_bytes || 0)} · {t("上传")} {formatBytes(restored.estimate.upload_bytes || 0)}</dd>
+                </>}
+              </dl>
+              {restored.nodes?.length > 0 && (
+                <details>
+                  <summary className="cursor-pointer font-semibold text-[var(--brand-ink)]">{t("查看已选节点")}</summary>
+                  <ol className="mt-1 max-h-40 list-inside list-decimal overflow-auto break-all">
+                    {restored.nodes.map((node, i) => <li key={i}>{node.name}</li>)}
+                  </ol>
+                </details>
+              )}
+            </div>
+            {effectiveMode && (
+              <DiagnosticPicker readOnly mode={effectiveMode} onChange={() => {}} params={restored.params}
+                items={restored.selection.selected} count={restored.filtered}
+                backends={diagnosticBackends(restored.selected_backends, restored.backends)} />
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] px-4 py-3">
+              <span className="text-[var(--muted)]">{t("重新预览新输入后，原草稿将被替换。")}</span>
+              <button type="button" className="btn-secondary rounded-lg px-3 py-2" disabled={submitting || releasing || refreshingInvite}
+                onClick={() => {
+                  setReplaceDraft(true);
+                  clearInput();
+                  setDiagnostic("");
+                }}>{t("更换输入")}</button>
+            </div>
+          </section>
+        ) : <>
         {/* First-Screen Unified Paste + File Upload Input Card */}
         <section className="card-surface overflow-hidden rounded-2xl">
           <div className="p-4 sm:p-5">
@@ -2368,8 +2455,10 @@ export function InvitePage({
           )}
         </section>
 
+        </>}
+
         {/* Preview Error & Diagnostics */}
-        {previewError && (
+        {(previewError || restoredError) && (
           <AlertBanner
             tone="bad"
             title={t("无法完成解析或提交")}
@@ -2389,12 +2478,12 @@ export function InvitePage({
               </button>
             }
           >
-            <p>{previewError}</p>
-            <p className="mt-1 text-[11px] text-[var(--muted)]">
+            <p>{previewError || restoredError}</p>
+            {!restored && <p className="mt-1 text-[11px] text-[var(--muted)]">
               {t(
                 "本次邀请名额尚未消耗，若发起人调整了锁定状态或测速后端，已自动同步最新配置，确认后即可继续提交。"
               )}
-            </p>
+            </p>}
           </AlertBanner>
         )}
 

@@ -279,7 +279,7 @@ export function InviteChrome({
       <main
         className={`relative z-10 mx-auto w-full ${widthClass} flex-1 px-4 pt-3.5 transition-[max-width] duration-200 sm:pt-5 ${
           footer
-            ? "pb-[calc(5.5rem+env(safe-area-inset-bottom))]"
+            ? "pb-[calc(9rem+env(safe-area-inset-bottom))] sm:pb-[calc(7rem+env(safe-area-inset-bottom))]"
             : "pb-[calc(2.25rem+env(safe-area-inset-bottom))]"
         }`}
       >
@@ -365,7 +365,7 @@ export function InviteContextHero({
 
         <div className="flex items-center gap-1.5 border-t border-[var(--line)] bg-[var(--ok-soft)]/40 px-3.5 py-1.5 text-[11px] text-[var(--ink-2)] sm:px-4">
           <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
-          <span className="truncate">
+          <span className="min-w-0 break-words">
             {t("原始订阅仅用于本次解析，绝不发往群聊或泄露给无关成员。")}
           </span>
         </div>

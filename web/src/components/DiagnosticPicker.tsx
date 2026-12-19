@@ -13,9 +13,10 @@ interface PickerProps {
   count?: number;
   params?: DiagnosticBudget;
   disabled?: boolean;
+  readOnly?: boolean;
 }
 
-export function DiagnosticPicker({ backends, items, mode, onChange, count, params, disabled }: PickerProps) {
+export function DiagnosticPicker({ backends, items, mode, onChange, count, params, disabled, readOnly }: PickerProps) {
   const error = diagnosticBlock(mode, backends, items, count);
   const sides = routeSides(mode);
   const isTrace = mode.startsWith("trace_");
@@ -26,6 +27,7 @@ export function DiagnosticPicker({ backends, items, mode, onChange, count, param
         {t("高级测试")} · {mode ? t(diagnosticLabels[mode]) : t("未选择")}
       </summary>
       <div className="mt-3 space-y-3">
+        {!readOnly && <>
         <p className="text-[var(--muted)]">{t("仅本次使用所选诊断，替代常规项目。负载延迟仅沿用已选的带宽方向。")}</p>
         <select className="field-input" aria-label={t("高级测试")} disabled={disabled} value={mode}
           onChange={e => onChange(e.target.value as DiagnosticMode)}>
@@ -36,6 +38,7 @@ export function DiagnosticPicker({ backends, items, mode, onChange, count, param
             </option>
           ))}
         </select>
+        </>}
         {!backends.length && <p>{t("请先选择测速后端")}</p>}
         {backends.map(b => {
           const o = b.diagnostics;
@@ -81,7 +84,7 @@ export function DiagnosticPicker({ backends, items, mode, onChange, count, param
         })}
         {mode === "stability" && <p>{t("按后端延迟采样配置重复握手，统计中位数、P95 和相邻样本波动。")}</p>}
         {mode === "loaded" && <p>{t("按所选带宽测试计入流量，仅在传输有进展时采样。")} {items.includes("bandwidth.download") && t("下载")} {items.includes("bandwidth.upload") && t("上传")}</p>}
-        {isTrace && <button className="btn-secondary rounded-lg px-3 py-2" type="button" disabled={disabled}
+        {isTrace && !readOnly && <button className="btn-secondary rounded-lg px-3 py-2" type="button" disabled={disabled}
           onClick={() => onChange(mode.replace("trace_", "mtr_") as DiagnosticMode)}>{t("切换为多轮 MTR")}</button>}
         {error && <p role="alert" className="text-[var(--bad)]">{error}</p>}
       </div>

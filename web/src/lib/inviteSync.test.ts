@@ -1,3 +1,4 @@
+import type { InviteContext } from "../types/api.ts";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -6,6 +7,7 @@ import {
   canSelectInviteBackends,
   extractPreviewFromSubmitError,
   reconcileInviteSelection,
+  restoredInviteDraft, restoredDraftBody, restoredDraftBlock,
   shouldResyncInviteOnError,
   type InviteSyncContextLike,
 } from "./inviteSync.ts";
@@ -432,4 +434,49 @@ it("carries a permitted diagnostic through invite preview and confirmation only"
     assert.equal(confirmed.diagnostic, expected);
     assert.equal(confirmed.input, undefined);
   }
+});
+
+describe("resume a saved invite without re-importing the source", () => {
+  const backend = {id:"a", name:"Local", state:"online", diagnostics:{
+    version:"shown", entry:true, exit:true, target:"service", family:4,protocol:"icmp",
+    rounds:10,hops:8,timeout_seconds:5,max_nodes:5,
+  }};
+  const invite = {
+    ...baseInvite, id:"i", state:"claimed", role:"invitee", can_submit:true,
+    draft_id:"d", draft_revision:2, draft_nodes:1, diagnostic:"mtr_both",
+    expires_at:"2031-01-01T00:00:00Z", backends:[backend],
+    draft_preview:{
+      draft_id:"d",revision:2,filtered:1,valid:2,
+      input:{kind:"auto",value:"never-post-this"},
+      params:{diagnostic:"mtr_both"},selected_backends:["a"],backends:[backend],
+      selection:{selected:["diagnostics.route"]},
+    },
+  } as InviteContext;
+  const d = invite.draft_preview!;
+  it("confirms only the stored revision, mode and backend", () => {
+    const recovered = restoredInviteDraft(invite,"i");
+    assert.equal(recovered, d);
+    assert.equal(restoredDraftBlock(invite,d,0),"");
+    assert.deepEqual(restoredDraftBody(d), {draft_id:"d",revision:2,diagnostic:"mtr_both",backends:["a"]});
+  });
+  it("resumes ordinary previews even for locked presets", () => {
+    const ordinary = { ...d, params:{}, selection:{offered:[],selected:["latency.tcp"]} };
+    const recovered = restoredInviteDraft({...invite,allow_pick:false,diagnostic:undefined,draft_preview:ordinary},"i");
+    assert.equal(recovered,ordinary);
+    assert.deepEqual(restoredDraftBody(ordinary),{draft_id:"d",revision:2,backends:["a"]});
+  });
+  it("rejects stale, unauthorized, incomplete or already submitted drafts", () => {
+    assert.equal(restoredInviteDraft(invite, "other"),null);
+    for (const overrides of [{role:"sponsor"},{state:"pending_confirm"},{state:"submitted"},{can_submit:false},{allow_pick:false},
+      {draft_revision:3},{draft_id:"wrong"},{draft_nodes:2},{diagnostic:"mtr_exit" as const},
+      {draft_preview:undefined},{draft_preview:{...d,filtered:0}},{draft_preview:{...d,selected_backends:[]}}]) {
+      assert.equal(restoredInviteDraft({...invite,...overrides},"i"),null);
+    }
+  });
+  it("blocks expired claims, revoked backends, changed targets and restricted previews", () => {
+    assert.ok(restoredDraftBlock({...invite,claim_expires_at:"1970-01-01T00:00:01Z"},d,2000));
+    assert.ok(restoredDraftBlock({...invite,backends:[]},d,0));
+    assert.ok(restoredDraftBlock({...invite,backends:[{...backend,diagnostics:{...backend.diagnostics,version:"changed"}}]},d,0));
+    assert.equal(restoredDraftBlock(invite,{...d,restrictions:["quota"]},0),"quota");
+  });
 });

@@ -1086,6 +1086,7 @@ export interface InviteContext {
   server_now: string;
   draft_id?: string;
   draft_revision?: number;
+  draft_preview?: PreviewResponse;
   diagnostic?: DiagnosticMode;
   draft_nodes?: number;
   task_id?: string;
