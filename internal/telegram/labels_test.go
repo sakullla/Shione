@@ -240,7 +240,7 @@ func TestAdjustPanelSubCardsReturnToConfirmation(t *testing.T) {
 	confirm := e.api.cardAt(t, 200, 0)
 	e.click(t, 200, confirm, lblAdjust)
 	adjust := e.api.cardAt(t, 200, 0)
-	for _, gone := range []string{"轻量检查", "后端能力", "套用规则", "存为规则", lblLight, lblCapabilities, lblSaveRule} {
+	for _, gone := range []string{"轻量检查", "后端能力", "套用规则", "存为规则", lblLight, lblCapabilities, lblSaveRule, lblItems, lblBackends} {
 		for _, row := range adjust.Markup.Rows {
 			for _, b := range row {
 				if b.Text == gone {
@@ -254,25 +254,25 @@ func TestAdjustPanelSubCardsReturnToConfirmation(t *testing.T) {
 		t.Fatalf("adjust nav = %+v", last)
 	}
 
-	e.click(t, 200, adjust, lblItems)
+	e.click(t, 200, adjust, lblSavedPresets)
+	rules := e.api.cardAt(t, 200, 0)
+	findButton(t, rules, lblSaveRule)
+	e.click(t, 200, rules, lblBack)
+	back := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(back.Text, "测试预览") {
+		t.Fatalf("rules back = %q", back.Text)
+	}
+
+	// Items and Backends sit directly on the preview card without duplication in adjust.
+	e.click(t, 200, back, lblItems)
 	items := e.api.cardAt(t, 200, 0)
 	e.click(t, 200, items, lblLight)
-	back := e.api.cardAt(t, 200, 0)
+	back = e.api.cardAt(t, 200, 0)
 	if back.ID != confirm.ID || !strings.Contains(back.Text, "测试预览") {
 		t.Fatalf("quick check did not return to the preview: %q", back.Text)
 	}
 
-	e.click(t, 200, back, lblAdjust)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), lblSavedPresets)
-	rules := e.api.cardAt(t, 200, 0)
-	findButton(t, rules, lblSaveRule)
-	e.click(t, 200, rules, lblBack)
-	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "测试预览") {
-		t.Fatalf("rules back = %q", c.Text)
-	}
-
-	e.click(t, 200, e.api.cardAt(t, 200, 0), lblAdjust)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), lblBackends)
+	e.click(t, 200, back, lblBackends)
 	backends := e.api.cardAt(t, 200, 0)
 	findButton(t, backends, lblCapabilities)
 	e.click(t, 200, backends, lblDone)

@@ -259,7 +259,7 @@ func TestPresetAndStyleCommandsSyncWithWebPreferences(t *testing.T) {
 	// /style toggles theme (dark/light), scale (2x/1x), sort, and mask_ip and syncs with Web.
 	e.send(200, "/style")
 	styleCard := e.api.cardAt(t, 200, 0)
-	e.click(t, 200, styleCard, "○ 深色")
+	e.click(t, 200, styleCard, "🌓 主题：浅色")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), lblStyleSort)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 解锁数降序")
 	prefs, err = e.ctrl.GetUserPreferences(ctx, "200")
@@ -1405,7 +1405,7 @@ func TestStylePreservesHideColumnsNilVsEmptySlice(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.send(200, "/style 1x")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 浅色")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🌓 主题：深色")
 	prefs, err = e.ctrl.GetUserPreferences(ctx, "200")
 	if err != nil {
 		t.Fatal(err)

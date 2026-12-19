@@ -318,7 +318,7 @@ func TestAutoReportIsSentOncePerTask(t *testing.T) {
 func TestParamsShowsEffectiveSpeedAndLimit(t *testing.T) {
 	env := newBotEnv(t, false)
 	ctx := context.Background()
-	if reply := env.send(200, "/params"); !strings.Contains(reply, "下载 默认 15s") || !strings.Contains(reply, "上限\u3000下载 不限 · 上传 不限") {
+	if reply := env.send(200, "/params"); !strings.Contains(reply, "下载 默认 15s") || !strings.Contains(reply, "上传 默认 15s") {
 		t.Fatalf("unconfigured /params = %q", reply)
 	}
 	if _, err := env.ctrl.SaveSpeed(ctx, "100", control.SpeedLimits{DefaultDownloadSeconds: 5}); err != nil {
@@ -331,7 +331,7 @@ func TestParamsShowsEffectiveSpeedAndLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	reply := env.send(200, "/params")
-	if !strings.Contains(reply, "下载 默认 5s") || !strings.Contains(reply, "上限\u3000下载 15s · 上传 不限") {
+	if !strings.Contains(reply, "下载 默认 5s（上限 15s）") {
 		t.Fatalf("configured /params = %q", reply)
 	}
 	if reply := env.send(200, "/params download=30"); !strings.Contains(reply, "下载时长不能超过 15s") || !strings.Contains(reply, "本地") {

@@ -25,8 +25,8 @@ func TestPrivateMenuFiveCommandsAndLegacyCompatibility(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false)
 
-	// 1. Private menu registers core + koipy parity commands; group menu matches group shortcuts.
-	wantPrivate := []string{"start", "test", "speed", "uspeed", "topo", "re", "subinfo", "checkslave", "tasks", "settings", "help"}
+	// 1. Private menu registers 6 core commands; group menu registers 5 core commands.
+	wantPrivate := []string{"start", "test", "tasks", "settings", "subinfo", "help"}
 	if len(privateMenu) != len(wantPrivate) {
 		t.Fatalf("len(privateMenu) = %d, want %d: %+v", len(privateMenu), len(wantPrivate), privateMenu)
 	}
@@ -44,7 +44,7 @@ func TestPrivateMenuFiveCommandsAndLegacyCompatibility(t *testing.T) {
 			t.Fatalf("localized EN privateMenu[%d] = %+v", i, c)
 		}
 	}
-	wantGroup := []string{"test", "speed", "uspeed", "topo", "re", "subinfo", "checkslave", "invite", "help"}
+	wantGroup := []string{"test", "invite", "re", "subinfo", "help"}
 	if len(groupMenu) != len(wantGroup) {
 		t.Fatalf("len(groupMenu) = %d, want %d", len(groupMenu), len(wantGroup))
 	}

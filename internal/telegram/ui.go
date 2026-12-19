@@ -467,33 +467,50 @@ func formatInputFailure(l lang, p control.Preview, err error) string {
 	return tr(l, "❌ 未识别到可用节点\n请发送订阅链接、支持的分享链接（vmess/vless/trojan/ss/ssr/hy2/tuic/anytls/socks5/http）或 Clash/Mihomo YAML 配置。")
 }
 
-// formatPreview renders the draft card body.
-func formatPreview(l lang, p control.Preview) string {
+// formatDraftCard renders the unified draft preview / confirmation card body,
+// always resolving backend display names from p.SelectedBackends.
+func formatDraftCard(l lang, p control.Preview, cat control.CatalogView, hasCat, confirmMode, allOffline, quotaBlocked bool) string {
 	if p.Filtered == 0 && p.Valid == 0 && (len(p.Failures) > 0 || len(p.Invalid) > 0) {
 		return formatInputFailure(l, p, nil)
 	}
-	head := hb(trf(l, "测试预览 · %s", quotaLabel(l, p.GroupID)))
-	nodes := trf(l, "%d 个", p.Filtered)
-	if p.Recognized != p.Filtered || p.Valid != p.Filtered {
-		nodes += trf(l, "（识别 %d · 有效 %d）", p.Recognized, p.Valid)
-	}
-	facts := []string{
-		fact(l, "节点", nodes),
-		fact(l, "来源", inputKindLabel(l, p.Input.Kind)),
-	}
-	if f := filterSummary(l, p.Filter); f != "" {
-		facts = append(facts, fact(l, "筛选", f))
-	}
-	var labels []string
-	for _, id := range p.Selection.Selected {
-		if item, ok := p.Selection.Item(id); ok {
-			labels = append(labels, esc(itemLabel(l, item)))
+	var head string
+	var facts []string
+	if confirmMode {
+		head = hb(trf(l, "🚀 准备就绪 · %s", quotaLabel(l, p.GroupID)))
+		sourceNodes := trf(l, "%s · %d 个节点", inputKindLabel(l, p.Input.Kind), p.Filtered)
+		if p.Recognized != p.Filtered || p.Valid != p.Filtered {
+			sourceNodes += trf(l, "（识别 %d · 有效 %d）", p.Recognized, p.Valid)
+		}
+		facts = []string{
+			fact(l, "来源", sourceNodes),
+			fact(l, "方案", scenarioLabel(l, p, cat, hasCat)),
+		}
+	} else {
+		head = hb(trf(l, "测试预览 · %s", quotaLabel(l, p.GroupID)))
+		nodes := trf(l, "%d 个", p.Filtered)
+		if p.Recognized != p.Filtered || p.Valid != p.Filtered {
+			nodes += trf(l, "（识别 %d · 有效 %d）", p.Recognized, p.Valid)
+		}
+		facts = []string{
+			fact(l, "节点", nodes),
+			fact(l, "来源", inputKindLabel(l, p.Input.Kind)),
 		}
 	}
-	if len(labels) == 0 {
-		facts = append(facts, fact(l, "检测", tr(l, "未选择")))
-	} else {
-		facts = append(facts, fact(l, "检测", trf(l, "%d 项：%s", len(labels), listPreview(l, labels, 3))))
+	if !confirmMode {
+		if f := filterSummary(l, p.Filter); f != "" {
+			facts = append(facts, fact(l, "筛选", f))
+		}
+		var labels []string
+		for _, id := range p.Selection.Selected {
+			if item, ok := p.Selection.Item(id); ok {
+				labels = append(labels, esc(itemLabel(l, item)))
+			}
+		}
+		if len(labels) == 0 {
+			facts = append(facts, fact(l, "检测", tr(l, "未选择")))
+		} else {
+			facts = append(facts, fact(l, "检测", trf(l, "%d 项：%s", len(labels), listPreview(l, labels, 3))))
+		}
 	}
 	if len(p.Backends) > 0 {
 		if len(p.SelectedBackends) == 0 {
@@ -517,12 +534,17 @@ func formatPreview(l lang, p control.Preview) string {
 			}
 		}
 	}
+	if confirmMode {
+		if f := filterSummary(l, p.Filter); f != "" {
+			facts = append(facts, fact(l, "筛选", f))
+		}
+	}
 	if tLine := previewThreadsLine(l, p); tLine != "" {
 		facts = append(facts, tLine)
 	}
 	est, left := p.Estimate, p.Usage.Remaining
 	limited := left.Tasks >= 0 || left.DownloadBytes >= 0 || left.UploadBytes >= 0
-	if est.DownloadBytes > 0 || est.UploadBytes > 0 {
+	if !confirmMode && (est.DownloadBytes > 0 || est.UploadBytes > 0) {
 		traffic := "↓ " + formatBudgetBytes(l, est.DownloadBytes) + " ↑ " + formatBudgetBytes(l, est.UploadBytes)
 		if !limited {
 			traffic += tr(l, " · 剩余不限")
@@ -547,12 +569,22 @@ func formatPreview(l lang, p control.Preview) string {
 	if p.Valid > 0 && p.Filtered == 0 {
 		lines = append(lines, formatInputFailure(l, p, nil))
 	} else {
+		maxFailures := 3
+		if confirmMode {
+			maxFailures = 2
+		}
 		for i, failure := range p.Failures {
-			if i == 3 {
+			if i == maxFailures {
 				break
 			}
 			lines = append(lines, "❌ "+esc(truncateRunes(failure.Message, 80)))
 		}
+	}
+	if allOffline {
+		lines = append(lines, tr(l, "🔴 当前所选后端离线，请切换在线后端"))
+	}
+	if quotaBlocked {
+		lines = append(lines, tr(l, "💳 额度不足，可减少节点或改做轻量检查"))
 	}
 	if n := len(p.Invalid); n > 0 {
 		first := p.Invalid[0]
@@ -585,6 +617,11 @@ func formatPreview(l lang, p control.Preview) string {
 		lines = append(lines, "⛔ "+strings.Join(restrictions, sep))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// formatPreview renders the draft card body.
+func formatPreview(l lang, p control.Preview) string {
+	return formatDraftCard(l, p, control.CatalogView{}, false, false, false, false)
 }
 
 func scenarioLabel(l lang, p control.Preview, cat control.CatalogView, hasCat bool) string {
@@ -633,101 +670,7 @@ func scenarioLabel(l lang, p control.Preview, cat control.CatalogView, hasCat bo
 // input, highlighting source/node count, scenario, active backends, and any
 // actionable blockers.
 func formatConfirmCard(l lang, p control.Preview, cat control.CatalogView, hasCat, allOffline, quotaBlocked bool) string {
-	if p.Filtered == 0 && p.Valid == 0 && (len(p.Failures) > 0 || len(p.Invalid) > 0) {
-		return formatInputFailure(l, p, nil)
-	}
-	sourceNodes := trf(l, "%s · %d 个节点", inputKindLabel(l, p.Input.Kind), p.Filtered)
-	if p.Recognized != p.Filtered || p.Valid != p.Filtered {
-		sourceNodes += trf(l, "（识别 %d · 有效 %d）", p.Recognized, p.Valid)
-	}
-	summary := []string{
-		fact(l, "来源", sourceNodes),
-		fact(l, "方案", scenarioLabel(l, p, cat, hasCat)),
-	}
-	if len(p.Backends) > 0 {
-		names := make([]string, 0, len(p.Backends))
-		for _, backend := range p.Backends {
-			name := esc(backend.Name)
-			if backend.State == model.BackendOffline || backend.State == model.BackendDegraded {
-				name += trf(l, "（%s）", backendStateName(l, backend.State))
-			}
-			names = append(names, name)
-		}
-		summary = append(summary, fact(l, "后端", listJoin(l, names)))
-	}
-	if f := filterSummary(l, p.Filter); f != "" {
-		summary = append(summary, fact(l, "筛选", f))
-	}
-	if tLine := previewThreadsLine(l, p); tLine != "" {
-		summary = append(summary, tLine)
-	}
-	left := p.Usage.Remaining
-	limited := left.Tasks >= 0 || left.DownloadBytes >= 0 || left.UploadBytes >= 0
-	if limited {
-		summary = append(summary, fact(l, "额度", trf(l, "剩余 %s · ↓ %s ↑ %s", quotaText(l, left.Tasks), formatBudgetBytes(l, left.DownloadBytes), formatBudgetBytes(l, left.UploadBytes))))
-	}
-	for _, bq := range p.Usage.Backends {
-		r := bq.Remaining
-		if r.Tasks < 0 && r.DownloadBytes < 0 && r.UploadBytes < 0 {
-			continue
-		}
-		name := bq.Name
-		if name == "" {
-			name = bq.ID
-		}
-		summary = append(summary, fact(l, "后端额度", esc(name)+" · "+trf(l, "剩余 %s · ↓ %s ↑ %s", quotaText(l, r.Tasks), formatBudgetBytes(l, r.DownloadBytes), formatBudgetBytes(l, r.UploadBytes))))
-	}
-	lines := []string{
-		hb(trf(l, "🚀 准备就绪 · %s", quotaLabel(l, p.GroupID))),
-		"<blockquote>" + strings.Join(summary, "\n") + "</blockquote>",
-	}
-	if p.Valid > 0 && p.Filtered == 0 {
-		lines = append(lines, formatInputFailure(l, p, nil))
-	} else {
-		for i, failure := range p.Failures {
-			if i == 2 {
-				break
-			}
-			lines = append(lines, "❌ "+esc(truncateRunes(failure.Message, 80)))
-		}
-	}
-	if allOffline {
-		lines = append(lines, tr(l, "🔴 当前所选后端离线，请切换在线后端"))
-	}
-	if quotaBlocked {
-		lines = append(lines, tr(l, "💳 额度不足，可减少节点或改做轻量检查"))
-	}
-	if n := len(p.Invalid); n > 0 {
-		first := p.Invalid[0]
-		where := fmt.Sprintf("#%d", first.Index+1)
-		if first.Line > 0 {
-			where = trf(l, "第 %d 行", first.Line)
-		}
-		lines = append(lines, esc(truncateRunes(trf(l, "⚠️ 无效 %d 条：%s %s", n, where, friendlyInvalidReason(l, first)), 80)))
-	}
-	for _, warning := range summarizeWarnings(l, p.Warnings) {
-		lines = append(lines, "⚠️ "+warning)
-	}
-	var unavailable []string
-	for _, id := range p.Unavailable {
-		if label := localizeItemID(l, id, p.Selection.Offered); label != "" {
-			unavailable = append(unavailable, esc(label))
-		}
-	}
-	switch n := len(unavailable); {
-	case n > 4:
-		lines = append(lines, trf(l, "⚠️ 不可用 %d 项：%s", n, listPreview(l, unavailable, 3)))
-	case n > 0:
-		lines = append(lines, trf(l, "⚠️ 不可用：%s", listJoin(l, unavailable)))
-	}
-	if restrictions := summarizeRestrictions(l, p.Restrictions); len(restrictions) > 0 {
-		sep := "；"
-		if l == langEN {
-			sep = "; "
-		}
-		lines = append(lines, "⛔ "+strings.Join(restrictions, sep))
-	}
-	return strings.Join(lines, "\n")
+	return formatDraftCard(l, p, cat, hasCat, true, allOffline, quotaBlocked)
 }
 
 func quotaResourceName(l lang, resource string) string {
@@ -1174,20 +1117,27 @@ func liveStatusView(l lang, view control.TaskStatusView, now time.Time) string {
 	if qLine := queuePositionFact(l, status.State, status.QueuePosition, status.QueueLength); qLine != "" {
 		block = append(block, qLine)
 	}
-	if !terminal {
-		block = append(block, taskScopeLines(l, view)...)
+	singleBackend := len(status.Backends) == 1 && len(view.BackendRuns) <= 1
+	singleFailed := len(view.BackendRuns) == 1 && view.BackendRuns[0].Failure != nil
+	hasScope := false
+	if status.State == model.TaskPending {
+		scopeLines := taskScopeLines(l, view)
+		hasScope = len(scopeLines) > 0
+		block = append(block, scopeLines...)
 	}
 	var facts []string
-	if terminal && len(status.Backends) == 1 {
+	if singleBackend && !singleFailed && status.State != model.TaskPending {
 		if names := statusLocations(l, status); names != "" {
 			facts = append(facts, esc(names))
 		}
 	}
-	if p.NodesTotal > 0 {
-		facts = append(facts, trf(l, "节点 %d/%d", p.NodesDone, p.NodesTotal))
-	}
-	if p.Total > 0 {
-		facts = append(facts, trf(l, "检测项 %d/%d", min(p.Total, p.Done+p.Failed+p.Skipped), p.Total))
+	if status.State != model.TaskPending || !hasScope {
+		if p.NodesTotal > 0 {
+			facts = append(facts, trf(l, "节点 %d/%d", p.NodesDone, p.NodesTotal))
+		}
+		if p.Total > 0 {
+			facts = append(facts, trf(l, "检测项 %d/%d", min(p.Total, p.Done+p.Failed+p.Skipped), p.Total))
+		}
 	}
 	if d := elapsed(status, now); d != "" {
 		facts = append(facts, trf(l, "用时 %s", d))
@@ -1195,10 +1145,10 @@ func liveStatusView(l lang, view control.TaskStatusView, now time.Time) string {
 	switch {
 	case len(facts) > 0:
 		block = append(block, strings.Join(facts, " · "))
-	case !terminal:
+	case !terminal && !hasScope:
 		block = append(block, tr(l, "等待后端开始"))
 	}
-	if !terminal || len(status.Backends) != 1 || len(view.BackendRuns) > 1 || (len(view.BackendRuns) == 1 && view.BackendRuns[0].Failure != nil) {
+	if !singleBackend || singleFailed {
 		block = append(block, formatBackendRunLines(l, status, view.BackendRuns)...)
 	} else if len(view.BackendRuns) == 1 {
 		block = append(block, backendNoticeLines(l, view.BackendRuns[0].Notices)...)
@@ -1260,17 +1210,29 @@ func formatStatusView(l lang, view control.TaskStatusView) string {
 	if qLine := queuePositionFact(l, status.State, status.QueuePosition, status.QueueLength); qLine != "" {
 		facts = append(facts, qLine)
 	}
-	if p.Total == 0 && !status.State.Terminal() {
+	terminal := status.State.Terminal()
+	if p.Total == 0 && !terminal {
 		facts = append(facts, fact(l, "进度", tr(l, "等待执行")))
 	} else {
-		facts = append(facts, fact(l, "进度", fmt.Sprintf("%s %.0f%%", progressBar(p.Percent()), p.Percent())))
+		if !terminal {
+			facts = append(facts, fact(l, "进度", fmt.Sprintf("%s %.0f%%", progressBar(p.Percent()), p.Percent())))
+		}
 		counts := fmt.Sprintf("%d/%d", min(p.Total, p.Done+p.Failed+p.Skipped), p.Total)
 		if p.NodesTotal > 0 {
 			counts += " · " + trf(l, "节点 %d/%d", p.NodesDone, p.NodesTotal)
 		}
 		facts = append(facts, fact(l, "检测项", counts))
 	}
-	facts = append(facts, formatBackendRunLines(l, status, view.BackendRuns)...)
+	if terminal && len(status.Backends) == 1 && len(view.BackendRuns) <= 1 && (len(view.BackendRuns) == 0 || view.BackendRuns[0].Failure == nil) {
+		if name := statusLocations(l, status); name != "" {
+			facts = append(facts, fact(l, "后端", esc(name)))
+		}
+		if len(view.BackendRuns) == 1 {
+			facts = append(facts, backendNoticeLines(l, view.BackendRuns[0].Notices)...)
+		}
+	} else {
+		facts = append(facts, formatBackendRunLines(l, status, view.BackendRuns)...)
+	}
 	if len(status.ItemLabels) > 0 {
 		labels := make([]string, len(status.ItemLabels))
 		for i, label := range status.ItemLabels {
@@ -1409,47 +1371,37 @@ func hideColumnLabel(l lang, col string) string {
 }
 
 func formatStyleCard(l lang, eff model.ReportPreferences) string {
-	mask := tr(l, "开启")
+	mask := tr(l, "IP 脱敏开")
 	if eff.MaskIP != nil && !*eff.MaskIP {
-		mask = tr(l, "关闭")
+		mask = tr(l, "IP 脱敏关")
 	}
-	pageSize := tr(l, "自动（单图合并）")
+	pageSize := tr(l, "自动分页")
 	if eff.PageSize > 0 {
 		pageSize = trf(l, "%d 个/页", eff.PageSize)
 	}
-	hidden := tr(l, "无")
-	if len(eff.HideColumns) > 0 {
-		labels := make([]string, len(eff.HideColumns))
-		for i, col := range eff.HideColumns {
-			labels[i] = esc(hideColumnLabel(l, col))
-		}
-		hidden = listJoin(l, labels)
+	layout := sortByLabel(l, eff.SortBy) + " · " + pageSize
+	if n := len(eff.HideColumns); n > 0 {
+		layout += " · " + trf(l, "隐藏 %d 列", n)
 	}
 	summary := []string{
-		fact(l, "外观风格", reportStyleLabel(l, eff.Style)),
-		fact(l, "主题", themeLabel(l, eff.Theme)),
-		fact(l, "速度单位", speedUnitLabel(eff.SpeedUnit)),
-		fact(l, "单节点样式", singleNodeViewLabel(l, eff.SingleNodeView)),
-		fact(l, "清晰度", scaleLabel(l, eff.Scale)),
-		fact(l, "排序", sortByLabel(l, eff.SortBy)),
-		fact(l, "IP 脱敏", mask),
-		fact(l, "每页节点", pageSize),
-		fact(l, "隐藏列", hidden),
+		fact(l, "外观", reportStyleLabel(l, eff.Style)+" · "+themeLabel(l, eff.Theme)+" · "+scaleLabel(l, eff.Scale)),
+		fact(l, "显示", speedUnitLabel(eff.SpeedUnit)+" · "+singleNodeViewLabel(l, eff.SingleNodeView)+" · "+mask),
+		fact(l, "版面", layout),
+	}
+	var copyParts []string
+	if eff.Title != "" {
+		copyParts = append(copyParts, tr(l, "标题")+" "+esc(eff.Title))
 	}
 	if eff.Brand != "" {
-		summary = append(summary, fact(l, "品牌", esc(eff.Brand)))
-	}
-	if eff.Title != "" {
-		summary = append(summary, fact(l, "标题", esc(eff.Title)))
+		copyParts = append(copyParts, tr(l, "品牌")+" "+esc(eff.Brand))
 	}
 	if eff.Footer != "" {
-		summary = append(summary, fact(l, "页脚", esc(eff.Footer)))
+		copyParts = append(copyParts, tr(l, "页脚")+" "+esc(eff.Footer))
 	}
-	lines := []string{
-		hb(tr(l, "🎨 报告样式 · 与网页端同步")),
-		"<blockquote>" + strings.Join(summary, "\n") + "</blockquote>",
+	if len(copyParts) > 0 {
+		summary = append(summary, fact(l, "文案", strings.Join(copyParts, " · ")))
 	}
-	return strings.Join(lines, "\n")
+	return hb(tr(l, "🎨 报告样式 · 与网页端同步")) + "\n<blockquote>" + strings.Join(summary, "\n") + "</blockquote>"
 }
 
 func activePresetLabel(l lang, cat control.CatalogView) string {
@@ -1503,7 +1455,7 @@ func formatPresetCard(l lang, cat control.CatalogView) string {
 	lines := []string{
 		hb(tr(l, "🧪 默认测试方案 · 与网页端同步")),
 		"<blockquote>" + strings.Join(summary, "\n") + "</blockquote>",
-		trf(l, "发送订阅时默认采用当前方案，也可点选下方自选检测项或管理常用预设；前导 %s 可临时切换。", hcode(tr(l, "#方案名"))),
+		trf(l, "发送订阅时默认采用此方案；前导 %s 可临时切换。", hcode(tr(l, "#方案名"))),
 	}
 	return strings.Join(lines, "\n")
 }
@@ -1523,22 +1475,28 @@ func formatPerNodeLimit(l lang, limit *model.PayloadBytes) string {
 	return "↓ " + dl + " ↑ " + ul
 }
 
-// formatParams shows the session parameters. An empty duration shows the
-// effective default of the selected backends; the limit line shows the
-// smallest limit among them.
+// formatParams shows the session parameters in 4 concise grouped lines.
 func formatParams(l lang, params control.Params, limit *model.PayloadBytes, speed control.SpeedEffective, maxConc int) string {
 	n := params.Normalized()
-	duration := func(value, def int) string {
+	duration := func(value, def, capSec int) string {
+		s := trf(l, "默认 %ds", def)
 		if value > 0 {
-			return fmt.Sprintf("%ds", value)
+			s = fmt.Sprintf("%ds", value)
 		}
-		return trf(l, "默认 %ds", def)
+		if capSec > 0 {
+			s += trf(l, "（上限 %ds）", capSec)
+		}
+		return s
 	}
-	threads := func(value, def int) string {
+	threads := func(value, def, capT int) string {
+		s := trf(l, "默认 %dT", max(1, def))
 		if value > 0 {
-			return fmt.Sprintf("%dT", value)
+			s = fmt.Sprintf("%dT", value)
 		}
-		return trf(l, "默认 %dT", max(1, def))
+		if capT > 0 {
+			s += trf(l, "（上限 %dT）", capT)
+		}
+		return s
 	}
 	conc := tr(l, "默认")
 	if params.Concurrency > 0 {
@@ -1548,20 +1506,12 @@ func formatParams(l lang, params control.Params, limit *model.PayloadBytes, spee
 		conc += trf(l, "（上限 %d）", maxConc)
 	}
 	summary := []string{
-		fact(l, "测速", trf(l, "延迟样本 %d · 下载 %s · 上传 %s", n.LatencySamples, duration(params.DownloadSeconds, speed.DefaultDownloadSeconds), duration(params.UploadSeconds, speed.DefaultUploadSeconds))),
-		fact(l, "上限", trf(l, "下载 %s · 上传 %s", secondsLimit(l, speed.MaxDownloadSeconds), secondsLimit(l, speed.MaxUploadSeconds))),
-		fact(l, "线程", trf(l, "下载 %s（上限 %s） · 上传 %s（上限 %s）", threads(params.DownloadThreads, speed.DefaultDownloadThreads), threadsLimit(l, speed.MaxDownloadThreads), threads(params.UploadThreads, speed.DefaultUploadThreads), threadsLimit(l, speed.MaxUploadThreads))),
-		fact(l, "并发", conc+" · "+fact(l, "排序", sortByLabel(l, params.SortBy))),
-		fact(l, "多后端调度", backendModeLabel(l, params.BackendMode)),
-		fact(l, "超时", trf(l, "总 %ds · 单项 %ds · 脚本 %ds", n.TimeoutSeconds, n.SingleTimeoutSeconds, n.ScriptTimeoutSeconds)),
-		fact(l, "单节点流量", formatPerNodeLimit(l, limit)),
+		fact(l, "测速", trf(l, "样本 %d · 下载 %s · 上传 %s", n.LatencySamples, duration(params.DownloadSeconds, speed.DefaultDownloadSeconds, speed.MaxDownloadSeconds), duration(params.UploadSeconds, speed.DefaultUploadSeconds, speed.MaxUploadSeconds))),
+		fact(l, "线程", trf(l, "下载 %s · 上传 %s", threads(params.DownloadThreads, speed.DefaultDownloadThreads, speed.MaxDownloadThreads), threads(params.UploadThreads, speed.DefaultUploadThreads, speed.MaxUploadThreads))),
+		fact(l, "并发", conc+" · "+fact(l, "多后端调度", backendModeLabel(l, params.BackendMode))+" · "+fact(l, "排序", sortByLabel(l, params.SortBy))),
+		fact(l, "超时", trf(l, "总 %ds · 单项 %ds · 单节点 %s", n.TimeoutSeconds, n.SingleTimeoutSeconds, formatPerNodeLimit(l, limit))),
 	}
-	lines := []string{
-		hb(tr(l, "⏱ 执行参数")),
-		"<blockquote>" + strings.Join(summary, "\n") + "</blockquote>",
-		trf(l, "命令示例：%s", hcode("/params download=15 dl_threads=4 ul_threads=4 concurrency=8 mode=pipeline")),
-	}
-	return strings.Join(lines, "\n")
+	return hb(tr(l, "⏱ 执行参数")) + "\n<blockquote>" + strings.Join(summary, "\n") + "</blockquote>"
 }
 
 func formatAccountUsageCard(l lang, groupID string, info *accessInfo, u control.UsageView) string {
@@ -1785,40 +1735,7 @@ func formatSettingsHub(l lang, cat control.CatalogView, eff model.ReportPreferen
 		"🎨 " + fact(l, "样式", formatStyleSummary(l, eff)+" · "+pageLabel),
 		"🌐 " + fact(l, "语言", langPrefLabel(l, langPref)),
 	}
-	lines := []string{
-		hb(tr(l, "⚙️ 偏好与设置")),
-		"<blockquote>" + strings.Join(summary, "\n") + "</blockquote>",
-		tr(l, "统一管理默认测试方案、默认后端、报告样式、语言、用量与执行参数，修改与网页端实时同步。"),
-	}
-	return strings.Join(lines, "\n")
-}
-
-func formatItemsCompact(l lang, offered []model.TestItem, selected []string) string {
-	var avail []model.TestItem
-	for _, it := range offered {
-		if it.Enabled {
-			avail = append(avail, it)
-		}
-	}
-	if len(avail) == 0 {
-		return tr(l, "暂无可用项")
-	}
-	if selected == nil {
-		return trf(l, "全部可用（%d 项）", len(avail))
-	}
-	var labels []string
-	for _, id := range selected {
-		if it, ok := offeredItem(offered, id); ok && it.Enabled {
-			labels = append(labels, esc(itemLabel(l, it)))
-		}
-	}
-	if len(labels) == 0 {
-		return tr(l, "未选择")
-	}
-	if len(labels) == len(avail) {
-		return trf(l, "全部可用（%d 项）", len(avail))
-	}
-	return trf(l, "已选 %d/%d 项：%s", len(labels), len(avail), listPreview(l, labels, 2))
+	return hb(tr(l, "⚙️ 偏好与设置")) + "\n<blockquote>" + strings.Join(summary, "\n") + "</blockquote>"
 }
 
 func formatParamsCompact(l lang, params control.Params, limit *model.PayloadBytes, speed control.SpeedEffective) string {
@@ -1859,25 +1776,6 @@ func formatParamsCompact(l lang, params control.Params, limit *model.PayloadByte
 		parts = append(parts, formatPerNodeLimit(l, limit))
 	}
 	return strings.Join(parts, " · ")
-}
-
-func formatConfigHub(l lang, itemsSummary, backendsSummary string, filter model.Filter, params control.Params, limit *model.PayloadBytes, speed control.SpeedEffective) string {
-	flt := filterSummary(l, filter)
-	if flt == "" {
-		flt = tr(l, "无筛选")
-	}
-	summary := []string{
-		"🧪 " + fact(l, "检测项目", itemsSummary),
-		"🖥 " + fact(l, "执行后端", backendsSummary),
-		"🔍 " + fact(l, "节点筛选", flt),
-		"⏱ " + fact(l, "执行参数", formatParamsCompact(l, params, limit, speed)),
-	}
-	lines := []string{
-		hb(tr(l, "⚙️ 测试配置")),
-		"<blockquote>" + strings.Join(summary, "\n") + "</blockquote>",
-		tr(l, "选择下方配置项进行调整，修改后自动与网页端同步。"),
-	}
-	return strings.Join(lines, "\n")
 }
 
 func formatRuleDetail(l lang, rule control.Rule, isDefault bool, backendNames, itemNames []string) string {
@@ -1945,32 +1843,18 @@ func formatRuleDetail(l lang, rule control.Rule, isDefault bool, backendNames, i
 
 const helpZH = `<b>❓ 汐音 · 使用帮助</b>
 
-<b>🚀 开始测试</b>
-· 直发即测：直接发送订阅链接、分享链接或配置文件立即开测（支持前导 <code>#方案</code> 临时切换；多后端未固定时弹出一步选测卡）。
-· 命令直测：<code>/test</code> [#方案] 链接 [包含] [排除] 支持筛选与参数覆盖（<code>?s=&amp;include=&amp;sort=&amp;d=&amp;t=&amp;mode=parallel|pipeline|serial</code>）。
-· 场景快捷：<code>/speed</code> 下载测速 · <code>/uspeed</code> 上传测速 · <code>/topo</code> 拓扑分析 · <code>/re</code> 覆写复测上次任务。
-· 实用工具：<code>/subinfo</code>（<code>/traffic</code>）查询订阅流量与到期 · <code>/checkslave</code> 查看可见后端健康与延迟。
-· <code>/bgp AS13335</code> 查询 BGP 路由。
-· 显式预检：发送 <code>/preview</code> 链接/文件 可先查看节点预览与微调后再开测。
-· 高级测试在预览的「调整」或已完成的报告中，需后端支持。
+<b>🚀 私聊开测</b>
+· 直接发送订阅链接、分享链接或配置文件即可开测（前导 <code>#方案</code> 临时切换，<code>/preview</code> 先预检再测）。
+· 命令：<code>/test</code> [#方案] 链接 [包含] [排除]（支持 <code>?s=&amp;sort=&amp;d=&amp;t=&amp;mode=parallel|pipeline|serial</code>）。
+· 快捷：<code>/speed</code> 下载 · <code>/uspeed</code> 上传 · <code>/topo</code> 拓扑 · <code>/re</code> 复测上次 · <code>/subinfo</code> 查流量 · <code>/checkslave</code> 查后端 · <code>/bgp AS13335</code>。
 
-<b>📋 任务与报告</b>
-<code>/tasks</code>　最近任务、进度与报告；终态卡支持一键复测、换后端重测与换方案重测
-原图未送达时点「获取报告」，无需复测。送达不确定时先核对聊天记录。
-
-<b>⚙️ 偏好与设置</b>
-<code>/settings</code>　默认测试方案、默认后端、报告样式、语言、用量与执行参数
-<code>/start</code>　工作台主页 · <code>/help</code>　本帮助
+<b>📋 任务与设置</b>
+· <code>/tasks</code> 查看进度、补取原图与复测；<code>/settings</code> 管理方案、后端、样式与参数；<code>/start</code> 主页。
 
 <b>👥 群组用法</b>
-<code>/test@机器人</code> 订阅　自动清理源消息并直接开测（同样支持 <code>/speed</code> <code>/uspeed</code> <code>/topo</code> <code>/re</code>）
-<code>/subinfo@机器人</code> 订阅　查询订阅流量并自动清理原消息 · <code>/checkslave@机器人</code> 体检群内后端
-<code>/invite@机器人</code> [open] [包含] [排除]　回复成员可定向邀请，open 供一人领取
-不带订阅发起邀请，在私聊或工作台提交。请先核对额度和发图范围。
-白名单控制使用资格。私密详情禁止自动群发，其他情况按群直出、额度和实例设置发图。
-<code>@机器人</code> 订阅　同 /test@机器人；只发 <code>@机器人</code> 即发起隐私提交邀请
-
-兼容命令：<code>/preview</code> <code>/preset</code> <code>/config</code> <code>/style</code> <code>/filter</code> <code>/params</code> <code>/rules</code> <code>/report</code> <code>/stop</code> <code>/cancel</code> <code>/whoami</code> <code>/link</code> <code>/invite</code>`
+· <code>/test@机器人</code> 订阅（自动清理源消息，支持 <code>/speed</code> <code>/uspeed</code> <code>/topo</code> <code>/re</code> <code>/subinfo</code> <code>/checkslave</code>）。
+· <code>/invite@机器人</code> [open] 发起私聊/工作台隐私提交；<code>@机器人</code> 带订阅即测、空发即邀请。
+· 更多：<code>/preset</code> <code>/style</code> <code>/params</code> <code>/filter</code> <code>/rules</code> <code>/config</code> <code>/report</code> <code>/stop</code> <code>/cancel</code> <code>/whoami</code> <code>/link</code>`
 
 func helpText(l lang) string { return tr(l, helpZH) }
 

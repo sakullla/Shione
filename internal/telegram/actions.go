@@ -248,7 +248,7 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 			err = b.rulesCard(ctx, s, 0)
 		}
 	case "usage":
-		err = b.usageCard(ctx, s)
+		err = b.usageCard(ctx, s, a.Value)
 	case "presets", "default-plan":
 		err = b.presetCard(ctx, s, atoi(a.Value))
 	case "preset-quick":
@@ -284,70 +284,100 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		err = b.paramsCard(ctx, s)
 	case "params-dl", "params-ul":
 		b.hydratePersonalPrefs(ctx, s)
-		sec := atoi(a.Value)
 		speed, _, sErr := b.paramsPolicy(ctx, s)
 		if sErr != nil {
 			_ = b.answer(ctx, q.ID, "")
 			err = sErr
 		} else if a.Command == "params-dl" {
-			if sec > 0 && speed.Combined.MaxDownloadSeconds > 0 && sec > speed.Combined.MaxDownloadSeconds {
-				return toast(speedLimitText(l, "download", speed.Combined.MaxDownloadSeconds, speed, func(e control.SpeedEffective) int { return e.MaxDownloadSeconds }))
-			}
-			_ = b.answer(ctx, q.ID, "")
-			if s.Params.DownloadSeconds == sec {
-				s.Params.DownloadSeconds = 0
+			if a.Value == "cycle" {
+				_ = b.answer(ctx, q.ID, "")
+				s.Params.DownloadSeconds = nextCyclePreset(s.Params.DownloadSeconds, quickDurationCycle, speed.Combined.MaxDownloadSeconds)
 			} else {
-				s.Params.DownloadSeconds = sec
+				sec := atoi(a.Value)
+				if sec > 0 && speed.Combined.MaxDownloadSeconds > 0 && sec > speed.Combined.MaxDownloadSeconds {
+					return toast(speedLimitText(l, "download", speed.Combined.MaxDownloadSeconds, speed, func(e control.SpeedEffective) int { return e.MaxDownloadSeconds }))
+				}
+				_ = b.answer(ctx, q.ID, "")
+				if s.Params.DownloadSeconds == sec {
+					s.Params.DownloadSeconds = 0
+				} else {
+					s.Params.DownloadSeconds = sec
+				}
 			}
 			b.persistSessionParams(ctx, s)
 			err = b.paramsCard(ctx, s)
 		} else {
-			if sec > 0 && speed.Combined.MaxUploadSeconds > 0 && sec > speed.Combined.MaxUploadSeconds {
-				return toast(speedLimitText(l, "upload", speed.Combined.MaxUploadSeconds, speed, func(e control.SpeedEffective) int { return e.MaxUploadSeconds }))
-			}
-			_ = b.answer(ctx, q.ID, "")
-			if s.Params.UploadSeconds == sec {
-				s.Params.UploadSeconds = 0
+			if a.Value == "cycle" {
+				_ = b.answer(ctx, q.ID, "")
+				s.Params.UploadSeconds = nextCyclePreset(s.Params.UploadSeconds, quickDurationCycle, speed.Combined.MaxUploadSeconds)
 			} else {
-				s.Params.UploadSeconds = sec
+				sec := atoi(a.Value)
+				if sec > 0 && speed.Combined.MaxUploadSeconds > 0 && sec > speed.Combined.MaxUploadSeconds {
+					return toast(speedLimitText(l, "upload", speed.Combined.MaxUploadSeconds, speed, func(e control.SpeedEffective) int { return e.MaxUploadSeconds }))
+				}
+				_ = b.answer(ctx, q.ID, "")
+				if s.Params.UploadSeconds == sec {
+					s.Params.UploadSeconds = 0
+				} else {
+					s.Params.UploadSeconds = sec
+				}
 			}
 			b.persistSessionParams(ctx, s)
 			err = b.paramsCard(ctx, s)
 		}
 	case "params-dl-t", "params-ul-t":
 		b.hydratePersonalPrefs(ctx, s)
-		n := atoi(a.Value)
 		speed, _, sErr := b.paramsPolicy(ctx, s)
 		if sErr != nil {
 			_ = b.answer(ctx, q.ID, "")
 			err = sErr
 		} else if a.Command == "params-dl-t" {
-			if n > 0 && speed.Combined.MaxDownloadThreads > 0 && n > speed.Combined.MaxDownloadThreads {
-				return toast(threadLimitText(l, "download", speed.Combined.MaxDownloadThreads, speed, func(e control.SpeedEffective) int { return e.MaxDownloadThreads }))
-			}
-			if n > engine.MaxSpeedThreads {
-				return toast(trf(l, "🧵 下载线程不能超过 %d", engine.MaxSpeedThreads))
-			}
-			_ = b.answer(ctx, q.ID, "")
-			if n == 0 || s.Params.DownloadThreads == n {
-				s.Params.DownloadThreads = 0
+			if a.Value == "cycle" {
+				_ = b.answer(ctx, q.ID, "")
+				capT := speed.Combined.MaxDownloadThreads
+				if capT <= 0 || capT > engine.MaxSpeedThreads {
+					capT = engine.MaxSpeedThreads
+				}
+				s.Params.DownloadThreads = nextCyclePreset(s.Params.DownloadThreads, quickThreadPresets, capT)
 			} else {
-				s.Params.DownloadThreads = n
+				n := atoi(a.Value)
+				if n > 0 && speed.Combined.MaxDownloadThreads > 0 && n > speed.Combined.MaxDownloadThreads {
+					return toast(threadLimitText(l, "download", speed.Combined.MaxDownloadThreads, speed, func(e control.SpeedEffective) int { return e.MaxDownloadThreads }))
+				}
+				if n > engine.MaxSpeedThreads {
+					return toast(trf(l, "🧵 下载线程不能超过 %d", engine.MaxSpeedThreads))
+				}
+				_ = b.answer(ctx, q.ID, "")
+				if n == 0 || s.Params.DownloadThreads == n {
+					s.Params.DownloadThreads = 0
+				} else {
+					s.Params.DownloadThreads = n
+				}
 			}
 			b.persistSessionParams(ctx, s)
 			err = b.paramsCard(ctx, s)
 		} else {
-			if n > 0 && speed.Combined.MaxUploadThreads > 0 && n > speed.Combined.MaxUploadThreads {
-				return toast(threadLimitText(l, "upload", speed.Combined.MaxUploadThreads, speed, func(e control.SpeedEffective) int { return e.MaxUploadThreads }))
-			}
-			if n > engine.MaxSpeedThreads {
-				return toast(trf(l, "🧵 上传线程不能超过 %d", engine.MaxSpeedThreads))
-			}
-			_ = b.answer(ctx, q.ID, "")
-			if n == 0 || s.Params.UploadThreads == n {
-				s.Params.UploadThreads = 0
+			if a.Value == "cycle" {
+				_ = b.answer(ctx, q.ID, "")
+				capT := speed.Combined.MaxUploadThreads
+				if capT <= 0 || capT > engine.MaxSpeedThreads {
+					capT = engine.MaxSpeedThreads
+				}
+				s.Params.UploadThreads = nextCyclePreset(s.Params.UploadThreads, quickThreadPresets, capT)
 			} else {
-				s.Params.UploadThreads = n
+				n := atoi(a.Value)
+				if n > 0 && speed.Combined.MaxUploadThreads > 0 && n > speed.Combined.MaxUploadThreads {
+					return toast(threadLimitText(l, "upload", speed.Combined.MaxUploadThreads, speed, func(e control.SpeedEffective) int { return e.MaxUploadThreads }))
+				}
+				if n > engine.MaxSpeedThreads {
+					return toast(trf(l, "🧵 上传线程不能超过 %d", engine.MaxSpeedThreads))
+				}
+				_ = b.answer(ctx, q.ID, "")
+				if n == 0 || s.Params.UploadThreads == n {
+					s.Params.UploadThreads = 0
+				} else {
+					s.Params.UploadThreads = n
+				}
 			}
 			b.persistSessionParams(ctx, s)
 			err = b.paramsCard(ctx, s)
@@ -440,8 +470,30 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 	case "style":
 		err = b.styleCard(ctx, s)
 	case "style-theme":
-		theme := a.Value
-		err = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) { p.ReportPrefs.Theme = theme })
+		raw := strings.TrimSpace(a.Value)
+		if raw == "" || raw == "toggle" || raw == "cycle" {
+			defaults, dErr := b.ctrl.LoadStoredReportDefaults(ctx)
+			if dErr != nil {
+				err = dErr
+			} else {
+				err = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) {
+					eff := effectiveReportPrefs(p.ReportPrefs, defaults)
+					switch model.NormalizeReportTheme(eff.Theme) {
+					case model.ReportThemeLight:
+						p.ReportPrefs.Theme = model.ReportThemeDark
+					case model.ReportThemeDark:
+						p.ReportPrefs.Theme = model.ReportThemeOcean
+					case model.ReportThemeOcean:
+						p.ReportPrefs.Theme = model.ReportThemePaper
+					default:
+						p.ReportPrefs.Theme = model.ReportThemeLight
+					}
+				})
+			}
+		} else {
+			theme := raw
+			err = b.updateUserPrefs(ctx, s.Actor, func(p *control.UserPreferences) { p.ReportPrefs.Theme = theme })
+		}
 		if err == nil {
 			err = b.styleCard(ctx, s)
 		}
@@ -1156,6 +1208,17 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 		if err == nil {
 			err = b.card(ctx, s, hb(tr(l, "✅ 身份已确认"))+"\n"+tr(l, "请回到网页完成绑定。"), []choice{{lblRefreshState, "home", ""}})
 		}
+	case "pick-cancel":
+		forgetRetestTask(s.DraftID)
+		_ = b.discardDraft(ctx, s)
+		s.Launch = ""
+		s.Input, s.TaskID = nil, ""
+		s.DraftID = ""
+		s.Revision = 0
+		s.ConfirmMode = false
+		s.LastPreview = control.Preview{}
+		b.resetChoice(s)
+		err = b.home(ctx, s)
 	case "share":
 		err = b.share(ctx, s, a.Value)
 	}
@@ -1180,7 +1243,7 @@ func knownPrivateCommand(cmd string) bool {
 		"style-mask", "style-hide", "style-hide-toggle", "style-hide-clear", "style-page", "style-set-page", "style-text", "style-title", "style-brand",
 		"style-footer", "style-clear-text", "style-reset", "invite-mode", "more", "current-preview", "preview", "items", "default-items",
 		"items-cat", "items-cat-toggle", "items-cat-on", "items-cat-off", "items-all", "items-none", "draft-options", "filter-proto",
-		"pick-proto", "filter-proto-clear", "backends", "default-backends", "backends-clear", "capabilities", "pick-item", "pick-backend", "pick-launch-backend", "pick-direct-backend", "pick-direct-preset", "pick-backend-multi", "pick-backend-page", "pick-direct-toggle", "pick-direct-start", "ready", "light",
+		"pick-proto", "filter-proto-clear", "backends", "default-backends", "backends-clear", "capabilities", "pick-item", "pick-backend", "pick-launch-backend", "pick-direct-backend", "pick-direct-preset", "pick-backend-multi", "pick-backend-page", "pick-direct-toggle", "pick-direct-start", "pick-cancel", "ready", "light",
 		"light-run", "fix-drop-unavailable", "fix-reset-params", "include", "exclude", "include-regex", "exclude-regex", "save",
 		"filter-clear", "confirm", "status", "pages", "morepages", "pages-all", "live-report", "page",
 		"stop", "retest", "retest-backend", "retest-preset", "retest-pick-quick", "retest-pick-rule", "rule", "link", "share", "launch-discard":
@@ -1808,9 +1871,9 @@ func (b *Bot) previewCard(ctx context.Context, s *session, p control.Preview, pr
 		}
 		if s.Input != nil {
 			if needBackendPick {
-				rows = append(rows, []choice{{lblItems, "items", ""}, {lblParams, "params", ""}}, []choice{{lblAdjust, "more", ""}})
+				rows = append(rows, []choice{{lblItems, "items", ""}, {lblAdjust, "more", ""}})
 			} else {
-				rows = append(rows, []choice{{lblItems, "items", ""}, {lblBackends, "backends", ""}}, []choice{{lblParams, "params", ""}, {lblAdjust, "more", ""}})
+				rows = append(rows, []choice{{lblItems, "items", ""}, {lblBackends, "backends", ""}}, []choice{{lblAdjust, "more", ""}})
 			}
 		} else if len(p.BackendItems) > 0 {
 			rows = append(rows, []choice{{lblCapabilities, "capabilities", "0/0"}})
@@ -1968,31 +2031,42 @@ func (b *Bot) confirmReadyCard(ctx context.Context, s *session, p control.Previe
 }
 
 // moreCard replaces the preview card in place with the grouped adjust panel:
-// scenario, items, filter, backends, parameters, style and rules. Quick
-// checks live in the items card, backend capabilities in the backends card
-// and saving a rule in the rules card, so the panel stays within 9 buttons.
+// when opened from previewCard (where Items & Backends already sit on the main
+// card), it only shows non-duplicated controls; when opened from the 2-row
+// confirmReadyCard, it includes Items & Backends too, staying within 9 buttons.
 func (b *Bot) moreCard(ctx context.Context, s *session) error {
 	l := s.lang
-	lines := []string{hb(tr(l, lblAdjust))}
+	flt := tr(l, "无")
 	if f := filterSummary(l, s.Filter); f != "" {
-		lines = append(lines, fact(l, "筛选", f))
-	} else {
-		lines = append(lines, fact(l, "筛选", tr(l, "无")))
+		flt = f
 	}
 	back := lblBack
 	if s.ConfirmMode {
 		back = lblBackConfirm
 	}
-	lines = append(lines, tr(l, "调整本次测试的方案、检测项目、筛选、执行后端或参数，完成后返回确认开测。"))
-	rows := [][]choice{
-		{{lblPresets, "presets", ""}, {lblItems, "items", ""}},
-		{{lblFilter, "draft-options", ""}, {lblBackends, "backends", ""}},
-		{{lblParams, "params", ""}, {lblStyle, "style", ""}},
-		{{lblSavedPresets, "rules", ""}},
-		navRow(choice{back, "current-preview", ""}),
+	text := hb(tr(l, lblAdjust)) + "\n<blockquote>" + fact(l, "筛选", flt) + "</blockquote>"
+	var rows [][]choice
+	var diagRow int
+	if s.ConfirmMode {
+		rows = [][]choice{
+			{{lblPresets, "presets", ""}, {lblItems, "items", ""}},
+			{{lblFilter, "draft-options", ""}, {lblBackends, "backends", ""}},
+			{{lblParams, "params", ""}, {lblStyle, "style", ""}},
+			{{lblSavedPresets, "rules", ""}},
+			navRow(choice{back, "current-preview", ""}),
+		}
+		diagRow = 3
+	} else {
+		rows = [][]choice{
+			{{lblPresets, "presets", ""}, {lblFilter, "draft-options", ""}},
+			{{lblParams, "params", ""}, {lblStyle, "style", ""}},
+			{{lblSavedPresets, "rules", ""}},
+			navRow(choice{back, "current-preview", ""}),
+		}
+		diagRow = 2
 	}
 	if s.matchesPreview() {
-		rows[3] = append(rows[3], b.draftDiagnostic(ctx, s, s.LastPreview)...)
+		rows[diagRow] = append(rows[diagRow], b.draftDiagnostic(ctx, s, s.LastPreview)...)
 	}
 	keys, err := b.keys(ctx, s, rows)
 	if err != nil {
@@ -2003,7 +2077,7 @@ func (b *Bot) moreCard(ctx context.Context, s *session) error {
 			keys = insertBeforeNav(keys, []button{app})
 		}
 	}
-	_, err = b.show(ctx, s, strings.Join(lines, "\n"), keys)
+	_, err = b.show(ctx, s, text, keys)
 	return err
 }
 
@@ -2305,7 +2379,7 @@ func (b *Bot) settingsCard(ctx context.Context, s *session) error {
 	rows := [][]choice{
 		{{lblDefaultPlan, "default-plan", ""}, {lblDefaultBackends, "default-backends", ""}},
 		{{lblStyle, "style", ""}, {lblLanguage, "settings-lang", ""}},
-		{{lblAccount, "usage", ""}, {lblParams, "params", ""}},
+		{{lblAccount, "usage", "settings"}, {lblParams, "params", ""}},
 		navRow(homeChoice()),
 	}
 	return b.card(ctx, s, text, rows...)
@@ -2410,7 +2484,31 @@ func (b *Bot) persistSessionParams(ctx context.Context, s *session) {
 }
 
 var quickDurationPresets = []int{5, 10, 15, 30}
+var quickDurationCycle = []int{0, 5, 10, 15, 30}
 var quickThreadPresets = []int{0, 1, 4, 8}
+
+// nextCyclePreset returns the next preset in presets that fits within capLimit
+// (when capLimit > 0), wrapping back to 0 (default).
+func nextCyclePreset(cur int, presets []int, capLimit int) int {
+	var allowed []int
+	for _, v := range presets {
+		if v == 0 || capLimit <= 0 || v <= capLimit {
+			allowed = append(allowed, v)
+		}
+	}
+	if len(allowed) == 0 {
+		return 0
+	}
+	for i, v := range allowed {
+		if v == cur {
+			return allowed[(i+1)%len(allowed)]
+		}
+		if v > cur {
+			return v
+		}
+	}
+	return allowed[0]
+}
 
 func (b *Bot) paramsCard(ctx context.Context, s *session) error {
 	l := s.lang
@@ -2418,30 +2516,17 @@ func (b *Bot) paramsCard(ctx context.Context, s *session) error {
 	if err != nil {
 		return b.replySessionControlError(ctx, s, err)
 	}
-	durRow := func(prefix, cmd string, current int) []choice {
-		row := make([]choice, 0, len(quickDurationPresets))
-		for _, sec := range quickDurationPresets {
-			label := fmt.Sprintf("%s %ds", prefix, sec)
-			if current == sec {
-				label = "✓ " + label
-			}
-			row = append(row, choice{label, cmd, strconv.Itoa(sec)})
+	durVal := func(sec int) string {
+		if sec <= 0 {
+			return tr(l, "默认")
 		}
-		return row
+		return fmt.Sprintf("%ds", sec)
 	}
-	threadRow := func(prefix, cmd string, current int) []choice {
-		row := make([]choice, 0, len(quickThreadPresets))
-		for _, n := range quickThreadPresets {
-			label := fmt.Sprintf("%s %dT", prefix, n)
-			if n == 0 {
-				label = prefix + " " + tr(l, "默认")
-			}
-			if current == n {
-				label = "✓ " + label
-			}
-			row = append(row, choice{label, cmd, strconv.Itoa(n)})
+	threadVal := func(n int) string {
+		if n <= 0 {
+			return tr(l, "默认")
 		}
-		return row
+		return fmt.Sprintf("%dT", n)
 	}
 	modeLabel := lblBackendModeParallel
 	switch model.NormalizeBackendMode(s.Params.BackendMode) {
@@ -2451,12 +2536,16 @@ func (b *Bot) paramsCard(ctx context.Context, s *session) error {
 		modeLabel = lblBackendModeSerial
 	}
 	rows := [][]choice{
-		durRow("↓", "params-dl", s.Params.DownloadSeconds),
-		durRow("↑", "params-ul", s.Params.UploadSeconds),
-		threadRow("↓", "params-dl-t", s.Params.DownloadThreads),
-		threadRow("↑", "params-ul-t", s.Params.UploadThreads),
-		{{lblConcurrency, "params-conc", ""}, {lblTimeout, "params-timeout", ""}, {lblNodeLimit, "params-limit", ""}},
-		{{modeLabel, "params-mode", ""}},
+		{
+			{"↓ " + trf(l, "时长：%s", durVal(s.Params.DownloadSeconds)), "params-dl", "cycle"},
+			{"↑ " + trf(l, "时长：%s", durVal(s.Params.UploadSeconds)), "params-ul", "cycle"},
+		},
+		{
+			{"↓ " + trf(l, "线程：%s", threadVal(s.Params.DownloadThreads)), "params-dl-t", "cycle"},
+			{"↑ " + trf(l, "线程：%s", threadVal(s.Params.UploadThreads)), "params-ul-t", "cycle"},
+		},
+		{{lblConcurrency, "params-conc", ""}, {lblTimeout, "params-timeout", ""}},
+		{{lblNodeLimit, "params-limit", ""}, {modeLabel, "params-mode", ""}},
 	}
 	if hasActiveDraft(s) {
 		backLabel := lblBack
@@ -2465,10 +2554,7 @@ func (b *Bot) paramsCard(ctx context.Context, s *session) error {
 		}
 		rows = append(rows, []choice{{lblResetDefault, "params-reset", ""}, {backLabel, "current-preview", ""}})
 	} else {
-		rows = append(rows,
-			[]choice{{lblResetDefault, "params-reset", ""}},
-			[]choice{{lblBackSettings, "settings", ""}, homeChoice()},
-		)
+		rows = append(rows, []choice{{lblResetDefault, "params-reset", ""}, {lblBackSettings, "settings", ""}})
 	}
 	return b.card(ctx, s, formatParams(l, s.Params, s.PerNodeLimit, speed.Combined, maxConc), rows...)
 }
@@ -2575,7 +2661,7 @@ func (b *Bot) paramsLimitCard(ctx context.Context, s *session) error {
 	return b.card(ctx, s, text, rows...)
 }
 
-func (b *Bot) usageCard(ctx context.Context, s *session) error {
+func (b *Bot) usageCard(ctx context.Context, s *session, from ...string) error {
 	u, err := b.ctrl.Usage(ctx, s.Actor, s.GroupID)
 	if err != nil {
 		return b.replySessionControlError(ctx, s, err)
@@ -2586,9 +2672,14 @@ func (b *Bot) usageCard(ctx context.Context, s *session) error {
 			infoPtr = &info
 		}
 	}
+	if !hasActiveDraft(s) && len(from) > 0 && from[0] == "settings" {
+		return b.card(ctx, s, formatAccountUsageCard(s.lang, s.GroupID, infoPtr, u), navRow(choice{lblBackSettings, "settings", ""}, homeChoice()))
+	}
 	backLabel, backCmd := backCommandFor(s)
 	return b.card(ctx, s, formatAccountUsageCard(s.lang, s.GroupID, infoPtr, u), []choice{{backLabel, backCmd, ""}})
 }
+
+const rulesPerPage = 8
 
 func (b *Bot) rulesCard(ctx context.Context, s *session, offset int) error {
 	rules, err := b.ctrl.ScopedRules(ctx, s.Actor, s.GroupID)
@@ -2606,7 +2697,7 @@ func (b *Bot) rulesCard(ctx context.Context, s *session, offset int) error {
 		offset = 0
 	}
 	applyMode := s.Input != nil && s.TaskID == ""
-	for _, r := range rules[offset:min(len(rules), offset+12)] {
+	for _, r := range rules[offset:min(len(rules), offset+rulesPerPage)] {
 		label := "📌 " + r.Name
 		if r.ID == defaultID {
 			label = "★ " + r.Name
@@ -2617,7 +2708,7 @@ func (b *Bot) rulesCard(ctx context.Context, s *session, offset int) error {
 		}
 		rows = append(rows, []choice{{label, cmd, r.ID}})
 	}
-	if nav := listNavigation("rules", offset, len(rules)); len(nav) != 0 {
+	if nav := listNavigation("rules", offset, rulesPerPage, len(rules)); len(nav) != 0 {
 		rows = append(rows, nav)
 	}
 	text := hb(tr(s.lang, lblRules))
@@ -2733,6 +2824,7 @@ func (b *Bot) confirm(ctx context.Context, s *session, id string, rev int) error
 	if err != nil {
 		return b.sessionErrorCard(ctx, s, err)
 	}
+	forgetRetestTask(id)
 	s.TaskID = status.TaskID
 	res, err := b.keys(ctx, s, b.taskChoices(ctx, s.ChatID, status.TaskID, status.State.Terminal(), true))
 	if err != nil {
@@ -3050,6 +3142,7 @@ func (b *Bot) prepareRetestSession(ctx context.Context, s *session, id string) (
 	s.ConfirmMode = false
 	s.restorePreview(p)
 	s.Input = &control.InputRequest{}
+	rememberRetestTask(p.DraftID, id)
 	return p, nil
 }
 
@@ -3142,7 +3235,7 @@ func (b *Bot) retestPresetCard(ctx context.Context, s *session, id string) error
 	if len(ruleRow) > 0 {
 		rows = append(rows, ruleRow)
 	}
-	rows = append(rows, navRow(homeChoice()))
+	rows = append(rows, navRow(choice{lblBackTask, "status", id}, homeChoice()))
 	facts := []string{
 		fact(l, "当前方案", esc(sessionPickPresetDisplay(l, s, cat))),
 		fact(l, "后端", esc(backendNamesSummary(cat, s.Backends))),

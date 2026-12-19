@@ -152,6 +152,7 @@ const (
 	lblLeaveInvite          = "❌ 放弃邀请并执行"
 	lblAbandonInvite        = "❌ 放弃邀请"
 	lblBackTask             = "← 返回任务"
+	lblDiagChangeMode       = "← 换模式"
 
 	// Mini App buttons: exactly four names.
 	lblAppOpen     = "🌐 打开工作台"  // no context: home, onboarding, group cards
@@ -181,7 +182,7 @@ var vocabulary = []string{
 	lblReissueInvite, lblToggleOpenInvite, lblToggleSelfInvite, lblSwitchPersonalQuota, lblSwitchGroupQuota,
 	lblAllowInviteePickOff, lblAllowInviteePickOn, lblRequireConfirmOff, lblRequireConfirmOn,
 	lblConfirmRun, lblSubmitSponsorConfirm, lblKeywordFilter, lblResend,
-	lblKeepInvite, lblLeaveInvite, lblAbandonInvite, lblBackTask,
+	lblKeepInvite, lblLeaveInvite, lblAbandonInvite, lblBackTask, lblDiagChangeMode,
 	lblAppOpen, lblAppContinue, lblAppView, lblAppSubmit,
 }
 

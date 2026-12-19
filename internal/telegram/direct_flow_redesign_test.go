@@ -588,3 +588,48 @@ func TestDirectLaunchRulePerNodeLimitPreservedThroughBackendPicker(t *testing.T)
 		t.Fatalf("tasks = %d backends=%v", len(jobs), e.result(jobs[0].TaskID).Backends)
 	}
 }
+
+func TestPickerCancelAndRetestBackNavigation(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	registerBackend(t, e, "b2", "二号", false)
+
+	// 1. Fresh direct backend picker offers Cancel (discards draft and returns to Home).
+	e.send(200, nativeYAML)
+	picker := e.api.cardAt(t, 200, 0)
+	cancelBtn := findButton(t, picker, lblCancel)
+	if cancelBtn.Style != "danger" {
+		t.Fatalf("picker cancel style = %q, want danger", cancelBtn.Style)
+	}
+	e.click(t, 200, picker, lblCancel)
+	home := e.api.cardAt(t, 200, 0)
+	if home.ID != picker.ID || !strings.Contains(home.Text, "汐音工作台") || strings.Contains(home.Text, "有未提交的草稿") {
+		t.Fatalf("picker cancel did not cleanly return to Home: %+v", home)
+	}
+
+	// 2. Complete a task on b1, then verify both retest-backend and retest-preset offer ← 返回任务.
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{DefaultBackends: []string{"b1"}}); err != nil {
+		t.Fatal(err)
+	}
+	e.send(200, nativeYAML)
+	taskID := e.tasks("200")[0].TaskID
+	e.dispatch(taskID)
+	e.bot.drain(ctx)
+	terminal := e.api.cardAt(t, 200, 0)
+
+	e.click(t, 200, terminal, lblRetestBackend)
+	bkPicker := e.api.cardAt(t, 200, 0)
+	findButton(t, bkPicker, lblBackTask)
+	e.click(t, 200, bkPicker, lblBackTask)
+	if back := e.api.cardAt(t, 200, 0); !strings.Contains(back.Text, "已完成") || strings.Contains(back.Text, "100%") {
+		t.Fatalf("retest-backend back to task = %q", back.Text)
+	}
+
+	e.click(t, 200, terminal, lblRetestPreset)
+	prPicker := e.api.cardAt(t, 200, 0)
+	findButton(t, prPicker, lblBackTask)
+	e.click(t, 200, prPicker, lblBackTask)
+	if back := e.api.cardAt(t, 200, 0); !strings.Contains(back.Text, "已完成") {
+		t.Fatalf("retest-preset back to task = %q", back.Text)
+	}
+}

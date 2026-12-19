@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,7 +32,7 @@ func buttonStyle(c choice) string {
 	switch c.command {
 	case "diag-start", "confirm", "link", "light-run", "fix-drop-unavailable", "fix-reset-params", "inv-dm-confirm", "gs-run", "pick-direct-start":
 		return "success"
-	case "stop", "group-stop", "group-cancel", "items-none", "items-cat-off", "filter-clear", "rule-delete", "inv-cancel", "inv-dm-abandon", "inv-slot-leave", "launch-discard":
+	case "stop", "group-stop", "group-cancel", "items-none", "items-cat-off", "filter-clear", "rule-delete", "inv-cancel", "inv-dm-abandon", "inv-slot-leave", "launch-discard", "pick-cancel":
 		return "danger"
 	default:
 		return ""
@@ -855,16 +856,16 @@ func (b *Bot) tasksCard(ctx context.Context, s *session, offset int) error {
 		offset = 0
 	}
 	for _, task := range tasks[offset:min(len(tasks), offset+tasksPerPage)] {
-		if task.SourceLabel == "" {
-			// The list omits the source; the task status names the uploaded
-			// file or the rule the reader may see.
+		if task.SourceLabel == "" && (strings.TrimSpace(task.Title) == "" || slices.Contains(controlTaskTitles, strings.TrimSpace(task.Title))) {
+			// The list omits the source; only fetch status when the title is
+			// generic so uploaded filenames or rule names still appear.
 			if st, sErr := b.ctrl.Status(ctx, s.Actor, task.TaskID); sErr == nil {
 				task.SourceLabel = st.SourceLabel
 			}
 		}
 		rows = append(rows, []choice{{taskListLabel(l, task), "status", task.TaskID}})
 	}
-	if nav := listNavigation("history", offset, len(tasks)); len(nav) != 0 {
+	if nav := listNavigation("history", offset, tasksPerPage, len(tasks)); len(nav) != 0 {
 		rows = append(rows, nav)
 	}
 	pages := (len(tasks) + tasksPerPage - 1) / tasksPerPage
@@ -878,7 +879,7 @@ func (b *Bot) tasksCard(ctx context.Context, s *session, offset int) error {
 }
 
 // tasksPerPage is the number of tasks on one /tasks page.
-const tasksPerPage = 12
+const tasksPerPage = 8
 
 // taskListLabel is one task list button: state, time, a distinguishable
 // title (the source label when known) and the node count. Long titles are
@@ -902,13 +903,16 @@ func taskListLabel(l lang, task model.TaskStatus) string {
 	return head + " · " + truncateRunes(title, max(6, budget)) + tail
 }
 
-func listNavigation(command string, offset, total int) []choice {
+func listNavigation(command string, offset, pageSize, total int) []choice {
+	if pageSize <= 0 {
+		pageSize = tasksPerPage
+	}
 	var nav []choice
 	if offset > 0 {
-		nav = append(nav, choice{lblPrevPage, command, strconv.Itoa(max(0, offset-12))})
+		nav = append(nav, choice{lblPrevPage, command, strconv.Itoa(max(0, offset-pageSize))})
 	}
-	if offset+12 < total {
-		nav = append(nav, choice{lblNextPage, command, strconv.Itoa(offset + 12)})
+	if offset+pageSize < total {
+		nav = append(nav, choice{lblNextPage, command, strconv.Itoa(offset + pageSize)})
 	}
 	return nav
 }

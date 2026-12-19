@@ -97,32 +97,37 @@ func TestInteractiveParamsCardAndDurationPresets(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Bare /params opens an interactive card reflecting 15s default and 5s/10s/15s/30s buttons.
+	// Bare /params opens a compact interactive card (<= 5 rows, <= 12 buttons) with cycle buttons.
 	e.send(200, "/params")
 	card := e.api.cardAt(t, 200, 0)
+	if len(card.Markup.Rows) > 5 || buttonCount(card, true) > 12 {
+		t.Fatalf("params card overloaded: %d rows, %d buttons", len(card.Markup.Rows), buttonCount(card, true))
+	}
 	if !strings.Contains(card.Text, "下载 默认 15s") || !strings.Contains(card.Text, "上传 默认 15s") {
 		t.Fatalf("params card = %q", card.Text)
 	}
-	for _, label := range []string{"↓ 5s", "↓ 10s", "↓ 15s", "↓ 30s", "↑ 5s", "↑ 10s", "↑ 15s", "↑ 30s", lblConcurrency, lblTimeout, lblNodeLimit, lblResetDefault} {
+	for _, label := range []string{"↓ 时长：默认", "↑ 时长：默认", "↓ 线程：默认", "↑ 线程：默认", lblConcurrency, lblTimeout, lblNodeLimit, lblResetDefault} {
 		findButton(t, card, label)
 	}
 
-	// Clicking over-limit ↓ 30s is rejected by backend cap (20s) without mutating value.
-	e.click(t, 200, card, "↓ 30s")
-	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "下载 默认 15s") {
-		t.Fatalf("over-limit preset mutated duration: %q", c.Text)
-	}
-
-	// Clicking ↓ 15s sets explicit 15s; clicking ↑ 10s sets explicit 10s; persisted to UserPreferences.
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "↓ 15s")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "↑ 10s")
+	// Cycling download duration steps 0 -> 5 -> 10 -> 15 -> 0 (automatically skipping 30s > 20s cap).
+	e.click(t, 200, card, "↓ 时长：默认")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "↓ 时长：5s")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "↓ 时长：10s")
+	// Cycling upload duration steps 0 -> 5 -> 10.
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "↑ 时长：默认")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "↑ 时长：5s")
 	card = e.api.cardAt(t, 200, 0)
-	findButton(t, card, "✓ ↓ 15s")
-	findButton(t, card, "✓ ↑ 10s")
+	findButton(t, card, "↓ 时长：15s")
+	findButton(t, card, "↑ 时长：10s")
 	prefs, err := e.ctrl.GetUserPreferences(ctx, "200")
 	if err != nil || prefs.LastParams.DownloadSeconds != 15 || prefs.LastParams.UploadSeconds != 10 {
 		t.Fatalf("persisted params = %+v err=%v", prefs.LastParams, err)
 	}
+	// One more download cycle skips over-cap 30s and wraps to default (0).
+	e.click(t, 200, card, "↓ 时长：15s")
+	card = e.api.cardAt(t, 200, 0)
+	findButton(t, card, "↓ 时长：默认")
 
 	// Sub-cards: timeout and per-node traffic limit.
 	e.click(t, 200, card, lblTimeout)
@@ -139,17 +144,16 @@ func TestInteractiveParamsCardAndDurationPresets(t *testing.T) {
 	// Reset clears params and per-node limit.
 	e.click(t, 200, card, lblResetDefault)
 	card = e.api.cardAt(t, 200, 0)
-	if !strings.Contains(card.Text, "下载 默认 15s") || !strings.Contains(card.Text, "单节点流量\u3000不限") {
+	if !strings.Contains(card.Text, "下载 默认 15s") || !strings.Contains(card.Text, "单节点 不限") {
 		t.Fatalf("reset params card = %q", card.Text)
 	}
 
-	// Linked from Home (via flat 偏好与设置), Preview, and More.
+	// Linked from Home (via flat 偏好与设置) and Adjust panel.
 	e.send(200, "/start")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "⚙️ 偏好与设置")
 	findButton(t, e.api.cardAt(t, 200, 0), "⏱ 执行参数")
 	e.send(200, "/preview "+nativeYAML)
 	preview := e.api.cardAt(t, 200, 0)
-	findButton(t, preview, "⏱ 执行参数")
 	e.click(t, 200, preview, "🛠 调整")
 	findButton(t, e.api.cardAt(t, 200, 0), "⏱ 执行参数")
 }
@@ -175,8 +179,8 @@ func TestBareItemsBackendsAndFullStyleCoverage(t *testing.T) {
 	// /style covers all 9 model.ReportPreferences fields.
 	e.send(200, "/style")
 	sc := e.api.cardAt(t, 200, 0)
-	e.click(t, 200, sc, "○ 深色")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 1x 标准")
+	e.click(t, 200, sc, "🌓 主题：浅色")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🖼 清晰度：2x 高清")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), lblStyleSort)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 上传降序")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "🛡 IP 脱敏：开")
@@ -206,7 +210,7 @@ func TestBareItemsBackendsAndFullStyleCoverage(t *testing.T) {
 		t.Fatalf("unexpected ReportPrefs = %+v", rp)
 	}
 	finalStyle := e.api.cardAt(t, 200, 0).Text
-	for _, want := range []string{"深色", "1x 标准", "上传降序", "关闭", "50 个/页", "协议", "TideLab", "Weekly Check", "Internal Use"} {
+	for _, want := range []string{"深色", "1x 标准", "上传降序", "IP 脱敏关", "50 个/页", "隐藏 1 列", "TideLab", "Weekly Check", "Internal Use"} {
 		if !strings.Contains(finalStyle, want) {
 			t.Fatalf("style summary missing %q:\n%s", want, finalStyle)
 		}
@@ -506,10 +510,10 @@ func TestGroupEdgeCasesChitchatAndR5BindingConflicts(t *testing.T) {
 		t.Fatalf("group-retest Mini App link = %q", appBtn.URL)
 	}
 
-	// 4. Private menu registers core + koipy parity commands, and private /invite shows concise guidance
+	// 4. Private menu registers 6 core commands, and private /invite shows concise guidance
 	//    instead of creating a redundant self-invite slot state machine.
-	if len(privateMenu) != 11 {
-		t.Fatalf("len(privateMenu) = %d, want 11: %+v", len(privateMenu), privateMenu)
+	if len(privateMenu) != 6 {
+		t.Fatalf("len(privateMenu) = %d, want 6: %+v", len(privateMenu), privateMenu)
 	}
 	e.send(200, "/invite")
 	inviteGuide := e.api.cardAt(t, 200, 0)
@@ -630,8 +634,9 @@ func TestPreviewParamsAndProtocolFilterRefreshBeforeConfirmAndDirectLaunchPerNod
 	// 1. From active preview, modify /params (duration + per-node limit) -> 返回预览 -> 开始测试.
 	e.send(200, "/preview "+nativeYAML)
 	preview1 := e.api.cardAt(t, 200, 0)
-	e.click(t, 200, preview1, "⏱ 执行参数")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "↓ 5s")
+	e.click(t, 200, preview1, "🛠 调整")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "⏱ 执行参数")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "↓ 时长：默认")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), lblNodeLimit)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "↓ 10 MiB")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), lblBackParams)
@@ -740,12 +745,27 @@ func TestStyleHideColumnsAndHTMLEscapingConsistency(t *testing.T) {
 		t.Fatalf("group unknown preset error double-escaped or unescaped: %q", groupErr)
 	}
 
-	// 4. Plain-text callback toast does NOT HTML-escape backend names.
+	// 4. Plain-text callback toast does NOT HTML-escape backend names (explicit over-cap params-dl).
 	e.send(200, "/params")
+	s, err := e.bot.loadSession(ctx, "200", 200, "personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	overCapKeys, err := e.bot.keys(ctx, s, [][]choice{{{"↓ 30s", "params-dl", "30"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	e.api.mu.Lock()
 	e.api.toasts = nil
 	e.api.mu.Unlock()
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "↓ 30s")
+	if err := e.bot.HandleUpdate(ctx, Update{CallbackQuery: &CallbackQuery{
+		ID:      "cb-over-cap",
+		From:    &User{ID: 200},
+		Data:    overCapKeys[0][0].Data,
+		Message: &Message{MessageID: e.api.cardAt(t, 200, 0).ID, Chat: Chat{ID: 200, Type: "private"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
 	e.api.mu.Lock()
 	toasts := append([]string(nil), e.api.toasts...)
 	e.api.mu.Unlock()

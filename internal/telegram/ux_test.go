@@ -230,15 +230,15 @@ func TestButtonStylesReflectActionSemantics(t *testing.T) {
 	if got := findButton(t, preview, "🚀 立即开测").Style; got != "success" {
 		t.Fatalf("start button style = %q, want success", got)
 	}
-	for _, label := range []string{"🧪 检测项目", "🖥 执行后端", "⏱ 执行参数", "🛠 调整"} {
+	for _, label := range []string{"🧪 检测项目", "🖥 执行后端", "🛠 调整"} {
 		if got := findButton(t, preview, label).Style; got != "" {
 			t.Fatalf("%s button style = %q, want neutral empty", label, got)
 		}
 	}
-	// Secondary panel keeps all controls neutral.
+	// Secondary panel keeps all controls neutral and avoids duplicating preview buttons.
 	e.click(t, 200, preview, "🛠 调整")
 	more := e.api.cardAt(t, 200, 0)
-	for _, label := range []string{"⚡ 快捷方案", "🧪 检测项目", "🔍 筛选节点", "🖥 执行后端", "⏱ 执行参数", "🎨 报告样式", lblSavedPresets, "← 返回"} {
+	for _, label := range []string{"⚡ 快捷方案", "🔍 筛选节点", "⏱ 执行参数", "🎨 报告样式", lblSavedPresets, "← 返回"} {
 		if got := findButton(t, more, label).Style; got != "" {
 			t.Fatalf("more button %q style = %q, want neutral empty", label, got)
 		}
@@ -435,10 +435,10 @@ func TestStreamlinedStyleSubViewsAndBlockquoteCards(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false)
 
-	// 1. /style main card is streamlined (<= 8 rows, <= 20 buttons) with Sort & Copy sub-views.
+	// 1. /style main card is streamlined (<= 6 rows, <= 13 buttons) with Sort & Copy sub-views.
 	e.send(200, "/style")
 	sc := e.api.cardAt(t, 200, 0)
-	if len(sc.Markup.Rows) > 8 || buttonCount(sc, true) > 20 {
+	if len(sc.Markup.Rows) > 6 || buttonCount(sc, true) > 13 {
 		t.Fatalf("streamlined /style still overloaded: %d rows, %d buttons: %+v", len(sc.Markup.Rows), buttonCount(sc, true), sc.Markup.Rows)
 	}
 	findButton(t, sc, lblStyleSort)

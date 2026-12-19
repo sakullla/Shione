@@ -15,25 +15,16 @@ type menuCommand struct {
 var privateMenu = []menuCommand{
 	{"start", "主页与指引"},
 	{"test", "发起测试"},
-	{"speed", "下载测速"},
-	{"uspeed", "上传测速"},
-	{"topo", "拓扑分析"},
-	{"re", "复测上次任务"},
-	{"subinfo", "订阅流量查询"},
-	{"checkslave", "后端健康体检"},
 	{"tasks", "任务与报告"},
 	{"settings", "偏好与设置"},
+	{"subinfo", "订阅流量查询"},
 	{"help", "使用帮助"},
 }
 var groupMenu = []menuCommand{
 	{"test", "发起测试"},
-	{"speed", "下载测速"},
-	{"uspeed", "上传测速"},
-	{"topo", "拓扑分析"},
+	{"invite", "邀请成员提交"},
 	{"re", "复测上次任务"},
 	{"subinfo", "订阅流量查询"},
-	{"checkslave", "后端健康体检"},
-	{"invite", "邀请成员提交"},
 	{"help", "群组用法"},
 }
 

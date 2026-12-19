@@ -138,7 +138,7 @@ func TestRevokedUserCallbackShowsOnboardingInsteadOfIsolatedError(t *testing.T) 
 		t.Fatalf("pre-revoke /style = %q", styleCard.Text)
 	}
 	e.send(100, "/revoke 200")
-	e.click(t, 200, styleCard, "○ 深色")
+	e.click(t, 200, styleCard, "🌓 主题：浅色")
 	afterStyle := e.api.cardAt(t, 200, 0)
 	if afterStyle.ID != styleCard.ID || !strings.Contains(afterStyle.Text, "尚未开通个人测试") {
 		t.Fatalf("revoked style-theme got %+v, want onboarding card", afterStyle)
@@ -155,7 +155,7 @@ func TestRevokedUserCallbackShowsOnboardingInsteadOfIsolatedError(t *testing.T) 
 		t.Fatalf("pre-revoke /params = %q", paramsCard.Text)
 	}
 	e.send(100, "/revoke 200")
-	e.click(t, 200, paramsCard, "↓ 10s")
+	e.click(t, 200, paramsCard, "↓ 时长：默认")
 	afterParams := e.api.cardAt(t, 200, 0)
 	if afterParams.ID != paramsCard.ID || !strings.Contains(afterParams.Text, "尚未开通个人测试") {
 		t.Fatalf("revoked params-dl got %+v, want onboarding card", afterParams)
@@ -172,7 +172,7 @@ func TestRevokedUserCallbackShowsOnboardingInsteadOfIsolatedError(t *testing.T) 
 		t.Fatalf("pre-revoke /style = %q", styleCard2.Text)
 	}
 	e.send(100, "/revoke 200")
-	e.click(t, 200, styleCard2, "○ 深色")
+	e.click(t, 200, styleCard2, "🌓 主题：浅色")
 	afterStyle2 := e.api.cardAt(t, 200, 0)
 	if afterStyle2.ID != styleCard2.ID || !strings.Contains(afterStyle2.Text, "尚未开通个人测试") {
 		t.Fatalf("revoked style-theme got %+v, want onboarding card", afterStyle2)
@@ -228,13 +228,14 @@ func TestAuthorizedDashboardAndUnifiedConfigHub(t *testing.T) {
 		}
 	}
 
-	// Navigate directly from flat /settings to editors and back via "← 偏好与设置".
+	// Navigate directly from flat /settings to editors (incl. Account & Usage) and back via "← 偏好与设置".
 	for _, editor := range []struct {
 		btn, titleSub string
 	}{
 		{lblDefaultPlan, "默认测试方案"},
 		{lblDefaultBackends, "后端 · 已选"},
 		{lblParams, "执行参数"},
+		{lblAccount, "账号与用量"},
 	} {
 		e.click(t, 200, e.api.cardAt(t, 200, 0), editor.btn)
 		sub := e.api.cardAt(t, 200, 0)
@@ -242,7 +243,6 @@ func TestAuthorizedDashboardAndUnifiedConfigHub(t *testing.T) {
 			t.Fatalf("editor %q card = %q", editor.btn, sub.Text)
 		}
 		findButton(t, sub, lblBackSettings)
-		findButton(t, sub, "🏠 主页")
 		e.click(t, 200, sub, lblBackSettings)
 		if back := e.api.cardAt(t, 200, 0); !strings.Contains(back.Text, "<b>⚙️ 偏好与设置</b>") {
 			t.Fatalf("back from %q did not return to settings hub: %q", editor.btn, back.Text)

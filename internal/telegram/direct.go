@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/tideecho/tideecho/internal/control"
 	"github.com/tideecho/tideecho/internal/engine"
@@ -597,82 +598,29 @@ func (b *Bot) handleDirectRawInput(ctx context.Context, sess *session, text stri
 	return b.directLaunch(ctx, sess, req, launch)
 }
 
-func (b *Bot) handleConfirmInput(ctx context.Context, sess *session, text string) error {
-	return b.handleDirectRawInput(ctx, sess, text)
+var retestOrigin sync.Map // draftID -> source taskID (bounded to active retest pickers)
+
+func rememberRetestTask(draftID, taskID string) {
+	if draftID == "" || taskID == "" {
+		return
+	}
+	retestOrigin.Store(draftID, taskID)
 }
 
-func (b *Bot) handleConfirmDocument(ctx context.Context, sess *session, doc *Document) error {
-	return b.handleDirectDocument(ctx, sess, doc, testLaunch{})
+func recallRetestTask(draftID string) string {
+	if draftID == "" {
+		return ""
+	}
+	if v, ok := retestOrigin.Load(draftID); ok {
+		return v.(string)
+	}
+	return ""
 }
 
-// confirmInput prepares a preview draft hydrated from the user's current
-// scenario/preferences and presents 1 concise confirmation card.
-func (b *Bot) confirmInput(ctx context.Context, sess *session, input control.InputRequest) error {
-	b.resetChoice(sess)
-	sess.ConfirmMode = true
-	sess.Input = &input
-	sess.DraftID = ""
-	sess.Revision = 0
-	sess.TaskID = ""
-	req, cat, err := b.baseDirectRequest(ctx, sess.Actor, sess.GroupID, input, "", sess.lang)
-	if err != nil {
-		var reqErr *control.RequestError
-		if errors.As(err, &reqErr) {
-			return b.replySessionControlError(ctx, sess, err)
-		}
-		return b.reply(ctx, sess.ChatID, esc(err.Error()))
+func forgetRetestTask(draftID string) {
+	if draftID != "" {
+		retestOrigin.Delete(draftID)
 	}
-	if len(cat.Backends) == 0 {
-		return b.noVisibleBackendCard(ctx, sess)
-	}
-	if req.RuleID == "" && req.PerNodeLimit == nil && sess.PerNodeLimit != nil {
-		cp := *sess.PerNodeLimit
-		req.PerNodeLimit = &cp
-	}
-	sess.Offered = append([]model.TestItem(nil), cat.Items...)
-	if len(req.Backends) > 0 {
-		sess.Backends = append([]string(nil), req.Backends...)
-	} else if rb := ruleBackends(cat, req.RuleID); len(rb) > 0 {
-		sess.Backends = rb
-	} else {
-		sess.Backends = append([]string(nil), cat.DefaultBackends...)
-	}
-	if req.Items != nil {
-		sess.Items = append([]string(nil), req.Items...)
-	} else {
-		sess.Items = nil
-	}
-	sess.ItemsKnown = true
-	sess.Filter = req.Filter
-	if req.Params != nil {
-		sess.Params = *req.Params
-	} else {
-		sess.Params = control.Params{}
-	}
-	sess.PerNodeLimit = req.PerNodeLimit
-	if len(sess.Backends) == 0 && needsManualBackendPick(cat) {
-		return b.directBackendPickCard(ctx, sess, cat, false)
-	}
-	preview, err := b.refreshPreview(ctx, sess)
-	if err != nil {
-		var reqErr *control.RequestError
-		if errors.As(err, &reqErr) && reqErr.Code == control.CodeInvalid {
-			if speed, ok := reqErr.Details.(control.SpeedLimitExceeded); ok {
-				return b.card(ctx, sess, speedExceededText(sess.lang, speed),
-					[]choice{{lblResetParamsRun, "fix-reset-params", ""}},
-					[]choice{{lblParams, "params", ""}},
-				)
-			}
-			if conc, ok := reqErr.Details.(control.ConcurrencyLimitExceeded); ok {
-				return b.card(ctx, sess, concurrencyExceededText(sess.lang, conc),
-					[]choice{{lblResetParamsRun, "fix-reset-params", ""}},
-					[]choice{{lblParams, "params", ""}},
-				)
-			}
-		}
-		return b.replySessionControlError(ctx, sess, err)
-	}
-	return b.confirmReadyCard(ctx, sess, preview, "")
 }
 
 func (b *Bot) handleDirectInput(ctx context.Context, sess *session, text string, launch testLaunch) error {
@@ -857,7 +805,7 @@ func quickPresetSwitchRows(l lang, cat control.CatalogView, activeKind, activeID
 	return rows
 }
 
-const backendsPerPage = 16
+const backendsPerPage = 8
 
 func paginateBackends(list []control.BackendView, page int) (slice []control.BackendView, curPage, totalPages int) {
 	if len(list) == 0 {
@@ -1006,7 +954,15 @@ func (b *Bot) directBackendPickCard(ctx context.Context, sess *session, cat cont
 			rows = append(rows, []choice{{lblMultiSelectBackend, "pick-backend-multi", ""}})
 		}
 	}
-	rows = append(rows, []choice{{lblSettings, "settings", ""}, homeChoice()})
+	if sess.Input != nil && sess.Input.Value == "" && sess.DraftID != "" {
+		if taskID := recallRetestTask(sess.DraftID); taskID != "" {
+			rows = append(rows, navRow(choice{lblBackTask, "status", taskID}, homeChoice()))
+		} else {
+			rows = append(rows, navRow(choice{lblCancel, "pick-cancel", ""}, homeChoice()))
+		}
+	} else {
+		rows = append(rows, navRow(choice{lblCancel, "pick-cancel", ""}, homeChoice()))
+	}
 
 	title := tr(l, "🖥 请先选择测速后端")
 	if sess.PickMulti {
@@ -1598,12 +1554,6 @@ func (b *Bot) styleCard(ctx context.Context, sess *session) error {
 		return b.replySessionControlError(ctx, sess, err)
 	}
 	eff := effectiveReportPrefs(prefs.ReportPrefs, defaults)
-	mark := func(active bool, label string) string {
-		if active {
-			return "✓ " + tr(l, label)
-		}
-		return "○ " + tr(l, label)
-	}
 	maskLabel := "🛡 " + tr(l, "IP 脱敏：开")
 	if eff.MaskIP != nil && !*eff.MaskIP {
 		maskLabel = "🛡 " + tr(l, "IP 脱敏：关")
@@ -1624,34 +1574,28 @@ func (b *Bot) styleCard(ctx context.Context, sess *session) error {
 		nextSingle = model.SingleNodeViewCard
 		singleLabel = "📋 " + tr(l, "单节点：紧凑表格")
 	}
+	nextScale := "1"
+	if eff.Scale == 1 {
+		nextScale = "2"
+	}
 	rows := [][]choice{
 		{
-			{mark(curTheme == model.ReportThemeLight, "浅色"), "style-theme", model.ReportThemeLight},
-			{mark(curTheme == model.ReportThemeDark, "深色"), "style-theme", model.ReportThemeDark},
-		},
-		{
-			{mark(curTheme == model.ReportThemeOcean, "潮汐青"), "style-theme", model.ReportThemeOcean},
-			{mark(curTheme == model.ReportThemePaper, "暖纸白"), "style-theme", model.ReportThemePaper},
-		},
-		{
-			{mark(curStyle == model.ReportStyleModern, "现代热力"), "style-visual", model.ReportStyleModern},
-			{mark(curStyle == model.ReportStyleClassic, "经典饱满"), "style-visual", model.ReportStyleClassic},
-			{mark(curStyle == model.ReportStyleMinimal, "克制极简"), "style-visual", model.ReportStyleMinimal},
+			{"🌓 " + trf(l, "主题：%s", themeLabel(l, curTheme)), "style-theme", "cycle"},
+			{"🎨 " + trf(l, "风格：%s", reportStyleLabel(l, curStyle)), "style-visual", "cycle"},
 		},
 		{
 			{unitLabel, "style-unit", nextUnit},
 			{singleLabel, "style-single", nextSingle},
 		},
 		{
-			{mark(eff.Scale != 1, "2x 高清"), "style-scale", "2"},
-			{mark(eff.Scale == 1, "1x 标准"), "style-scale", "1"},
-		},
-		{
+			{"🖼 " + trf(l, "清晰度：%s", scaleLabel(l, eff.Scale)), "style-scale", nextScale},
 			{maskLabel, "style-mask", "toggle"},
-			{lblStyleSort, "style-sort-menu", ""},
 		},
 		{
+			{lblStyleSort, "style-sort-menu", ""},
 			{lblHideColumns, "style-hide", ""},
+		},
+		{
 			{lblPageSize, "style-page", ""},
 			{lblStyleText, "style-text", ""},
 		},
@@ -1664,7 +1608,7 @@ func (b *Bot) styleCard(ctx context.Context, sess *session) error {
 		}
 		nav = append(nav, choice{backLabel, "current-preview", ""})
 	} else {
-		nav = append(nav, choice{lblSettings, "settings", ""}, homeChoice())
+		nav = append(nav, choice{lblBackSettings, "settings", ""})
 	}
 	rows = append(rows, nav)
 	return b.card(ctx, sess, formatStyleCard(l, eff), rows...)

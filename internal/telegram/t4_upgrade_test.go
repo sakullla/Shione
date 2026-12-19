@@ -35,35 +35,51 @@ func TestParamsThreadsCLIInteractiveLimitsAndPreviewSync(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. /params renders effective thread defaults & limits and interactive quick buttons.
+	// 1. /params renders effective thread defaults & limits and streamlined cycle buttons.
 	e.send(200, "/params")
 	card := e.api.cardAt(t, 200, 0)
 	if !strings.Contains(card.Text, "默认 2T（上限 4T）") || !strings.Contains(card.Text, "默认 1T（上限 2T）") {
 		t.Fatalf("params card missing thread defaults/limits: %q", card.Text)
 	}
-	findButton(t, card, "✓ ↓ 默认")
-	findButton(t, card, "↓ 4T")
-	findButton(t, card, "↓ 8T")
-	findButton(t, card, "✓ ↑ 默认")
-	findButton(t, card, "↑ 4T")
+	findButton(t, card, "↓ 线程：默认")
+	findButton(t, card, "↑ 线程：默认")
 
-	// 2. Clicking a thread count above backend limit returns a rejection toast and leaves params unchanged.
-	e.click(t, 200, card, "↓ 8T")
+	// 2. Explicit over-limit thread callbacks return a rejection toast and leave params unchanged.
+	s, err := e.bot.loadSession(ctx, "200", 200, "personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	overKeys, err := e.bot.keys(ctx, s, [][]choice{{{"↓ 8T", "params-dl-t", "8"}, {"↑ 4T", "params-ul-t", "4"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.bot.HandleUpdate(ctx, Update{CallbackQuery: &CallbackQuery{
+		ID: "cb-dl-over", From: &User{ID: 200}, Data: overKeys[0][0].Data,
+		Message: &Message{MessageID: card.ID, Chat: Chat{ID: 200, Type: "private"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
 	if toast := e.api.lastToast(); !strings.Contains(toast, "下载线程不能超过 4") || !strings.Contains(toast, "本地") {
 		t.Fatalf("expected download thread limit toast, got %q", toast)
 	}
-	e.click(t, 200, card, "↑ 4T")
+	if err := e.bot.HandleUpdate(ctx, Update{CallbackQuery: &CallbackQuery{
+		ID: "cb-ul-over", From: &User{ID: 200}, Data: overKeys[0][1].Data,
+		Message: &Message{MessageID: card.ID, Chat: Chat{ID: 200, Type: "private"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
 	if toast := e.api.lastToast(); !strings.Contains(toast, "上传线程不能超过 2") || !strings.Contains(toast, "本地") {
 		t.Fatalf("expected upload thread limit toast, got %q", toast)
 	}
 
-	// 3. Clicking a valid thread override persists and updates the card.
-	e.click(t, 200, card, "↓ 4T")
+	// 3. Cycling download threads steps 0 -> 1 -> 4 (skipping 8 > cap 4) and persists.
+	e.click(t, 200, card, "↓ 线程：默认")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "↓ 线程：1T")
 	updated := e.api.cardAt(t, 200, 0)
 	if !strings.Contains(updated.Text, "下载 4T（上限 4T）") {
 		t.Fatalf("updated params card = %q", updated.Text)
 	}
-	findButton(t, updated, "✓ ↓ 4T")
+	findButton(t, updated, "↓ 线程：4T")
 	prefs, err := e.ctrl.GetUserPreferences(ctx, "200")
 	if err != nil || prefs.LastParams.DownloadThreads != 4 {
 		t.Fatalf("persisted DownloadThreads = %d err=%v, want 4", prefs.LastParams.DownloadThreads, err)

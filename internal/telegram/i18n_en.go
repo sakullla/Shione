@@ -779,32 +779,18 @@ var enDict = map[string]string{
 
 	helpZH: `<b>❓ Shione · Help</b>
 
-<b>🚀 Start a test</b>
-· Direct launch: send a subscription link, share links or a config file to start testing right away (supports leading <code>#preset</code>; shows a 1-step backend picker when multiple backends are unpinned).
-· Command launch: <code>/test</code> [#preset] link [include] [exclude] supports filter and param overrides (<code>?s=&amp;include=&amp;sort=&amp;d=&amp;t=&amp;mode=parallel|pipeline|serial</code>).
-· Scene shortcuts: <code>/speed</code> download speed · <code>/uspeed</code> upload speed · <code>/topo</code> topology · <code>/re</code> retest last task with overrides.
-· Utilities: <code>/subinfo</code> (<code>/traffic</code>) check subscription traffic &amp; expiry · <code>/checkslave</code> check visible backend health &amp; latency.
-· <code>/bgp AS13335</code> look up BGP routes.
-· Explicit preview: send <code>/preview</code> link/file to inspect and tweak nodes before running.
-· On supported backends, open Advanced tests under Adjust in a preview or on a completed report.
+<b>🚀 Private tests</b>
+· Send a subscription link, share links or config file to start right away (prefix <code>#preset</code> to override once; use <code>/preview</code> to inspect first).
+· Command: <code>/test</code> [#preset] link [include] [exclude] (supports <code>?s=&amp;sort=&amp;d=&amp;t=&amp;mode=parallel|pipeline|serial</code>).
+· Shortcuts: <code>/speed</code> download · <code>/uspeed</code> upload · <code>/topo</code> topology · <code>/re</code> retest last · <code>/subinfo</code> traffic · <code>/checkslave</code> backends · <code>/bgp AS13335</code>.
 
-<b>📋 Tasks & reports</b>
-<code>/tasks</code>  Recent tasks, progress and reports; terminal cards support 1-tap retest, change-backend retest, and change-preset retest
-Tap Get report to retrieve missing pages without retesting. Check the chat first if delivery is uncertain.
-
-<b>⚙️ Preferences</b>
-<code>/settings</code>  Default test plan, default backends, report style, language, usage & execution params
-<code>/start</code>  Workbench home · <code>/help</code>  This help
+<b>📋 Tasks &amp; settings</b>
+· <code>/tasks</code> check progress, get reports &amp; retest; <code>/settings</code> manage plan, backends, style &amp; params; <code>/start</code> home.
 
 <b>👥 Group usage</b>
-<code>/test@bot</code> subscription  Auto-deletes source message and launches directly (also supports <code>/speed</code> <code>/uspeed</code> <code>/topo</code> <code>/re</code>)
-<code>/subinfo@bot</code> subscription  Check subscription traffic &amp; auto-delete source · <code>/checkslave@bot</code> check group backends
-<code>/invite@bot</code> [open] [include] [exclude]  Reply to invite a member or use open for a single claim.
-Omit the subscription to start an invite. Check the quota and audience, then submit in DM or the Mini App.
-Allowlists control eligibility. Private details block automatic group posts. Otherwise group settings, quota and instance defaults determine delivery.
-<code>@bot</code> subscription  Same as /test@bot; <code>@bot</code> alone starts a private submission invite
-
-Compatible commands: <code>/preview</code> <code>/preset</code> <code>/config</code> <code>/style</code> <code>/filter</code> <code>/params</code> <code>/rules</code> <code>/report</code> <code>/stop</code> <code>/cancel</code> <code>/whoami</code> <code>/link</code> <code>/invite</code>`,
+· <code>/test@bot</code> subscription (auto-deletes source; also supports <code>/speed</code> <code>/uspeed</code> <code>/topo</code> <code>/re</code> <code>/subinfo</code> <code>/checkslave</code>).
+· <code>/invite@bot</code> [open] start private DM/Mini App submission; <code>@bot</code> tests with input or invites when bare.
+· More: <code>/preset</code> <code>/style</code> <code>/params</code> <code>/filter</code> <code>/rules</code> <code>/config</code> <code>/report</code> <code>/stop</code> <code>/cancel</code> <code>/whoami</code> <code>/link</code>`,
 
 	// --- backend execution notices ---
 	"⚠️ 该执行节点版本过旧或不支持订阅 DNS 配置，节点服务器按其自身 DNS 解析。": "⚠️ This backend is outdated or does not support the subscription DNS config; node servers were resolved with its own DNS.",
@@ -1396,4 +1382,28 @@ Compatible commands: <code>/preview</code> <code>/preset</code> <code>/config</c
 	"⚠️ 当前测速后端未配置可用的出口探针或目标，无法执行出口段诊断":                                            "⚠️ No available exit probe or target is configured on this backend for exit route diagnostics.",
 	"⚠️ 当前测速后端的入口段 MTR 不可用，请检查运行环境或探测协议设置":                                         "⚠️ Entry MTR is unavailable on this backend. Check its MTR runtime or probe protocol settings.",
 	"🔄 后端诊断配置已变更，请刷新后重新预览并确认":                                                        "🔄 Backend diagnostic settings changed. Refresh, preview again, and confirm.",
+
+	// --- Telegram UX simplification (Chunk 1 + Chunk 2 shared vocabulary) ---
+	"🔬 高级诊断":                                "🔬 Diagnostics",
+	"🚀 开始诊断":                                "🚀 Start diagnostic",
+	"← 换模式":                                  "← Change mode",
+	"主题：%s":                                  "Theme: %s",
+	"风格：%s":                                  "Style: %s",
+	"清晰度：%s":                                 "Scale: %s",
+	"时长：%s":                                  "Duration: %s",
+	"线程：%s":                                  "Threads: %s",
+	"外观":                                     "Appearance",
+	"显示":                                     "Display",
+	"版面":                                     "Layout",
+	"文案":                                     "Copy",
+	"IP 脱敏开":                                 "IP mask on",
+	"IP 脱敏关":                                 "IP mask off",
+	"隐藏 %d 列":                                "%d cols hidden",
+	"（上限 %ds）":                               " (max %ds)",
+	"（上限 %dT）":                               " (max %dT)",
+	"样本 %d · 下载 %s · 上传 %s":                  "%d samples · Down %s · Up %s",
+	"下载 %s · 上传 %s · 并发 %s":                  "Down %s · Up %s · Conc %s",
+	"调度":                                     "Schedule",
+	"总 %ds · 单项 %ds · 单节点 %s":                "Total %ds · Item %ds · Per-node %s",
+	"发送订阅时默认采用此方案；前导 %s 可临时切换。":              "Used by default for new subscriptions; prefix %s to override once.",
 }

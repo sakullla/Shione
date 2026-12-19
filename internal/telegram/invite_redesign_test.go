@@ -1144,24 +1144,22 @@ func TestReportFourThemesInStyleAndInviteReportPNG(t *testing.T) {
 	})
 	setupGroup(t, e)
 
-	// 1. /style renders 2x2 theme buttons (light, dark, ocean, paper) in ZH and EN.
+	// 1. /style cycles through all 4 themes (light -> dark -> ocean -> paper) via 1-tap theme button.
 	e.send(200, "/style")
 	zhCard := e.api.cardAt(t, 200, 0)
-	findButton(t, zhCard, "✓ 浅色")
-	findButton(t, zhCard, "○ 深色")
-	findButton(t, zhCard, "○ 潮汐青")
-	findButton(t, zhCard, "○ 暖纸白")
+	findButton(t, zhCard, "🌓 主题：浅色")
 
-	// Tap Ocean and Paper buttons via callbacks and verify persistence + labels.
-	e.click(t, 200, zhCard, "○ 潮汐青")
-	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "主题　潮汐青") {
+	// Tap theme cycle to dark -> ocean -> paper and verify persistence + labels.
+	e.click(t, 200, zhCard, "🌓 主题：浅色")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🌓 主题：深色")
+	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "潮汐青") {
 		t.Fatalf("ocean style card = %q", c.Text)
 	}
 	if prefs, err := e.ctrl.GetUserPreferences(ctx, "200"); err != nil || prefs.ReportPrefs.Theme != "ocean" {
 		t.Fatalf("ocean pref = %+v err=%v", prefs, err)
 	}
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "○ 暖纸白")
-	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "主题　暖纸白") {
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "🌓 主题：潮汐青")
+	if c := e.api.cardAt(t, 200, 0); !strings.Contains(c.Text, "暖纸白") {
 		t.Fatalf("paper style card = %q", c.Text)
 	}
 	if prefs, err := e.ctrl.GetUserPreferences(ctx, "200"); err != nil || prefs.ReportPrefs.Theme != "paper" {
@@ -1187,19 +1185,18 @@ func TestReportFourThemesInStyleAndInviteReportPNG(t *testing.T) {
 		t.Fatalf("invalid theme reply = %q", bad)
 	}
 
-	// English /style card renders all 4 theme names without Chinese leakage.
+	// English /style card renders localized theme button without Chinese leakage.
 	enUser := &User{ID: 200, LanguageCode: "en-US"}
 	if err := e.bot.HandleUpdate(ctx, Update{Message: &Message{MessageID: 10, From: enUser, Chat: Chat{ID: 200, Type: "private"}, Text: "/style ocean"}}); err != nil {
 		t.Fatal(err)
 	}
 	enCard := e.api.cardAt(t, 200, 0)
-	if !strings.Contains(enCard.Text, "Theme: Ocean") || hasHan(enCard.Text) {
+	if !strings.Contains(enCard.Text, "Ocean") || hasHan(enCard.Text) {
 		t.Fatalf("EN ocean style card = %q", enCard.Text)
 	}
-	findButton(t, enCard, "✓ Ocean")
-	findButton(t, enCard, "○ Paper")
-	findButton(t, enCard, "○ Light")
-	findButton(t, enCard, "○ Dark")
+	findButton(t, enCard, "🌓 Theme: Ocean")
+	e.clickAs(t, enUser, enCard, "🌓 Theme: Ocean")
+	findButton(t, e.api.cardAt(t, 200, 0), "🌓 Theme: Paper")
 
 	// 2. GET /v1/telegram/invites/{id}/report.png accepts all 4 themes and rejects invalid themes.
 	msg := &Message{

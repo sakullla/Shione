@@ -19,41 +19,45 @@ func TestStyleCardNewCallbacksAndBidirectionalWebSync(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false)
 
-	// 1. Open /style in ZH and verify defaults & new controls.
+	// 1. Open /style in ZH and verify defaults & streamlined controls (<= 6 rows, <= 13 buttons).
 	e.send(200, "/style")
 	sc := e.api.cardAt(t, 200, 0)
-	for _, want := range []string{"外观风格　现代热力", "速度单位　MB/s", "单节点样式　详单卡片"} {
+	if len(sc.Markup.Rows) > 6 || buttonCount(sc, true) > 13 {
+		t.Fatalf("styleCard overloaded: %d rows, %d buttons", len(sc.Markup.Rows), buttonCount(sc, true))
+	}
+	for _, want := range []string{"外观　现代热力 · 浅色 · 2x 高清", "显示　MB/s · 详单卡片 · IP 脱敏开"} {
 		if !strings.Contains(sc.Text, want) {
 			t.Fatalf("styleCard missing %q in:\n%s", want, sc.Text)
 		}
 	}
-	findButton(t, sc, "✓ 现代热力")
-	findButton(t, sc, "○ 经典饱满")
-	findButton(t, sc, "○ 克制极简")
+	findButton(t, sc, "🌓 主题：浅色")
+	findButton(t, sc, "🎨 风格：现代热力")
 	findButton(t, sc, "⚡ 单位：MB/s")
 	findButton(t, sc, "📋 单节点：详单卡片")
 
-	// 2. Tap style-visual, style-unit, style-single callbacks and verify persistence.
-	e.click(t, 200, sc, "○ 经典饱满")
+	// 2. Tap style-visual (cycle), style-unit, style-single callbacks and verify persistence.
+	e.click(t, 200, sc, "🎨 风格：现代热力")
 	sc = e.api.cardAt(t, 200, 0)
-	if !strings.Contains(sc.Text, "外观风格　经典饱满") {
-		t.Fatalf("after classic click = %q", sc.Text)
+	if !strings.Contains(sc.Text, "外观　经典饱满") {
+		t.Fatalf("after classic cycle = %q", sc.Text)
 	}
-	e.click(t, 200, sc, "○ 克制极简")
+	findButton(t, sc, "🎨 风格：经典饱满")
+	e.click(t, 200, sc, "🎨 风格：经典饱满")
 	sc = e.api.cardAt(t, 200, 0)
-	if !strings.Contains(sc.Text, "外观风格　克制极简") {
-		t.Fatalf("after minimal click = %q", sc.Text)
+	if !strings.Contains(sc.Text, "外观　克制极简") {
+		t.Fatalf("after minimal cycle = %q", sc.Text)
 	}
+	findButton(t, sc, "🎨 风格：克制极简")
 	e.click(t, 200, sc, "⚡ 单位：MB/s")
 	sc = e.api.cardAt(t, 200, 0)
-	if !strings.Contains(sc.Text, "速度单位　Mbps") {
+	if !strings.Contains(sc.Text, "显示　Mbps") {
 		t.Fatalf("after unit toggle = %q", sc.Text)
 	}
 	findButton(t, sc, "⚡ 单位：Mbps")
 
 	e.click(t, 200, sc, "📋 单节点：详单卡片")
 	sc = e.api.cardAt(t, 200, 0)
-	if !strings.Contains(sc.Text, "单节点样式　紧凑表格") {
+	if !strings.Contains(sc.Text, "紧凑表格") {
 		t.Fatalf("after single-node toggle = %q", sc.Text)
 	}
 	findButton(t, sc, "📋 单节点：紧凑表格")
@@ -81,12 +85,12 @@ func TestStyleCardNewCallbacksAndBidirectionalWebSync(t *testing.T) {
 	}
 	e.send(200, "/style")
 	synced := e.api.cardAt(t, 200, 0)
-	for _, want := range []string{"外观风格　经典饱满", "速度单位　MB/s", "单节点样式　详单卡片"} {
+	for _, want := range []string{"外观　经典饱满", "显示　MB/s · 详单卡片"} {
 		if !strings.Contains(synced.Text, want) {
 			t.Fatalf("Web->TG sync missing %q in:\n%s", want, synced.Text)
 		}
 	}
-	findButton(t, synced, "✓ 经典饱满")
+	findButton(t, synced, "🎨 风格：经典饱满")
 	findButton(t, synced, "⚡ 单位：MB/s")
 	findButton(t, synced, "📋 单节点：详单卡片")
 
@@ -125,9 +129,8 @@ func TestStyleCardNewCallbacksAndBidirectionalWebSync(t *testing.T) {
 		}
 	}
 	noChinese("EN styleCard", enCard)
-	findButton(t, enCard, "✓ Classic")
-	findButton(t, enCard, "○ Modern")
-	findButton(t, enCard, "○ Minimal")
+	findButton(t, enCard, "🌓 Theme: Light")
+	findButton(t, enCard, "🎨 Style: Classic")
 	findButton(t, enCard, "⚡ Unit: MB/s")
 	findButton(t, enCard, "📋 Single: Card")
 
