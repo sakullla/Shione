@@ -3,6 +3,8 @@ package telegram
 // enDict translates the Chinese source phrases of this package to English.
 // TestEnglishCatalogCoversSources keeps it complete.
 var enDict = map[string]string{
+	"⌛ 领取已过期，本次输入未提交。请重新打开邀请，或再次发送进行个人测试。": "Your claim expired. Nothing was submitted. Reopen the invitation or resend for a personal test.",
+	"⌛ 邀请状态已变更，未能确认退出。请重试 /cancel。": "The invitation changed. Exit could not be confirmed. Try /cancel again.",
 	"第 %d 页待取/%d": "Page %d pending of %d",
 	"🔄 重新检查": "🔄 Check again",
 	"已保留输入，尚未开测。请在发起人调整配置后重新检查。": "Your input is saved. No test has started. Check again after the sender updates the setup.",

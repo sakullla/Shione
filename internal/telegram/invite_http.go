@@ -133,7 +133,7 @@ func writeInviteAccessErr(w http.ResponseWriter, err error) {
 			status = http.StatusNotFound
 		case "expired", "canceled":
 			status = http.StatusGone
-		case "used", "claimed_by_other", "conflict", "backend_offline", "preset_unavailable":
+		case "used", "claimed_by_other", "claim_expired", "conflict", "backend_offline", "preset_unavailable":
 			status = http.StatusConflict
 		case "invalid_request":
 			status = http.StatusBadRequest

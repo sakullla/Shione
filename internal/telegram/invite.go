@@ -224,11 +224,12 @@ func (b *Bot) clearInviteActiveSlots(ctx context.Context, id string) {
 	_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_active WHERE slot=? OR slot LIKE ?", "invite_"+id, "invite_%_"+id)
 }
 
-func (b *Bot) clearInviteActiveSlotForUser(ctx context.Context, tg int64, id string) {
+func (b *Bot) clearInviteActiveSlotForUser(ctx context.Context, tg int64, id string) error {
 	if tg <= 0 || id == "" {
-		return
+		return nil
 	}
-	_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_active WHERE tgid=? AND (slot=? OR slot LIKE ?)", tg, "invite_"+id, "invite_%_"+id)
+	_, err := b.db.ExecContext(ctx, "DELETE FROM tg_active WHERE tgid=? AND (slot=? OR slot LIKE ?)", tg, "invite_"+id, "invite_%_"+id)
+	return err
 }
 
 func (b *Bot) syncCanceledInviteCard(ctx context.Context, id string) {
@@ -1887,7 +1888,8 @@ func (b *Bot) verifyInviteActors(ctx context.Context, ln launch, tg int64, check
 }
 
 // claimInvite validates access and (for open invites) atomically acquires or
-// refreshes the 2-minute lease for tg.
+// refreshes the 2-minute lease for tg. A DM message or callback may only
+// continue a live claim. Only an explicit entry can take a new lease.
 func (b *Bot) claimInvite(ctx context.Context, id string, tg int64, name string, autoClaim bool) (inviteRecord, launch, error) {
 	inv, ln, err := b.readInvite(ctx, id)
 	if err != nil {
@@ -1924,16 +1926,16 @@ func (b *Bot) claimInvite(ctx context.Context, id string, tg int64, name string,
 		name = strconv.FormatInt(tg, 10)
 	}
 	if inv.Recipient == 0 {
-		if !autoClaim {
-			if inv.State == inviteStateClaimed && inv.ClaimedBy != tg && inv.ClaimExpires > nowUnix {
-				exp := time.Unix(inv.ClaimExpires, 0)
-				return inv, ln, &inviteAccessError{Code: "claimed_by_other", Message: "此开放邀请正由其他群成员填写中，请稍后再试", ClaimExpiresAt: &exp}
-			}
-			return inv, ln, nil
-		}
 		leaseUntil := now.Add(inviteClaimLease).Unix()
 		prevClaimer := inv.ClaimedBy
 		wasSameClaimer := inv.State == inviteStateClaimed && inv.ClaimedBy == tg && inv.ClaimExpires > nowUnix
+		if !autoClaim && !wasSameClaimer {
+			if inv.State == inviteStateClaimed && inv.ClaimExpires > nowUnix {
+				exp := time.Unix(inv.ClaimExpires, 0)
+				return inv, ln, &inviteAccessError{Code: "claimed_by_other", Message: "此开放邀请正由其他群成员填写中，请稍后再试", ClaimExpiresAt: &exp}
+			}
+			return inv, ln, &inviteAccessError{Code: "claim_expired", Message: inviteErrorBanner("claim_expired")}
+		}
 		var draftID string
 		var draftRev, draftNodes int
 		if wasSameClaimer {
@@ -1997,12 +1999,16 @@ func (inv inviteRecord) actionValue() string {
 
 func (b *Bot) releaseInvite(ctx context.Context, id string, tg int64) (inviteRecord, launch, error) {
 	inv, ln, err := b.readInvite(ctx, id)
+	// Expiry cleanup may have removed the launch before the active DM
+	// slot. Only detach this user's stale slot in that case.
+	if errors.Is(err, sql.ErrNoRows) {
+		return inv, ln, b.clearInviteActiveSlotForUser(ctx, tg, id)
+	}
 	if err != nil {
 		return inv, ln, err
 	}
 	if inv.ClaimedBy != tg || (inv.State != inviteStateClaimed && inv.State != inviteStateOpen) {
-		b.clearInviteActiveSlotForUser(ctx, tg, id)
-		return inv, ln, nil
+		return inv, ln, b.clearInviteActiveSlotForUser(ctx, tg, id)
 	}
 	return b.releaseClaim(ctx, inv, ln, tg, "")
 }
@@ -2016,10 +2022,23 @@ func (b *Bot) releaseClaim(ctx context.Context, inv inviteRecord, ln launch, tg 
 	}
 	defer tx.Rollback()
 	now := b.now().Unix()
+	// Unlike submission, cancelling an expired claim is safe while its
+	// exact generation and draft still match. Replaying a held command
+	// additionally requires a live lease.
+	state := inviteStateOpen
+	if inv.Expires <= now || ln.Expires <= now {
+		state = inviteStateExpired
+	}
+	if slot != "" && (state == inviteStateExpired || (inv.Recipient == 0 && inv.ClaimExpires <= now)) {
+		return inv, ln, inviteChanged()
+	}
 	current, err := scanInvite(tx.QueryRowContext(ctx, `UPDATE tg_invites
- SET state='open',claimed_by=0,claimed_name='',claim_expires=0,claimed=0,
- claim_generation=claim_generation+1,draft_id='',draft_rev=0,draft_nodes=0,draft_config=''
- `+currentInviteDraft+" RETURNING "+inviteColumns, inv.ID, now, tg, inv.ClaimGeneration, inv.DraftID, inv.DraftRev, tg, now))
+  SET state=?,claimed_by=0,claimed_name='',claim_expires=0,claimed=0,
+      claim_generation=claim_generation+1,draft_id='',draft_rev=0,draft_nodes=0,draft_config=''
+  WHERE id=? AND state IN ('open','claimed') AND claimed<>-2 AND claimed_by=?
+    AND claim_generation=? AND draft_id=? AND draft_rev=? AND claim_expires=?
+    AND (recipient=? OR recipient=0) RETURNING `+inviteColumns,
+		state, inv.ID, tg, inv.ClaimGeneration, inv.DraftID, inv.DraftRev, inv.ClaimExpires, tg))
 	if errors.Is(err, sql.ErrNoRows) {
 		return inv, ln, inviteChanged()
 	}
@@ -2043,8 +2062,12 @@ func (b *Bot) releaseClaim(ctx context.Context, inv inviteRecord, ln launch, tg 
 	if err = tx.Commit(); err != nil {
 		return inv, ln, err
 	}
-	b.dropInviteDraft(ctx, ln.Actor, inv.ID, inv.DraftID)
-	if inv.Recipient == 0 {
+	if current.State == inviteStateExpired {
+		_ = b.ctrl.DiscardContinuation(ctx, ln.Actor, inv.ID)
+	} else {
+		b.dropInviteDraft(ctx, ln.Actor, inv.ID, inv.DraftID)
+	}
+	if inv.Recipient == 0 || current.State == inviteStateExpired {
 		_ = b.syncGroupInviteCard(ctx, ln, current, b.langOf(ctx, ln.TGID))
 	}
 	return current, ln, nil
@@ -2389,7 +2412,7 @@ func applyInvitePreview(inv *inviteRecord, p control.Preview) {
 }
 
 func (b *Bot) commitInviteDraft(ctx context.Context, id string, tg int64, name string, draftID string, draftRev int) (inviteRecord, launch, model.TaskStatus, error) {
-	inv, ln, err := b.claimInvite(ctx, id, tg, name, true)
+	inv, ln, err := b.claimInvite(ctx, id, tg, name, false)
 	if err != nil {
 		return inv, ln, model.TaskStatus{}, err
 	}
@@ -2839,6 +2862,8 @@ func inviteErrorBanner(code string) string {
 		return "✅ 测试邀请已使用"
 	case "wrong_recipient":
 		return "🚫 此邀请已定向发给其他群成员，不属于你"
+	case "claim_expired":
+		return "⌛ 领取已过期，本次输入未提交。请重新打开邀请，或再次发送进行个人测试。"
 	case "claimed_by_other":
 		return "⏳ 开放邀请 · 他人填写中，若对方放弃或 2 分钟内未提交将自动释放"
 	case "not_group_member":
@@ -2860,7 +2885,7 @@ func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) err
 		return err
 	}
 	id, _ := invitePayloadParts(payload)
-	inv, ln, err := b.claimInvite(ctx, id, tg, displayUserName(m.From), true)
+	inv, ln, err := b.claimInvite(ctx, id, tg, displayUserName(m.From), false)
 	if err != nil {
 		var accErr *inviteAccessError
 		if errors.As(err, &accErr) {
@@ -3243,7 +3268,7 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 		}
 		return b.edit(ctx, tg, q.Message.MessageID, text, nil)
 	}
-	inv, ln, err := b.claimInvite(ctx, invID, tg, displayUserName(q.From), true)
+	inv, ln, err := b.claimInvite(ctx, invID, tg, displayUserName(q.From), false)
 	if err != nil {
 		var accErr *inviteAccessError
 		if errors.As(err, &accErr) {
@@ -3287,7 +3312,7 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 			_ = b.saveSession(ctx, dmSess, true)
 		}
 		if dmSess.Input != nil {
-			if p, updatedInv, updatedLn, pErr := b.previewInviteInput(ctx, inv.ID, tg, displayUserName(q.From), *dmSess.Input, opts); pErr == nil && p.Filtered > 0 {
+			if p, updatedInv, updatedLn, pErr := b.previewClaimedInviteInput(ctx, inv, ln, tg, *dmSess.Input, opts); pErr == nil && p.Filtered > 0 {
 				dmSess.DraftID, dmSess.Revision = p.DraftID, p.Revision
 				_ = b.saveSession(ctx, dmSess, true)
 				effFilter := dmSess.Filter
@@ -3459,7 +3484,7 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 				f := dmSess.Filter
 				flt = &f
 			}
-			if p, updatedInv, updatedLn, pErr := b.previewInviteInput(ctx, inv.ID, tg, displayUserName(q.From), *dmSess.Input, invitePreviewOptions{
+			if p, updatedInv, updatedLn, pErr := b.previewClaimedInviteInput(ctx, inv, ln, tg, *dmSess.Input, invitePreviewOptions{
 				Filter:     flt,
 				PresetKind: updatedPresetKind(dmSess),
 				PresetID:   updatedPresetID(dmSess),

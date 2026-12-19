@@ -502,8 +502,17 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 			// Another command would silently drop the invitation: ask first.
 			return b.inviteSlotConfirm(ctx, actor, m, key, invID, cmd)
 		}
-		_, _, _ = b.releaseInvite(ctx, invID, m.From.ID)
+		released, _, releaseErr := b.releaseInvite(ctx, invID, m.From.ID)
+		if releaseErr != nil {
+			return b.reply(ctx, m.Chat.ID, tr(b.langOf(ctx, m.From.ID), "⌛ 邀请状态已变更，未能确认退出。请重试 /cancel。"))
+		}
 		if cmd == "cancel" {
+			if released.State == inviteStatePendingConfirm {
+				return b.reply(ctx, m.Chat.ID, tr(b.langOf(ctx, m.From.ID), "📤 已提交给发起人确认"))
+			}
+			if released.State == inviteStateSubmitted {
+				return b.reply(ctx, m.Chat.ID, tr(b.langOf(ctx, m.From.ID), "⌛ 邀请已提交并进入测试"))
+			}
 			return b.reply(ctx, m.Chat.ID, tr(b.langOf(ctx, m.From.ID), "👋 已退出本次邀请，未提交任何测试。"))
 		}
 		key = "personal"

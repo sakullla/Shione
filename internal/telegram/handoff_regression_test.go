@@ -397,3 +397,73 @@ func TestHandoffQuotaUpdateRollsBackOnConflict(t *testing.T) {
 		t.Fatalf("quota did not change: %q %q", after.GroupID, e.api.lastToast())
 	}
 }
+
+func TestHandoffExpiredLeaseBeforeSweep(t *testing.T) {
+	for _, tc := range []struct {
+		name, command string
+		age           time.Duration
+	}{
+		{"cancel", "/cancel", inviteClaimLease},
+		{"help", "/help", inviteClaimLease + time.Second},
+		{"expired-invite", "/cancel", inviteTTL + time.Second},
+		{"removed-launch", "/cancel", inviteTTL + time.Second},
+		{"text", "", inviteClaimLease},
+		{"document", "", inviteClaimLease},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			e := newBotEnv(t, false)
+			id := handoffInvite(t, e)
+			e.send(200, "/start invite_"+id)
+			now := e.bot.now().Add(tc.age)
+			e.bot.now = func() time.Time { return now }
+			switch tc.name {
+			case "removed-launch":
+				if _, err := e.bot.db.ExecContext(ctx, "DELETE FROM tg_launches WHERE id=?", id); err != nil {
+					t.Fatal(err)
+				}
+				e.send(200, tc.command)
+			case "text":
+				e.send(200, nativeYAML)
+			case "document":
+				e.sendDocumentWithCaption(200, "nodes.yaml", []byte(nativeYAML), "/filter HK")
+			default:
+				e.send(200, tc.command)
+			}
+			if slot, err := e.bot.activeKey(ctx, 200); err != nil || slot != "personal" {
+				t.Errorf("expired lease retained active slot %q, %v", slot, err)
+			}
+			if len(e.tasks("200")) != 0 {
+				t.Error("unexpected test before personal submission")
+			}
+			e.send(200, nativeYAML)
+			inv, _, err := e.bot.readInvite(ctx, id)
+			if (err != nil && tc.name != "removed-launch") || inv.TaskID != "" || inv.DraftID != "" {
+				t.Errorf("private input submitted to invitation: %+v, %v", inv, err)
+			}
+			personal, pErr := e.ctrl.ScopedTasks(ctx, "200", "")
+			group, gErr := e.ctrl.ScopedTasks(ctx, "200", "-10001")
+			if pErr != nil || gErr != nil || len(personal) != 1 || len(group) != 0 {
+				t.Fatalf("tasks personal=%d group=%d errors=%v/%v", len(personal), len(group), pErr, gErr)
+			}
+		})
+	}
+}
+
+func TestHandoffCancelConflictNoFalseExit(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	id := handoffInvite(t, e)
+	e.send(200, "/start invite_"+id)
+	if _, err := e.bot.db.ExecContext(ctx, "UPDATE tg_invites SET claimed=-2 WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	body := e.send(200, "/cancel")
+	if strings.Contains(body, "已退出") || !strings.Contains(body, "状态已变更") {
+		t.Fatalf("misleading cancel response: %s", body)
+	}
+	inv, _, err := e.bot.readInvite(ctx, id)
+	if err != nil || inv.Claimed != -2 {
+		t.Fatalf("cancel overrode concurrent submit: %+v %v", inv, err)
+	}
+}
