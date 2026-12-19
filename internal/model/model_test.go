@@ -1588,3 +1588,73 @@ func TestReportPreferencesMonoColorScaleTiersAndThresholds(t *testing.T) {
 		t.Fatalf("invalid override clobbered base: %+v", ignoredBad)
 	}
 }
+
+func TestReportPreferencesMergeScaleTiersClearsInheritedCustomThresholds(t *testing.T) {
+	base := DefaultReportPreferences().Merge(ReportPreferences{
+		ScaleTiers:        ScaleTiersStandard,
+		LatencyThresholds: []int{50, 150, 300},
+		SpeedThresholds:   []float64{20, 100, 300},
+	})
+	if len(base.LatencyThresholds) != 3 || len(base.SpeedThresholds) != 3 || base.ScaleTiers != ScaleTiersStandard {
+		t.Fatalf("base setup mismatch: %+v", base)
+	}
+
+	// 1. Explicit higher-priority ScaleTiers=9 without custom thresholds clears inherited custom thresholds.
+	fineOverride := base.Merge(ReportPreferences{ScaleTiers: ScaleTiersFine})
+	if fineOverride.ScaleTiers != ScaleTiersFine || fineOverride.LatencyThresholds != nil || fineOverride.SpeedThresholds != nil {
+		t.Fatalf("ScaleTiers=9 did not clear inherited custom thresholds: %+v", fineOverride)
+	}
+
+	// 2. Explicit higher-priority ScaleTiers=7 without custom thresholds also clears inherited custom thresholds
+	// (even when base already had ScaleTiers=7 alongside custom thresholds).
+	stdOverride := base.Merge(ReportPreferences{ScaleTiers: ScaleTiersStandard})
+	if stdOverride.ScaleTiers != ScaleTiersStandard || stdOverride.LatencyThresholds != nil || stdOverride.SpeedThresholds != nil {
+		t.Fatalf("ScaleTiers=7 did not clear inherited custom thresholds: %+v", stdOverride)
+	}
+
+	// 3. Explicit ScaleTiers paired with only one custom threshold clears only the omitted custom threshold.
+	latOnly := base.Merge(ReportPreferences{
+		ScaleTiers:        ScaleTiersFine,
+		LatencyThresholds: []int{25, 75, 150, 300},
+	})
+	if latOnly.ScaleTiers != ScaleTiersFine || len(latOnly.LatencyThresholds) != 4 || latOnly.LatencyThresholds[0] != 25 || latOnly.SpeedThresholds != nil {
+		t.Fatalf("ScaleTiers+LatencyThresholds override mismatch: %+v", latOnly)
+	}
+	spdOnly := base.Merge(ReportPreferences{
+		ScaleTiers:      ScaleTiersFine,
+		SpeedThresholds: []float64{10, 50, 200},
+	})
+	if spdOnly.ScaleTiers != ScaleTiersFine || spdOnly.LatencyThresholds != nil || len(spdOnly.SpeedThresholds) != 3 || spdOnly.SpeedThresholds[0] != 10 {
+		t.Fatalf("ScaleTiers+SpeedThresholds override mismatch: %+v", spdOnly)
+	}
+
+	// 4. Explicit ScaleTiers paired with both custom thresholds preserves both on the same override.
+	both := base.Merge(ReportPreferences{
+		ScaleTiers:        ScaleTiersFine,
+		LatencyThresholds: []int{20, 80},
+		SpeedThresholds:   []float64{16, 160},
+	})
+	if both.ScaleTiers != ScaleTiersFine || len(both.LatencyThresholds) != 2 || both.LatencyThresholds[0] != 20 ||
+		len(both.SpeedThresholds) != 2 || both.SpeedThresholds[0] != 16 {
+		t.Fatalf("ScaleTiers+both thresholds override mismatch: %+v", both)
+	}
+
+	// 5. Override without ScaleTiers (ScaleTiers=0) preserves base custom thresholds.
+	themeOnly := base.Merge(ReportPreferences{Theme: ReportThemeDark, SortBy: SortLatencyAsc})
+	if themeOnly.ScaleTiers != ScaleTiersStandard || len(themeOnly.LatencyThresholds) != 3 || len(themeOnly.SpeedThresholds) != 3 {
+		t.Fatalf("ScaleTiers=0 override clobbered base custom thresholds: %+v", themeOnly)
+	}
+
+	// 6. Override with invalid ScaleTiers (e.g. 6) preserves base ScaleTiers and custom thresholds.
+	invalidTier := base.Merge(ReportPreferences{ScaleTiers: 6, Theme: ReportThemePaper})
+	if invalidTier.ScaleTiers != ScaleTiersStandard || len(invalidTier.LatencyThresholds) != 3 || len(invalidTier.SpeedThresholds) != 3 {
+		t.Fatalf("invalid ScaleTiers override clobbered base custom thresholds: %+v", invalidTier)
+	}
+
+	// 7. Override with ScaleTiers=0 and only one custom threshold preserves the other base custom threshold.
+	partialNoTier := base.Merge(ReportPreferences{LatencyThresholds: []int{40, 120}})
+	if partialNoTier.ScaleTiers != ScaleTiersStandard || len(partialNoTier.LatencyThresholds) != 2 || partialNoTier.LatencyThresholds[0] != 40 ||
+		len(partialNoTier.SpeedThresholds) != 3 || partialNoTier.SpeedThresholds[0] != 20 {
+		t.Fatalf("ScaleTiers=0 partial threshold override mismatch: %+v", partialNoTier)
+	}
+}

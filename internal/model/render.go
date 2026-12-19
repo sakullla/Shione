@@ -797,7 +797,11 @@ func (p ReportPreferences) Normalized() ReportPreferences {
 
 // Merge overlays non-zero fields of override onto p and returns the result.
 // An explicit non-nil HideColumns (including []string{}) replaces p.HideColumns,
-// while a nil HideColumns inherits p.HideColumns.
+// while a nil HideColumns inherits p.HideColumns. When override specifies a
+// valid ScaleTiers without supplying its own LatencyThresholds or
+// SpeedThresholds, the corresponding inherited custom thresholds are cleared so
+// the higher-priority tier granularity is not shadowed by lower-priority custom
+// thresholds.
 func (p ReportPreferences) Merge(override ReportPreferences) ReportPreferences {
 	out := p.Clone()
 	ov := override.Normalized()
@@ -863,6 +867,12 @@ func (p ReportPreferences) Merge(override ReportPreferences) ReportPreferences {
 	}
 	if ov.ScaleTiers != 0 && ValidScaleTiers(ov.ScaleTiers) {
 		out.ScaleTiers = ov.ScaleTiers
+		if len(ov.LatencyThresholds) == 0 {
+			out.LatencyThresholds = nil
+		}
+		if len(ov.SpeedThresholds) == 0 {
+			out.SpeedThresholds = nil
+		}
 	}
 	if len(ov.LatencyThresholds) > 0 {
 		out.LatencyThresholds = append([]int(nil), ov.LatencyThresholds...)

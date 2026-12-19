@@ -699,3 +699,67 @@ func TestCrossLanguageColorReferenceVectors(t *testing.T) {
 		})
 	}
 }
+
+func TestMergedScaleTiersOverridesInheritedCustomThresholdsInRenderer(t *testing.T) {
+	// Simulate an instance default (or legacy upgraded preference) with custom 4-threshold scales.
+	inst := model.DefaultReportPreferences().Merge(model.ReportPreferences{
+		Theme:             model.ReportThemeLight,
+		ScaleTiers:        model.ScaleTiersStandard,
+		LatencyThresholds: []int{50, 150, 300, 600},
+		SpeedThresholds:   []float64{20, 100, 300, 800},
+	})
+
+	// Non-tier override (e.g., theme or task sort) retains inherited custom 4-threshold (5-cell) scales.
+	themeOnlyOpts := OptionsFromPreferences(inst.Merge(model.ReportPreferences{Theme: model.ReportThemeDark}))
+	themeOnlyScales := ResolveColorScales(ColorScaleSpec{
+		Theme:             themeOnlyOpts.Theme,
+		Style:             themeOnlyOpts.Style,
+		Preset:            themeOnlyOpts.ColorPreset,
+		LatencyColor:      themeOnlyOpts.LatencyColor,
+		SpeedColor:        themeOnlyOpts.SpeedColor,
+		ScaleTiers:        themeOnlyOpts.ScaleTiers,
+		LatencyThresholds: themeOnlyOpts.LatencyThresholds,
+		SpeedThresholds:   themeOnlyOpts.SpeedThresholds,
+	})
+	if len(themeOnlyScales.LatencyCells) != 5 || len(themeOnlyScales.SpeedCells) != 5 {
+		t.Fatalf("theme-only override lost inherited custom thresholds: lat=%d spd=%d, want 5/5",
+			len(themeOnlyScales.LatencyCells), len(themeOnlyScales.SpeedCells))
+	}
+
+	// Higher-priority Group/User/Query explicit ScaleTiers=9 switches renderer to built-in 9-tier scales.
+	fineOpts := OptionsFromPreferences(inst.Merge(model.ReportPreferences{ScaleTiers: model.ScaleTiersFine}))
+	fineScales := ResolveColorScales(ColorScaleSpec{
+		Theme:             fineOpts.Theme,
+		Style:             fineOpts.Style,
+		Preset:            fineOpts.ColorPreset,
+		LatencyColor:      fineOpts.LatencyColor,
+		SpeedColor:        fineOpts.SpeedColor,
+		ScaleTiers:        fineOpts.ScaleTiers,
+		LatencyThresholds: fineOpts.LatencyThresholds,
+		SpeedThresholds:   fineOpts.SpeedThresholds,
+	})
+	if fineScales.ScaleTiers != model.ScaleTiersFine || len(fineScales.LatencyCells) != 9 || len(fineScales.SpeedCells) != 9 {
+		t.Fatalf("ScaleTiers=9 override shadowed by inherited custom thresholds: tiers=%d lat=%d spd=%d",
+			fineScales.ScaleTiers, len(fineScales.LatencyCells), len(fineScales.SpeedCells))
+	}
+	if fineScales.LatencyThresholds[0] != DefaultLatencyThresholds9[0] || fineScales.SpeedThresholds[len(fineScales.SpeedThresholds)-1] != DefaultSpeedThresholds9[len(DefaultSpeedThresholds9)-1] {
+		t.Fatalf("ScaleTiers=9 resolved unexpected thresholds: lat=%v spd=%v", fineScales.LatencyThresholds, fineScales.SpeedThresholds)
+	}
+
+	// Higher-priority explicit ScaleTiers=7 switches renderer to built-in 7-tier scales.
+	stdOpts := OptionsFromPreferences(inst.Merge(model.ReportPreferences{ScaleTiers: model.ScaleTiersStandard}))
+	stdScales := ResolveColorScales(ColorScaleSpec{
+		Theme:             stdOpts.Theme,
+		Style:             stdOpts.Style,
+		Preset:            stdOpts.ColorPreset,
+		LatencyColor:      stdOpts.LatencyColor,
+		SpeedColor:        stdOpts.SpeedColor,
+		ScaleTiers:        stdOpts.ScaleTiers,
+		LatencyThresholds: stdOpts.LatencyThresholds,
+		SpeedThresholds:   stdOpts.SpeedThresholds,
+	})
+	if stdScales.ScaleTiers != model.ScaleTiersStandard || len(stdScales.LatencyCells) != 7 || len(stdScales.SpeedCells) != 7 {
+		t.Fatalf("ScaleTiers=7 override shadowed by inherited custom thresholds: tiers=%d lat=%d spd=%d",
+			stdScales.ScaleTiers, len(stdScales.LatencyCells), len(stdScales.SpeedCells))
+	}
+}
