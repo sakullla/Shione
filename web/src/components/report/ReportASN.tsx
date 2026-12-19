@@ -29,6 +29,7 @@ interface PopoverCoords {
   top: number;
   left: number;
   width: number;
+  maxHeight: number;
   placement: "bottom" | "top";
 }
 
@@ -41,24 +42,55 @@ function computePopoverCoords(anchor: DOMRect): PopoverCoords {
   const gap = 8;
   const width = Math.min(340, Math.max(260, window.innerWidth - margin * 2));
   const estimatedHeight = 296;
+  const maxViewportHeight = Math.max(120, window.innerHeight - margin * 2);
   const spaceBelow = window.innerHeight - anchor.bottom - margin;
   const spaceAbove = anchor.top - margin;
-  const placement: "bottom" | "top" =
-    spaceBelow >= estimatedHeight || spaceBelow >= spaceAbove
-      ? "bottom"
-      : "top";
 
   const rawLeft = anchor.left;
   const left = Math.max(
     margin,
     Math.min(rawLeft, window.innerWidth - width - margin)
   );
-  const top =
-    placement === "bottom"
-      ? Math.min(anchor.bottom + gap, window.innerHeight - margin - 120)
-      : Math.max(margin, anchor.top - gap);
 
-  return { top, left, width, placement };
+  if (spaceBelow >= estimatedHeight) {
+    const top = Math.max(margin, anchor.bottom + gap);
+    const maxHeight = Math.min(
+      maxViewportHeight,
+      Math.max(120, window.innerHeight - top - margin)
+    );
+    return { top, left, width, maxHeight, placement: "bottom" };
+  }
+
+  if (spaceAbove >= estimatedHeight) {
+    const top = Math.min(window.innerHeight - margin, anchor.top - gap);
+    const maxHeight = Math.min(maxViewportHeight, Math.max(120, top - margin));
+    return { top, left, width, maxHeight, placement: "top" };
+  }
+
+  // Short viewport or mid-viewport anchor where neither side fits the full card:
+  // keep the popover strictly inside [margin, innerHeight - margin] with internal scrolling.
+  if (spaceBelow >= spaceAbove && spaceBelow >= 180) {
+    const top = Math.max(margin, anchor.bottom + gap);
+    const maxHeight = Math.min(
+      maxViewportHeight,
+      Math.max(120, window.innerHeight - top - margin)
+    );
+    return { top, left, width, maxHeight, placement: "bottom" };
+  }
+
+  if (spaceAbove >= 180) {
+    const top = Math.min(window.innerHeight - margin, anchor.top - gap);
+    const maxHeight = Math.min(maxViewportHeight, Math.max(120, top - margin));
+    return { top, left, width, maxHeight, placement: "top" };
+  }
+
+  return {
+    top: margin,
+    left,
+    width,
+    maxHeight: maxViewportHeight,
+    placement: "bottom",
+  };
 }
 
 export interface ReportASNProps {
@@ -414,7 +446,7 @@ export function ReportASN({ asn, group, className = "" }: ReportASNProps) {
                 aria-modal="true"
                 aria-label={label}
                 onClick={(e) => e.stopPropagation()}
-                className="diag-sheet safe-bottom w-full rounded-t-2xl px-4 pb-5 pt-3"
+                className="diag-sheet safe-bottom max-h-[85vh] w-full overflow-y-auto rounded-t-2xl px-4 pb-5 pt-3"
               >
                 <div
                   aria-hidden="true"
@@ -434,10 +466,11 @@ export function ReportASN({ asn, group, className = "" }: ReportASNProps) {
                 top: coords.top,
                 left: coords.left,
                 width: coords.width,
+                maxHeight: coords.maxHeight,
                 transform:
                   coords.placement === "top" ? "translateY(-100%)" : undefined,
               }}
-              className="diag-popover z-[96] rounded-2xl p-3.5"
+              className="diag-popover z-[96] overflow-y-auto rounded-2xl p-3.5"
             >
               {cardBody}
             </div>

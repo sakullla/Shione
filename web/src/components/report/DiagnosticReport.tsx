@@ -236,6 +236,7 @@ function HopDetailPanel({
       ? [h.detail, h.organization].filter(Boolean).join(" · ")
       : "";
   const aliases = (h.responders ?? []).filter((v) => /^H[0-9]{1,4}$/.test(v));
+  const isMultiResponder = siblingCount > 1 || aliases.length > 1;
   const replies = `${num(h.received)} / ${num(h.sent)}`;
 
   return (
@@ -247,16 +248,18 @@ function HopDetailPanel({
         </div>
       )}
 
-      {(aliases.length > 0 || siblingCount > 1) && (
+      {(aliases.length > 0 || isMultiResponder) && (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[var(--muted)]">
           {aliases.length > 0 && (
             <span className="rounded-md border border-[var(--line)] bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--ink-2)]">
               {aliases.join(" / ")}
             </span>
           )}
-          <span>
-            {t("同跳存在多个应答节点，仅代表该跳数下的并列观测，不表示串行路径。")}
-          </span>
+          {isMultiResponder && (
+            <span>
+              {t("同跳存在多个应答节点，仅代表该跳数下的并列观测，不表示串行路径。")}
+            </span>
+          )}
         </div>
       )}
 
@@ -825,7 +828,9 @@ function SegmentCard({
   const entry = side === "entry";
   const label = single
     ? t(diagnosticLabels[mode])
-    : t(entry ? "入口线路" : "出口线路");
+    : entry
+      ? t("入口线路")
+      : t("出口线路");
 
   if (!segment) {
     return (
@@ -842,7 +847,7 @@ function SegmentCard({
   const destNetwork = dest ? hopNetwork(dest) : undefined;
   const target =
     (privateView && (entry ? segment.address : segment.target)) ||
-    t(entry ? "授权节点入口" : "预设目标");
+    (entry ? t("授权节点入口") : t("预设目标"));
   const originLabel = entry ? backend : t("绑定的出口探针");
 
   const destTone: "ok" | "warn" | "bad" =
@@ -865,7 +870,7 @@ function SegmentCard({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge tone={entry ? "brand" : "info"}>
-              {t(entry ? "入口段" : "出口段")}
+              {entry ? t("入口段") : t("出口段")}
             </Badge>
             <h4 className="text-sm font-semibold text-[var(--ink)]">{label}</h4>
             {entry && segment.candidate && (
@@ -1096,8 +1101,8 @@ function Route({
               className={
                 hiddenOnNarrow
                   ? wide
-                    ? "hidden lg:block"
-                    : "hidden xl:block"
+                    ? "hidden min-w-0 lg:block"
+                    : "hidden min-w-0 xl:block"
                   : "min-w-0"
               }
             >
@@ -1747,7 +1752,7 @@ export function RouteComparison({
       {[...sides].map((side) => {
         const left = a?.segments?.find((s) => s.side === side);
         const right = b?.segments?.find((s) => s.side === side);
-        const label = t(side === "entry" ? "入口线路" : "出口线路");
+        const label = side === "entry" ? t("入口线路") : t("出口线路");
         if (!left || !right) {
           return (
             <p key={side}>
