@@ -5,9 +5,11 @@ import {
   buildTextSummary,
   detectInputSummary,
   formatMetricCell,
+  formatMaxSamples,
   isPacketLossMeasurement,
   SUPPORTED_SHARE_SCHEME_RE,
 } from "./format.ts";
+import { normalizeSpeedSeries } from "./speedChart.ts";
 import { t } from "../i18n/index.ts";
 import { normalizeReportRows } from "./reportMetrics.ts";
 import { buildTaskComparison } from "./taskCompare.ts";
@@ -260,4 +262,18 @@ it("uses the selected backend and consistent health in report, summary and compa
     const scoped = { ...result, backends: [backend] };
     assert.equal(buildTaskComparison(scoped, scoped).summary.healthyA, Number(expected));
   }
+});
+
+it("reports the largest successful sample count separately from elapsed time", () => {
+  const id = "bandwidth.download";
+  const samples = [1, 2, 10].map(sec => ({ offset: sec * 1e9, value: 0 }));
+  const row = (points: typeof samples, status = "success") => ({
+    measurements: new Map([[id, { samples: points, status }]]),
+  });
+  assert.equal(normalizeSpeedSeries({ samples })?.durationSec, 10);
+  const single = row([samples[0], { offset: 2e9, value: -1 }, { offset: 3e9, value: NaN }]);
+  const failed = row([...samples, ...samples], "failed");
+  assert.equal(formatMaxSamples([failed, row([])], id), "—");
+  assert.equal(formatMaxSamples([single], id), t("最多 1 个样本"));
+  assert.equal(formatMaxSamples([failed, row(samples), single], id), t("最多 {0} 个样本", 3));
 });

@@ -31,6 +31,7 @@ import {
 } from "@/components/ui";
 import {
   formatMetricCell,
+  formatMaxSamples,
   readableReason,
   statusLabel,
   statusTone,
@@ -740,15 +741,10 @@ export function NodeResultsTable({
         };
       }
       if (col.kind === "bw_series") {
-        let maxSamples = 0;
-        for (const r of rows) {
-          const n = r.measurements.get(col.itemId)?.samples?.length ?? 0;
-          if (n > maxSamples) maxSamples = n;
-        }
         return {
-          text: maxSamples > 0 ? `${maxSamples}s` : "—",
+          text: formatMaxSamples(rows, col.itemId),
           tone: "neutral" as Tone,
-          title: maxSamples > 0 ? t("采样时长") : "",
+          title: "",
         };
       }
       // Regular metric: compute success rate (plus min latency for ms columns)

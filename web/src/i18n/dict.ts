@@ -22,6 +22,8 @@ export const EN_DICT: Record<string, string> = {
   "恢复继承": "Restore inheritance",
   "报告概览": "Report overview",
   "撤销后链接立即失效，已下载的副本仍会保留。": "Revoking the link blocks access immediately. Downloaded copies remain available.",
+  "最多 1 个样本": "Max 1 sample",
+  "最多 {0} 个样本": "Max {0} samples",
   "无采样": "No samples",
   "普通成员视角": "Member view",
   "最高上传均速": "Highest average upload",

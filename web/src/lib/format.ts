@@ -602,6 +602,25 @@ export function buildCSV(
   return "\uFEFF" + rows.join("\n");
 }
 
+/** Match the PNG matrix summary. Gaps make sample counts distinct from seconds. */
+export function formatMaxSamples(
+  rows: readonly { measurements: ReadonlyMap<string, Pick<Measurement, "status" | "samples">> }[],
+  itemId: string
+): string {
+  let max = 0;
+  for (const row of rows) {
+    const measurement = row.measurements.get(itemId);
+    if (measurement?.status !== "success") continue;
+    let count = 0;
+    for (const sample of measurement.samples ?? []) {
+      if (sample && Number.isFinite(sample.value) && sample.value >= 0) count++;
+    }
+    max = Math.max(max, count);
+  }
+  if (!max) return "—";
+  return max === 1 ? t("最多 1 个样本") : t("最多 {0} 个样本", max);
+}
+
 export function buildTextSummary(
   result: TaskResult,
   reportNum?: number,
