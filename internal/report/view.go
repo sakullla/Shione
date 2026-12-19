@@ -798,17 +798,19 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 		}
 	}
 	for index, nodeID := range order[start:end] {
-		name := result.NodeNames[nodeID]
-		if mode != "" {
-			name = "#" + strconv.Itoa(ordinals[nodeID])
-		} else if name == "" {
-			name = loc.nodeFallback(start + index + 1)
+		ordinal := start + index + 1
+		if ordinals != nil && ordinals[nodeID] > 0 {
+			ordinal = ordinals[nodeID]
+		}
+		name := strings.TrimSpace(result.NodeNames[nodeID])
+		if name == "" {
+			name = loc.nodeFallback(ordinal)
 		}
 		proto := result.NodeProtocols[nodeID]
 		if hidden["protocol"] {
 			proto = ""
 		}
-		node := model.NodeView{NodeID: nodeID, Name: name, Protocol: proto}
+		node := model.NodeView{Ordinal: ordinal, NodeID: nodeID, Name: name, Protocol: proto}
 		if !hidden["entry"] {
 			rawEntries := result.NodeEntrances[nodeID]
 			note := result.NodeEntranceNotes[nodeID]

@@ -82,6 +82,7 @@ type MetricView struct {
 type NodeView struct {
 	Entries  []netinfo.Network `json:"entries,omitempty"`
 	Entrance string            `json:"entrance,omitempty"`
+	Ordinal  int               `json:"ordinal,omitempty"`
 	NodeID   string            `json:"node_id"`
 	Name     string            `json:"name"`
 	Protocol string            `json:"protocol,omitempty"`

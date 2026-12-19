@@ -2023,6 +2023,34 @@ export function WorkbenchPage({
               )}
               </div>
             )}
+            {!hasDiagnosticCapability && account?.role === "admin" && !activeGroup && (
+              <div className="border-t border-[var(--line)] bg-[var(--surface-2)]/14 px-5 py-3 sm:px-6">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] text-[var(--muted)]">
+                      <Radio className="h-3.5 w-3.5" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        <span className="font-semibold text-[var(--ink-2)]">
+                          {t("高级网络诊断")}
+                        </span>
+                        <Badge tone="neutral">{t("默认关闭")}</Badge>
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-[var(--muted)]">
+                        {t("当前尚无测速后端启用 MTR、路由快照、延迟稳定性、负载延迟或 HTTP 分段诊断。")}
+                      </p>
+                    </div>
+                  </div>
+                  <a
+                    href="#admin/backends"
+                    className="btn-secondary inline-flex shrink-0 items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold"
+                  >
+                    {t("前往测速后端开启")}
+                  </a>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Optional Diagnostics / Non-Blocking Preview / Advanced Drawer */}

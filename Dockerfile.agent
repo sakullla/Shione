@@ -15,12 +15,18 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 
 FROM alpine:3.22
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-RUN addgroup -S -g 10001 shione \
+RUN apk add --no-cache mtr libcap-setcap \
+    && chmod u-s /usr/sbin/mtr-packet \
+    && setcap cap_net_raw+ep /usr/sbin/mtr-packet \
+    && apk del --no-network libcap-setcap \
+    && mtr --help | grep -q -- --json \
+    && addgroup -S -g 10001 shione \
     && adduser -S -D -H -u 10001 -G shione -h /var/lib/shione shione \
     && install -d -m 0700 -o shione -g shione /var/lib/shione
 WORKDIR /var/lib/shione
 USER shione
-ENV SHIONE_DATA_DIR=/var/lib/shione \
+ENV PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+    SHIONE_DATA_DIR=/var/lib/shione \
     TZ=UTC
 COPY --from=build /out/shione-agent /usr/local/bin/shione-agent
 # "docker run IMAGE" runs the agent; "docker run IMAGE enroll --server URL

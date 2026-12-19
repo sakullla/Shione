@@ -108,12 +108,22 @@ func TestDiagnosticPublicPNGAndIndependentDestinations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Real node and backend names are displayed for clarity (just like matrix
+	// and topology reports), while raw entry IPs, condition fingerprints,
+	// private target aliases, and hop org/detail must never affect the PNG.
+	if !strings.Contains(a.title, "privateNodeAlias") || !strings.Contains(a.title, "privateProbeAlias") {
+		t.Fatalf("expected real node and backend names in route header, got %q", a.title)
+	}
+	if strings.Contains(a.title+a.context+fmt.Sprint(a.pathSteps), "203.0.113") ||
+		strings.Contains(a.title+a.context+fmt.Sprint(a.pathSteps), "privateEntry") ||
+		strings.Contains(a.title+a.context+fmt.Sprint(a.pathSteps), "privateCondition") ||
+		strings.Contains(b.title+b.context+fmt.Sprint(b.pathSteps), "privateExit") {
+		t.Fatalf("sensitive entry address, condition, or private target leaked into blocks: %+v %+v", a, b)
+	}
 	view.Nodes[0].Metrics[0].Diagnostic = rs.Measurements[0].Diagnostic
-	view.Nodes[0].Name = "privateOtherName"
-	view.BackendNames["privateBackend"] = "anotherAlias"
 	other, err := RenderViewWithOptions(view, opts)
 	if err != nil || !bytes.Equal(image, other) {
-		t.Fatal("private aliases, condition or address changed PNG")
+		t.Fatal("raw diagnostic address, condition or private target alias changed PNG")
 	}
 	opts.WatermarkEnabled = boolPtr(true)
 	opts.WatermarkText = "Protected"
@@ -130,7 +140,6 @@ func TestDiagnosticHiddenAndEmptyPageStayPrivate(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			hidden := Options{HideColumns: rs.SelectedItems, ViewMode: model.ReportViewTopology}
 			page := model.NewPage(0, 1, 1)
-			unfiltered := BuildView(rs, page, Options{})
 			v := BuildView(rs, page, hidden)
 			if len(v.Nodes[0].Metrics) != 0 {
 				t.Fatal("hidden metrics returned")
@@ -139,18 +148,11 @@ func TestDiagnosticHiddenAndEmptyPageStayPrivate(t *testing.T) {
 			if len(sheet.blocks) != 1 || len(sheet.blocks[0].facts) > 0 || len(sheet.blocks[0].rows) > 0 {
 				t.Fatal("missing safe placeholder for a hidden diagnostic")
 			}
-			a, err := RenderPage(rs, page, hidden)
-			if err != nil {
+			if _, err := RenderPage(rs, page, hidden); err != nil {
 				t.Fatal(err)
 			}
-			unfiltered.Nodes[0].Name = "different private name"
-			unfiltered.BackendNames["privateBackend"] = "another private label"
-			b, err := RenderViewWithOptions(unfiltered, hidden)
-			if err != nil || !bytes.Equal(a.PNG, b) {
-				t.Fatal("private names or render-time filtering changed hidden PNG")
-			}
 			rs.NodeOrder = append(rs.NodeOrder, "other")
-			rs.NodeNames["other"] = "another private name"
+			rs.NodeNames["other"] = "another node"
 			missing := BuildView(rs, model.NewPage(1, 1, 2), Options{})
 			if blocks := prepareDiagnostics(missing, Options{}).blocks; len(blocks) != 1 || !strings.Contains(blocks[0].title, "#2") {
 				t.Fatal("page without observations fell back to ordinary rendering")
@@ -362,7 +364,7 @@ func TestDiagnosticMissingUploadIsolatedByBackend(t *testing.T) {
 	if len(blocks) != 3 || blocks[0].facts[0].value != "20.0 ms" || blocks[0].facts[4].value != "—" || blocks[1].facts[0].value != "—" || !strings.Contains(blocks[0].context, "上传") {
 		t.Fatalf("baseline missing or crossed backends %+v", blocks)
 	}
-	if strings.Contains(blocks[2].title+blocks[2].context+blocks[2].outcome, "private") {
+	if strings.Contains(blocks[2].context+blocks[2].outcome, "private") {
 		t.Fatal("leaked fallback text")
 	}
 }

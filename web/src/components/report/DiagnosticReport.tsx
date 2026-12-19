@@ -1395,6 +1395,16 @@ function Application({
         ? "warn"
         : "bad";
 
+  const appTargetSummary = isHttp
+    ? o.http_status != null && o.http_status > 0
+      ? t("受控 HTTP 目标 · HTTP {0}", o.http_status)
+      : t("受控 HTTP 目标（首次请求分段）")
+    : isLoaded
+      ? direction === "上传中"
+        ? t("空闲 vs 上传负载握手对比")
+        : t("空闲 vs 下载负载握手对比")
+      : t("多次 TCP 握手延迟分布与波动");
+
   return (
     <div className="space-y-3.5">
       {/* Header */}
@@ -1409,7 +1419,7 @@ function Application({
               {isLoaded && ` · ${t(direction)}`}
             </h3>
             <p className="truncate text-[11px] text-[var(--muted)]">
-              {backend} → {t("经所选节点访问受控服务")}
+              {backend} → {nodeName || t("所选代理节点")} → {appTargetSummary}
             </p>
           </div>
         </div>
@@ -1418,6 +1428,36 @@ function Application({
           nodeName={nodeName}
           backend={backend}
         />
+      </div>
+
+      {/* Visual From → Via → To Path Flow Bar */}
+      <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/55 px-3 py-2 text-[11px]">
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          <span className="rounded-md border border-[var(--brand-line)] bg-[var(--brand-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--brand-ink)]">
+            {t("起点")}
+          </span>
+          <span className="max-w-[180px] truncate font-semibold text-[var(--ink)]">
+            {backend}
+          </span>
+        </span>
+        <span aria-hidden="true" className="text-[var(--muted)]">→</span>
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          <span className="rounded-md border border-[var(--info-line)] bg-[var(--info-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--info)]">
+            {t("经代理")}
+          </span>
+          <span className="max-w-[200px] truncate font-semibold text-[var(--ink)]">
+            {nodeName || t("所选代理节点")}
+          </span>
+        </span>
+        <span aria-hidden="true" className="text-[var(--muted)]">→</span>
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          <span className="rounded-md border border-[var(--ok-line)] bg-[var(--ok-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ok)]">
+            {isHttp ? t("目标") : isLoaded ? t("对比") : t("探测")}
+          </span>
+          <span className="truncate font-medium text-[var(--ink-2)]">
+            {appTargetSummary}
+          </span>
+        </span>
       </div>
 
       {/* Mode 1: HTTP Timing */}
@@ -1453,6 +1493,10 @@ function Application({
                 value != null && longestHttp > 0
                   ? Math.min(100, Math.max(2, (value / longestHttp) * 100))
                   : 0;
+              const sharePct =
+                value != null && ttfbVal != null && ttfbVal > 0
+                  ? Math.round((value / ttfbVal) * 100)
+                  : null;
               const unobservableHint =
                 o.reused &&
                 (key === "dns" || key === "connection" || key === "tls")
@@ -1470,6 +1514,11 @@ function Application({
                     {value != null ? (
                       <strong className="font-mono text-[var(--ink)]">
                         {ms(value)}
+                        {sharePct != null && (
+                          <span className="ml-1.5 text-[10.5px] font-normal text-[var(--muted)]">
+                            ({sharePct}%)
+                          </span>
+                        )}
                       </strong>
                     ) : (
                       <span className="text-[11px] text-[var(--muted)]">

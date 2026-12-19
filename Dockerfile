@@ -33,7 +33,10 @@ FROM debian:bookworm-slim
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
     && apt-get -o Acquire::Retries=3 update \
-    && apt-get -o Acquire::Retries=3 install -y --no-install-recommends ca-certificates \
+    && apt-get -o Acquire::Retries=3 install -y --no-install-recommends ca-certificates mtr-tiny libcap2-bin \
+    && chmod u-s /usr/bin/mtr-packet \
+    && setcap cap_net_raw+ep /usr/bin/mtr-packet \
+    && mtr --help | grep -q -- --json \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 10001 shione \
     && install -d -o shione -g shione /var/lib/shione
