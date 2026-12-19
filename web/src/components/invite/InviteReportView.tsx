@@ -1,6 +1,7 @@
-import { DiagnosticSummary } from "@/components/report/DiagnosticReport";
-import React, { useEffect, useMemo, useState } from "react";
+import { resolveDiagnosticMode } from "@/lib/diagnostics";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   Columns3,
   Copy,
   FileSpreadsheet,
@@ -59,6 +60,7 @@ import type { TaskStreamMode } from "@/lib/taskStream";
 import { computeColumnPeaks } from "@/components/NodeMetricBadges";
 import { PngLightbox } from "@/components/PngLightbox";
 import {
+  DiagnosticWorkspace,
   LiveProgressBanner,
   NodeDiagnosticDrawer,
   NodeResultsTable,
@@ -91,7 +93,7 @@ import type {
   TaskStatus,
 } from "@/types/api";
 
-type InviteReportTab = "png" | "table" | "compare" | "topology";
+type InviteReportTab = "diagnostic" | "png" | "table" | "compare" | "topology";
 
 export interface InviteReportViewProps {
   cleanId: string;
@@ -134,6 +136,9 @@ export function InviteReportView({
 
   // View state
   const [viewTab, setViewTab] = useState<InviteReportTab>("png");
+  const userPickedViewRef = useRef(false);
+  const autoDiagViewRef = useRef("");
+  const [diagNodeId, setDiagNodeId] = useState<string>("");
   const [compareMetric, setCompareMetric] = useState<CompareMetric>("overview");
   const [search, setSearch] = useState("");
   const [rowFilter, setRowFilter] = useState<ReportRowFilter>("all");
@@ -141,6 +146,11 @@ export function InviteReportView({
   const [sortDir, setSortDir] = useState<ReportSortDir>("asc");
   const [activeBackendTab, setActiveBackendTab] = useState<string>("");
   const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
+
+  const handleViewTabChange = useCallback((next: InviteReportTab) => {
+    userPickedViewRef.current = true;
+    setViewTab(next);
+  }, []);
 
   // Global report display speed unit (synced across table, KPI, SpeedChart, CSV & PNG Studio)
   const [speedUnit, setSpeedUnit] = useState<SpeedUnit>(() =>
@@ -227,6 +237,9 @@ export function InviteReportView({
   // Reset per-invite presentation state on invite change (declared BEFORE
   // hydration so hydrated invite.report_prefs values are never overwritten).
   useEffect(() => {
+    userPickedViewRef.current = false;
+    autoDiagViewRef.current = "";
+    setDiagNodeId("");
     setViewTab("png");
     setSearch("");
     setRowFilter("all");
@@ -424,13 +437,39 @@ export function InviteReportView({
     }
   }, [hasTopology, pngViewMode]);
 
-  // Effective view mode (falls back to table while PNG is not yet available)
+  const diagnosticMode = useMemo(
+    () => resolveDiagnosticMode(taskStatus, result),
+    [taskStatus, result]
+  );
+  const isDiagnosticTask = Boolean(diagnosticMode);
+
+  useEffect(() => {
+    if (
+      isDiagnosticTask &&
+      !userPickedViewRef.current &&
+      autoDiagViewRef.current !== cleanId
+    ) {
+      autoDiagViewRef.current = cleanId;
+      setViewTab("diagnostic");
+    }
+  }, [isDiagnosticTask, cleanId]);
+
+  // Effective view mode (falls back to diagnostic/table while PNG is not yet available)
   const effectiveView: InviteReportTab = useMemo(() => {
-    if (viewTab === "png" && !isTaskTerminal) return "table";
-    if (viewTab === "compare" && !hasMultiBackend) return "table";
-    if (viewTab === "topology" && !hasTopology) return "table";
+    if (viewTab === "diagnostic" && !isDiagnosticTask) {
+      return isTaskTerminal ? "png" : "table";
+    }
+    if (viewTab === "png" && !isTaskTerminal) {
+      return isDiagnosticTask ? "diagnostic" : "table";
+    }
+    if (viewTab === "compare" && !hasMultiBackend) {
+      return isDiagnosticTask ? "diagnostic" : "table";
+    }
+    if (viewTab === "topology" && !hasTopology) {
+      return isDiagnosticTask ? "diagnostic" : "table";
+    }
     return viewTab;
-  }, [viewTab, isTaskTerminal, hasMultiBackend, hasTopology]);
+  }, [viewTab, isDiagnosticTask, isTaskTerminal, hasMultiBackend, hasTopology]);
 
   const allCompareRows = useMemo(() => {
     if (!result || !hasMultiBackend || effectiveView !== "compare") return [];
@@ -675,6 +714,15 @@ export function InviteReportView({
     icon: React.ReactNode;
     badge?: number;
   }[] = [
+    ...(isDiagnosticTask
+      ? [
+          {
+            value: "diagnostic" as const,
+            label: t("诊断视图"),
+            icon: <Activity className="h-3.5 w-3.5" />,
+          },
+        ]
+      : []),
     ...(isTaskTerminal
       ? [
           {
@@ -804,29 +852,30 @@ export function InviteReportView({
       )}
 
       {/* Shared Luminous Bento KPI Strip */}
-      <DiagnosticSummary measurements={result?.measurements} backend={activeBackend} onSelect={setDrawerNodeId} />
-      <ReportKpiStrip
-        routeOnly={result?.selected_items?.includes("diagnostics.route")}
-        scopeLabel={t("全部节点 · {0}", result?.backend_names?.[activeBackend] || activeBackend || t("测速后端"))}
-        onShowIssues={() => {
-          setSearch("");
-          setRowFilter("issues");
-          setViewTab("table");
-          requestAnimationFrame(() => {
-            const table = document.getElementById("node-results");
-            table?.focus({ preventScroll: true });
-            table?.scrollIntoView({ block: "start" });
-          });
-        }}
-        kpis={kpis}
-        rows={rows}
-        isActive={isTaskActive}
-        pending={kpiPending}
-        fallbackTotalNodes
-        speedUnit={speedUnit}
-        onSpeedUnitChange={handleSpeedUnitChange}
-        colorScales={colorScales}
-      />
+      {effectiveView !== "diagnostic" && (
+        <ReportKpiStrip
+          routeOnly={result?.selected_items?.includes("diagnostics.route")}
+          scopeLabel={t("全部节点 · {0}", result?.backend_names?.[activeBackend] || activeBackend || t("测速后端"))}
+          onShowIssues={() => {
+            setSearch("");
+            setRowFilter("issues");
+            handleViewTabChange("table");
+            requestAnimationFrame(() => {
+              const table = document.getElementById("node-results");
+              table?.focus({ preventScroll: true });
+              table?.scrollIntoView({ block: "start" });
+            });
+          }}
+          kpis={kpis}
+          rows={rows}
+          isActive={isTaskActive}
+          pending={kpiPending}
+          fallbackTotalNodes
+          speedUnit={speedUnit}
+          onSpeedUnitChange={handleSpeedUnitChange}
+          colorScales={colorScales}
+        />
+      )}
 
       {/* View Switcher + Multi-Backend Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -834,7 +883,7 @@ export function InviteReportView({
           <SegmentedControl<InviteReportTab>
             ariaLabel={t("报告视图切换")}
             value={effectiveView}
-            onChange={setViewTab}
+            onChange={handleViewTabChange}
             options={viewOptions}
           />
         </div>
@@ -913,6 +962,28 @@ export function InviteReportView({
           description={t("本次任务未产生可展示的节点测试结果。")}
         />
       )}
+
+      {/* Mode 0: First-Class Primary Diagnostic Workspace */}
+      {effectiveView === "diagnostic" &&
+        isDiagnosticTask &&
+        hasMatchingResult &&
+        result &&
+        rows.length > 0 && (
+          <DiagnosticWorkspace
+            mode={diagnosticMode}
+            result={result}
+            rows={rows}
+            activeBackend={activeBackend}
+            backends={result.backends || []}
+            backendNames={result.backend_names}
+            onSelectBackend={hasMultiBackend ? setActiveBackendTab : undefined}
+            selectedNodeId={diagNodeId}
+            onSelectNodeId={setDiagNodeId}
+            privateView={false}
+            isActive={isTaskActive}
+            onOpenNodeDrawer={setDrawerNodeId}
+          />
+        )}
 
       {/* Mode 1: Shared WYSIWYG PNG Studio + Integrated Pagination */}
       {effectiveView === "png" && isTaskTerminal && (

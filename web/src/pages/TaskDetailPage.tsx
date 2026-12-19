@@ -1,6 +1,9 @@
-import { diagnosticBackends, type DiagnosticBackend } from "@/lib/diagnostics";
+import {
+  diagnosticBackends,
+  resolveDiagnosticMode,
+  type DiagnosticBackend,
+} from "@/lib/diagnostics";
 import { NodeDiagnosticLaunch } from "@/components/report/NodeDiagnosticLaunch";
-import { DiagnosticSummary } from "@/components/report/DiagnosticReport";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
@@ -77,6 +80,7 @@ import { computeColumnPeaks } from "@/components/NodeMetricBadges";
 import { ExportNodesModal } from "@/components/ExportNodesModal";
 import { PngLightbox } from "@/components/PngLightbox";
 import {
+  DiagnosticWorkspace,
   LiveProgressBanner,
   NodeDiagnosticDrawer,
   NodeResultsTable,
@@ -114,7 +118,7 @@ import type {
   UserPreferences,
 } from "@/types/api";
 
-type ReportViewMode = "table" | "compare" | "topology" | "png";
+type ReportViewMode = "diagnostic" | "table" | "compare" | "topology" | "png";
 
 export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   const { account, activeGroup, theme, lang } = useApp();
@@ -149,6 +153,10 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
 
   // Report view state (preserved across live updates & terminal transition)
   const [viewMode, setViewMode] = useState<ReportViewMode>("table");
+  const userPickedViewRef = useRef(false);
+  const autoDiagViewRef = useRef("");
+  const [diagNodeId, setDiagNodeId] = useState<string>("");
+  const [reviewPanelOpen, setReviewPanelOpen] = useState(false);
   const [compareMetric, setCompareMetric] = useState<CompareMetric>("overview");
   const [search, setSearch] = useState("");
   const [rowFilter, setRowFilter] = useState<ReportRowFilter>("all");
@@ -157,6 +165,11 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   const [activeBackendTab, setActiveBackendTab] = useState<string>("");
   const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
   const [exportModalOpen, setExportModalOpen] = useState(false);
+
+  const handleViewModeChange = useCallback((next: ReportViewMode) => {
+    userPickedViewRef.current = true;
+    setViewMode(next);
+  }, []);
 
   // Global report display speed unit (synced across table, KPI, SpeedChart, CSV & PNG Studio)
   const [speedUnit, setSpeedUnit] = useState<SpeedUnit>(DEFAULT_SPEED_UNIT);
@@ -263,6 +276,10 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     setResultLoading(false);
     setActiveBackendTab("");
     setDrawerNodeId(null);
+    setDiagNodeId("");
+    setReviewPanelOpen(false);
+    userPickedViewRef.current = false;
+    autoDiagViewRef.current = "";
     reviewedTask.current = "";
     setViewMode("table");
     setPngPage(1);
@@ -295,6 +312,10 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       setTaskId(st.task_id);
       setReportNumber(resolved.number || st.report_number || 0);
       setStatus(st);
+      if (resolveDiagnosticMode(st, null)) {
+        autoDiagViewRef.current = st.task_id;
+        setViewMode("diagnostic");
+      }
 
       try {
         const catalogPath = st.group_id
@@ -459,7 +480,10 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       },
       onStatus: (freshStatus) => {
         if (stopped) return;
-        setStatus(freshStatus);
+        setStatus((prev) => ({
+          ...freshStatus,
+          diagnostic_mode: freshStatus.diagnostic_mode || prev?.diagnostic_mode,
+        }));
       },
       onMeasurements: (payload) => {
         if (stopped || payload.task_id !== taskId) return;
@@ -471,7 +495,10 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       onDone: (finalStatus) => {
         if (stopped) return;
         stopped = true;
-        setStatus(finalStatus);
+        setStatus((prev) => ({
+          ...finalStatus,
+          diagnostic_mode: finalStatus.diagnostic_mode || prev?.diagnostic_mode,
+        }));
       },
       pollFn: async () => {
         const [freshStatus, freshResult] = await Promise.all([
@@ -481,7 +508,10 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           ),
         ]);
         if (stopped) return { terminal: true };
-        setStatus(freshStatus);
+        setStatus((prev) => ({
+          ...freshStatus,
+          diagnostic_mode: freshStatus.diagnostic_mode || prev?.diagnostic_mode,
+        }));
         applyResult(freshResult);
         return { terminal: isTerminalState(freshStatus.state) };
       },
@@ -563,7 +593,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   }
 
   async function retest(failedOnly: boolean) {
-    if (!taskId || status?.diagnostic_mode) return;
+    if (!taskId || status?.diagnostic_mode || resolveDiagnosticMode(status, result)) return;
     setRetesting(true);
     try {
       const created = await apiPost<{ task_id: string }>(
@@ -664,28 +694,56 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
 
   const kpis = useMemo(() => computeReportKpis(rows, isActive), [rows, isActive]);
 
+  const diagnosticMode = useMemo(
+    () => resolveDiagnosticMode(status, result),
+    [status, result]
+  );
+  const isDiagnosticTask = Boolean(diagnosticMode);
+
+  useEffect(() => {
+    const key = taskId || taskKey;
+    if (
+      isDiagnosticTask &&
+      !userPickedViewRef.current &&
+      autoDiagViewRef.current !== key
+    ) {
+      autoDiagViewRef.current = key;
+      setViewMode("diagnostic");
+    }
+  }, [isDiagnosticTask, taskId, taskKey]);
+
   const canReviewDiagnostic = Boolean(
-    status?.diagnostic_mode && !status.ephemeral && canExportNodes && rows.length
+    diagnosticMode && !status?.ephemeral && canExportNodes && rows.length
   );
   const reviewDiagnostic = useCallback(() => {
-    if (rows.length === 1) {
-      setDrawerNodeId(rows[0].nodeId);
-      return;
-    }
-    setViewMode("table");
-    setSearch("");
-    setRowFilter("all");
-    requestAnimationFrame(() => {
-      const table = document.getElementById("node-results");
-      table?.focus({ preventScroll: true });
-      table?.scrollIntoView({ block: "start" });
-    });
-  }, [rows]);
+    userPickedViewRef.current = true;
+    setViewMode("diagnostic");
+    setReviewPanelOpen(true);
+  }, []);
   useEffect(() => {
     if (!reviewRequested || !canReviewDiagnostic || loading || reviewedTask.current === taskId) return;
     reviewedTask.current = taskId;
     reviewDiagnostic();
   }, [reviewRequested, canReviewDiagnostic, loading, taskId, reviewDiagnostic]);
+
+  const refreshDiagnosticHosts = useCallback(async () => {
+    if (!status || !result) return;
+    const request = loadReqRef.current;
+    const qs = status.group_id
+      ? "?group_id=" + encodeURIComponent(status.group_id)
+      : "";
+    const cat = await api<CatalogView>("/v1/catalog" + qs);
+    if (request === loadReqRef.current) {
+      setDiagnosticHosts(
+        diagnosticBackends(
+          result.backends,
+          cat.backends,
+          cat.items,
+          cat.backend_items
+        )
+      );
+    }
+  }, [status, result]);
 
   const displayedRows = useMemo(
     () => filterAndSortReportRows(rows, { search, rowFilter, sortCol, sortDir }),
@@ -771,13 +829,14 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   );
 
   useEffect(() => {
+    if (viewMode === "diagnostic" && !isDiagnosticTask && !loading) setViewMode("table");
     if (viewMode === "compare" && !hasMultiBackend) setViewMode("table");
     if (viewMode === "topology" && !hasTopology) setViewMode("table");
     if (!hasTopology && pngViewMode === "topology") {
       setPngViewMode("matrix");
       setPngPage(1);
     }
-  }, [viewMode, hasMultiBackend, hasTopology, pngViewMode]);
+  }, [viewMode, isDiagnosticTask, loading, hasMultiBackend, hasTopology, pngViewMode]);
 
   const fallbackTotalPngPages = useMemo(() => {
     const count =
@@ -1074,7 +1133,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           },
         ]
       : []),
-    ...(!status.ephemeral && !status.diagnostic_mode
+    ...(!status.ephemeral && !diagnosticMode
       ? [
           {
             id: "retest-all",
@@ -1109,6 +1168,15 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     icon: React.ReactNode;
     badge?: number;
   }[] = [
+    ...(isDiagnosticTask
+      ? [
+          {
+            value: "diagnostic" as const,
+            label: t("诊断视图"),
+            icon: <Activity className="h-3.5 w-3.5" />,
+          },
+        ]
+      : []),
     {
       value: "table",
       label: t("节点明细"),
@@ -1254,11 +1322,17 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         </AlertBanner>
       )}
 
-      {canReviewDiagnostic && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--surface-2)] px-4 py-3 text-sm">
-          <span className="min-w-0 flex-1 basis-56">{t("请在节点详情中核对当前分段、目标和开销，再开始诊断。")}</span>
-          <button type="button" onClick={reviewDiagnostic} className="btn-ghost rounded-lg px-3 py-2 font-semibold text-[var(--brand-ink)]">
-            {rows.length === 1 ? t("重新诊断") : t("选择节点")}
+      {canReviewDiagnostic && viewMode !== "diagnostic" && (
+        <div className="diag-card flex flex-wrap items-center justify-between gap-2 rounded-xl px-4 py-3 text-sm">
+          <span className="min-w-0 flex-1 basis-56 text-[var(--ink-2)]">
+            {t("请在诊断视图中核对当前分段、目标和开销，再开始重新诊断。")}
+          </span>
+          <button
+            type="button"
+            onClick={reviewDiagnostic}
+            className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-semibold text-[var(--brand-ink)]"
+          >
+            {t("重新诊断")}
           </button>
         </div>
       )}
@@ -1275,29 +1349,30 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         </AlertBanner>
       )}
 
-      {/* Shared Luminous Bento KPI Strip */}
-      <DiagnosticSummary measurements={result?.measurements} backend={activeBackend} onSelect={setDrawerNodeId} />
-      <ReportKpiStrip
-        routeOnly={result?.selected_items?.includes("diagnostics.route")}
-        scopeLabel={t("全部节点 · {0}", result?.backend_names?.[activeBackend] || activeBackend || t("测速后端"))}
-        onShowIssues={() => {
-          setSearch("");
-          setRowFilter("issues");
-          setViewMode("table");
-          requestAnimationFrame(() => {
-            const table = document.getElementById("node-results");
-            table?.focus({ preventScroll: true });
-            table?.scrollIntoView({ block: "start" });
-          });
-        }}
-        kpis={kpis}
-        rows={rows}
-        isActive={isActive}
-        pending={kpiPending}
-        speedUnit={speedUnit}
-        onSpeedUnitChange={handleSpeedUnitChange}
-        colorScales={colorScales}
-      />
+      {/* Shared Luminous Bento KPI Strip (shown on non-diagnostic overview tabs) */}
+      {viewMode !== "diagnostic" && (
+        <ReportKpiStrip
+          routeOnly={result?.selected_items?.includes("diagnostics.route")}
+          scopeLabel={t("全部节点 · {0}", result?.backend_names?.[activeBackend] || activeBackend || t("测速后端"))}
+          onShowIssues={() => {
+            setSearch("");
+            setRowFilter("issues");
+            handleViewModeChange("table");
+            requestAnimationFrame(() => {
+              const table = document.getElementById("node-results");
+              table?.focus({ preventScroll: true });
+              table?.scrollIntoView({ block: "start" });
+            });
+          }}
+          kpis={kpis}
+          rows={rows}
+          isActive={isActive}
+          pending={kpiPending}
+          speedUnit={speedUnit}
+          onSpeedUnitChange={handleSpeedUnitChange}
+          colorScales={colorScales}
+        />
+      )}
 
       {/* View Switcher + Multi-backend Selector */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -1305,7 +1380,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           <SegmentedControl<ReportViewMode>
             ariaLabel={t("报告视图切换")}
             value={viewMode}
-            onChange={setViewMode}
+            onChange={handleViewModeChange}
             options={viewOptions}
           />
         </div>
@@ -1382,6 +1457,51 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           description={t("本次任务未产生可展示的节点检测结果。")}
         />
       )}
+
+      {/* Mode 0: First-Class Primary Diagnostic Workspace */}
+      {viewMode === "diagnostic" &&
+        isDiagnosticTask &&
+        hasMatchingResult &&
+        result &&
+        rows.length > 0 && (
+          <DiagnosticWorkspace
+            mode={diagnosticMode}
+            result={result}
+            rows={rows}
+            activeBackend={activeBackend}
+            backends={result.backends || []}
+            backendNames={result.backend_names}
+            onSelectBackend={hasMultiBackend ? setActiveBackendTab : undefined}
+            selectedNodeId={diagNodeId}
+            onSelectNodeId={setDiagNodeId}
+            privateView={canExportNodes && !pngMaskIP}
+            bgpGroup={status.group_id ?? ""}
+            isActive={isActive}
+            reviewExpanded={reviewPanelOpen}
+            onToggleReview={setReviewPanelOpen}
+            onOpenNodeDrawer={setDrawerNodeId}
+            renderDiagnosticAction={
+              canExportNodes && !status.ephemeral && result
+                ? (nodeId) => (
+                    <NodeDiagnosticLaunch
+                      key={nodeId}
+                      task={taskId}
+                      node={nodeId}
+                      initialMode={diagnosticMode || status.diagnostic_mode}
+                      group={Boolean(status.group_id)}
+                      items={result.selected_items ?? []}
+                      params={result.diagnostic_params}
+                      refresh={refreshDiagnosticHosts}
+                      backends={diagnosticBackends(
+                        result.backends,
+                        diagnosticHosts
+                      )}
+                    />
+                  )
+                : undefined
+            }
+          />
+        )}
 
       {/* Mode 1: Precision Node Details Table (topology decoupled to dedicated tab) */}
       {viewMode === "table" && hasMatchingResult && result && rows.length > 0 && (
@@ -1622,17 +1742,10 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         bgpGroup={status.group_id ?? ""}
         diagnosticAction={canExportNodes && !status.ephemeral && drawerRow && result ? (
           <NodeDiagnosticLaunch key={drawerRow.nodeId} task={taskId} node={drawerRow.nodeId}
-            initialMode={status.diagnostic_mode}
+            initialMode={diagnosticMode || status.diagnostic_mode}
             group={Boolean(status.group_id)} items={result.selected_items ?? []}
             params={result.diagnostic_params}
-            refresh={async () => {
-              const request = loadReqRef.current;
-              const qs = status.group_id ? "?group_id=" + encodeURIComponent(status.group_id) : "";
-              const cat = await api<CatalogView>("/v1/catalog" + qs);
-              if (request === loadReqRef.current) {
-                setDiagnosticHosts(diagnosticBackends(result.backends, cat.backends, cat.items, cat.backend_items));
-              }
-            }}
+            refresh={refreshDiagnosticHosts}
             backends={diagnosticBackends(result.backends, diagnosticHosts)} />
         ) : undefined}
         open={Boolean(drawerRow)}

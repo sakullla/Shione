@@ -1,4 +1,4 @@
-import { DiagnosticSummary } from "@/components/report/DiagnosticReport";
+import { resolveDiagnosticMode } from "@/lib/diagnostics";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
@@ -71,6 +71,7 @@ import {
 import { computeColumnPeaks } from "@/components/NodeMetricBadges";
 import { PngLightbox } from "@/components/PngLightbox";
 import {
+  DiagnosticWorkspace,
   LiveProgressBanner,
   NodeDiagnosticDrawer,
   NodeResultsTable,
@@ -100,7 +101,7 @@ import type {
   TaskStatus,
 } from "@/types/api";
 
-type ShareViewMode = "table" | "compare" | "topology" | "png";
+type ShareViewMode = "diagnostic" | "table" | "compare" | "topology" | "png";
 
 export function SharePage({ token }: { token: string }) {
   const { theme, lang, toggleTheme, toggleLang } = useApp();
@@ -116,6 +117,9 @@ export function SharePage({ token }: { token: string }) {
 
   // View state
   const [viewMode, setViewMode] = useState<ShareViewMode>("table");
+  const userPickedViewRef = useRef(false);
+  const autoDiagViewRef = useRef("");
+  const [diagNodeId, setDiagNodeId] = useState<string>("");
   const [compareMetric, setCompareMetric] = useState<CompareMetric>("overview");
   const [search, setSearch] = useState("");
   const [rowFilter, setRowFilter] = useState<ReportRowFilter>("all");
@@ -123,6 +127,11 @@ export function SharePage({ token }: { token: string }) {
   const [sortDir, setSortDir] = useState<ReportSortDir>("asc");
   const [activeBackendTab, setActiveBackendTab] = useState<string>("");
   const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
+
+  const handleViewModeChange = useCallback((next: ShareViewMode) => {
+    userPickedViewRef.current = true;
+    setViewMode(next);
+  }, []);
 
   // Global display speed unit (synced across table, KPI, SpeedChart, CSV & PNG Studio)
   const [speedUnit, setSpeedUnit] = useState<SpeedUnit>(DEFAULT_SPEED_UNIT);
@@ -230,6 +239,14 @@ export function SharePage({ token }: { token: string }) {
         setStatus(data.status);
         setResult(data.result);
         setError("");
+        if (
+          !opts?.silent &&
+          !userPickedViewRef.current &&
+          resolveDiagnosticMode(data.status, data.result)
+        ) {
+          autoDiagViewRef.current = cleanToken;
+          setViewMode("diagnostic");
+        }
         if (!opts?.silent) {
           const rp = data.report_prefs;
           if (rp?.theme) {
@@ -298,6 +315,9 @@ export function SharePage({ token }: { token: string }) {
   );
 
   useEffect(() => {
+    userPickedViewRef.current = false;
+    autoDiagViewRef.current = "";
+    setDiagNodeId("");
     setViewMode("table");
     setDrawerNodeId(null);
     setPngPage(1);
@@ -364,7 +384,10 @@ export function SharePage({ token }: { token: string }) {
       eventsUrl: `/v1/shares/${encodeURIComponent(cleanToken)}/events`,
       onModeChange: setStreamMode,
       onStatus: (fresh) => {
-        setStatus(fresh);
+        setStatus((prev) => ({
+          ...fresh,
+          diagnostic_mode: fresh.diagnostic_mode || prev?.diagnostic_mode,
+        }));
       },
       onMeasurements: (payload) => {
         setResult((prev) => {
@@ -376,7 +399,10 @@ export function SharePage({ token }: { token: string }) {
         });
       },
       onDone: (finalStatus) => {
-        setStatus(finalStatus);
+        setStatus((prev) => ({
+          ...finalStatus,
+          diagnostic_mode: finalStatus.diagnostic_mode || prev?.diagnostic_mode,
+        }));
         void loadShare({ silent: true });
       },
       pollFn: async () => {
@@ -504,14 +530,32 @@ export function SharePage({ token }: { token: string }) {
     ]
   );
 
+  const diagnosticMode = useMemo(
+    () => resolveDiagnosticMode(status, result),
+    [status, result]
+  );
+  const isDiagnosticTask = Boolean(diagnosticMode);
+
   useEffect(() => {
+    if (
+      isDiagnosticTask &&
+      !userPickedViewRef.current &&
+      autoDiagViewRef.current !== cleanToken
+    ) {
+      autoDiagViewRef.current = cleanToken;
+      setViewMode("diagnostic");
+    }
+  }, [isDiagnosticTask, cleanToken]);
+
+  useEffect(() => {
+    if (viewMode === "diagnostic" && !isDiagnosticTask && !loading) setViewMode("table");
     if (viewMode === "compare" && !hasMultiBackend) setViewMode("table");
     if (viewMode === "topology" && !hasTopology) setViewMode("table");
     if (!hasTopology && pngViewMode === "topology") {
       setPngViewMode("matrix");
       setPngPage(1);
     }
-  }, [viewMode, hasMultiBackend, hasTopology, pngViewMode]);
+  }, [viewMode, isDiagnosticTask, loading, hasMultiBackend, hasTopology, pngViewMode]);
 
   const fallbackTotalPngPages = useMemo(() => {
     const count =
@@ -653,6 +697,15 @@ export function SharePage({ token }: { token: string }) {
     icon: React.ReactNode;
     badge?: number;
   }[] = [
+    ...(isDiagnosticTask
+      ? [
+          {
+            value: "diagnostic" as const,
+            label: t("诊断视图"),
+            icon: <Activity className="h-3.5 w-3.5" />,
+          },
+        ]
+      : []),
     {
       value: "table",
       label: t("节点明细"),
@@ -859,28 +912,29 @@ export function SharePage({ token }: { token: string }) {
               )}
             </AlertBanner>
 
-            <DiagnosticSummary measurements={result?.measurements} backend={activeBackend} onSelect={setDrawerNodeId} />
-            <ReportKpiStrip
-        routeOnly={result?.selected_items?.includes("diagnostics.route")}
-        scopeLabel={t("全部节点 · {0}", result?.backend_names?.[activeBackend] || activeBackend || t("测速后端"))}
-        onShowIssues={() => {
-          setSearch("");
-          setRowFilter("issues");
-          setViewMode("table");
-          requestAnimationFrame(() => {
-            const table = document.getElementById("node-results");
-            table?.focus({ preventScroll: true });
-            table?.scrollIntoView({ block: "start" });
-          });
-        }}
-              kpis={kpis}
-              rows={rows}
-              isActive={isActive}
-              pending={!result && isActive}
-              speedUnit={speedUnit}
-              onSpeedUnitChange={handleSpeedUnitChange}
-              colorScales={colorScales}
-            />
+            {viewMode !== "diagnostic" && (
+              <ReportKpiStrip
+                routeOnly={result?.selected_items?.includes("diagnostics.route")}
+                scopeLabel={t("全部节点 · {0}", result?.backend_names?.[activeBackend] || activeBackend || t("测速后端"))}
+                onShowIssues={() => {
+                  setSearch("");
+                  setRowFilter("issues");
+                  handleViewModeChange("table");
+                  requestAnimationFrame(() => {
+                    const table = document.getElementById("node-results");
+                    table?.focus({ preventScroll: true });
+                    table?.scrollIntoView({ block: "start" });
+                  });
+                }}
+                kpis={kpis}
+                rows={rows}
+                isActive={isActive}
+                pending={!result && isActive}
+                speedUnit={speedUnit}
+                onSpeedUnitChange={handleSpeedUnitChange}
+                colorScales={colorScales}
+              />
+            )}
 
             {/* View Switcher + Multi-Backend Tabs */}
             <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -888,7 +942,7 @@ export function SharePage({ token }: { token: string }) {
                 <SegmentedControl<ShareViewMode>
                   ariaLabel={t("报告视图切换")}
                   value={viewMode}
-                  onChange={setViewMode}
+                  onChange={handleViewModeChange}
                   options={viewOptions}
                 />
               </div>
@@ -913,6 +967,39 @@ export function SharePage({ token }: { token: string }) {
                   </div>
                 )}
             </div>
+
+            {viewMode === "diagnostic" && isDiagnosticTask && (!result || rows.length === 0) && (
+              <div className="diag-canvas flex items-center justify-center gap-2 rounded-2xl px-4 py-10 text-xs text-[var(--muted)]">
+                {isActive ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin text-[var(--brand)]" />
+                    <span>{t("正在接收诊断观测结果…")}</span>
+                  </>
+                ) : (
+                  <span>{t("暂无可展示的诊断结果。")}</span>
+                )}
+              </div>
+            )}
+
+            {viewMode === "diagnostic" &&
+              isDiagnosticTask &&
+              result &&
+              rows.length > 0 && (
+                <DiagnosticWorkspace
+                  mode={diagnosticMode}
+                  result={result}
+                  rows={rows}
+                  activeBackend={activeBackend}
+                  backends={result.backends || []}
+                  backendNames={result.backend_names}
+                  onSelectBackend={hasMultiBackend ? setActiveBackendTab : undefined}
+                  selectedNodeId={diagNodeId}
+                  onSelectNodeId={setDiagNodeId}
+                  privateView={false}
+                  isActive={isActive}
+                  onOpenNodeDrawer={setDrawerNodeId}
+                />
+              )}
 
             {viewMode === "table" && result && rows.length > 0 && (
               <NodeResultsTable

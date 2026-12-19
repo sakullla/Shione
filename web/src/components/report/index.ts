@@ -1,5 +1,15 @@
 export { LiveProgressBanner } from "./LiveProgressBanner";
 export {
+  DiagnosticReport,
+  DiagnosticSummary,
+  type DiagnosticReportProps,
+} from "./DiagnosticReport";
+export {
+  DiagnosticWorkspace,
+  type DiagnosticWorkspaceProps,
+} from "./DiagnosticWorkspace";
+export { ReportASN, type ReportASNProps } from "./ReportASN";
+export {
   NodeDiagnosticDrawer,
   type NodeDiagnosticDrawerProps,
 } from "./NodeDiagnosticDrawer";

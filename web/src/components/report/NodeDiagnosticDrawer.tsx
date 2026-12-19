@@ -332,8 +332,14 @@ export function NodeDiagnosticDrawer({
           )}
 
           {reviewDiagnostic && diagnosticAction}
-          <DiagnosticReport group={bgpGroup} measurements={Array.from(row.measurements.values())}
-            privateView={privateView} backend={backendNames?.[activeBackend] || activeBackend} />
+          <DiagnosticReport
+            group={bgpGroup}
+            measurements={Array.from(row.measurements.values())}
+            privateView={privateView}
+            backend={backendNames?.[activeBackend] || activeBackend}
+            nodeName={row.name}
+            layout="drawer"
+          />
           {/* Entry -> Exit Network Attribution Card */}
           {(row.entrances.some(net => formatNetworkSummary(net, lang).label !== "—") || (exitSummary && exitSummary.label !== "—")) && (
             <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-4">
