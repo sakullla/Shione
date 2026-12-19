@@ -358,6 +358,15 @@ export function friendlyMessage(
   if (/^single_node_view:/i.test(message)) {
     return t("单节点视图仅支持详单卡片或紧凑表格。");
   }
+  if (/^latency_color:/i.test(message)) {
+    return t("延迟单一色谱参数无效。");
+  }
+  if (/^speed_color:/i.test(message)) {
+    return t("速度单一色谱参数无效。");
+  }
+  if (/^scale_tiers:/i.test(message)) {
+    return t("色阶档位仅支持 7 档标准或 9 档精细。");
+  }
   if (/compat reverse target.*requires a token/i.test(message)) {
     return t("启用反向回连目标时请填写连接 Token。");
   }
@@ -395,7 +404,7 @@ export function friendlyMessage(
     return t("请填写 API Token 名称。");
   }
   if (
-    /^(?:probe\[\d+\][^:]*:|id:|name:|url:|method:|headers:|timeout_seconds:|single_timeout_seconds:|script_timeout_seconds:|concurrency:|(?:restricted|full|partial)(?:\.[a-z_]+|_url_regex)?:|partial_label:|region_regex:|region_source:|match:|scale:|theme:|sort_by:|page_size:|title:|brand:|footer:|watermark_text:|watermark_opacity:|color_preset:|latency_thresholds|speed_thresholds|invalid (?:report defaults|report preferences|report query):)/i.test(
+    /^(?:probe\[\d+\][^:]*:|id:|name:|url:|method:|headers:|timeout_seconds:|single_timeout_seconds:|script_timeout_seconds:|concurrency:|(?:restricted|full|partial)(?:\.[a-z_]+|_url_regex)?:|partial_label:|region_regex:|region_source:|match:|scale:|theme:|sort_by:|page_size:|title:|brand:|footer:|watermark_text:|watermark_opacity:|color_preset:|latency_color:|speed_color:|scale_tiers:|latency_thresholds|speed_thresholds|invalid (?:report defaults|report preferences|report query):)/i.test(
       message
     )
   ) {

@@ -51,6 +51,14 @@ import {
   mergeReportPrefsForSave,
 } from "@/lib/pngReport";
 import {
+  normalizeReportColorPreset,
+  normalizeReportLatencyColor,
+  normalizeReportSpeedColor,
+  normalizeReportStyle,
+  normalizeScaleTiers,
+  resolveWebColorConfig,
+} from "@/lib/colorScales";
+import {
   DEFAULT_SPEED_UNIT,
   normalizeSpeedUnit,
   type SpeedUnit,
@@ -90,13 +98,32 @@ import type {
   CatalogView,
   Measurement,
   ReportColorPreset,
+  ReportLatencyColor,
   ReportPreferences,
+  ReportScaleTiers,
+  ReportSpeedColor,
   ReportStyle,
   SingleNodeView,
   TaskResult,
   TaskStatus,
   UserPreferences,
 } from "@/types/api";
+
+function mergeEffectiveReportPrefs(
+  base?: ReportPreferences | null,
+  overlay?: ReportPreferences | null
+): ReportPreferences {
+  const out: ReportPreferences = { ...(base || {}) };
+  if (!overlay) return out;
+  for (const [k, v] of Object.entries(overlay)) {
+    if (v === undefined || v === null) continue;
+    if (typeof v === "string" && v.trim() === "") continue;
+    if (typeof v === "number" && v === 0 && k !== "page_size") continue;
+    if (Array.isArray(v) && v.length === 0 && k !== "hide_columns") continue;
+    (out as Record<string, unknown>)[k] = v;
+  }
+  return out;
+}
 
 type ReportViewMode = "table" | "compare" | "topology" | "png";
 
@@ -145,18 +172,30 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     useState<SingleNodeView>("card");
   const [pngColorPreset, setPngColorPreset] =
     useState<ReportColorPreset>("default");
+  const [pngLatencyColor, setPngLatencyColor] =
+    useState<ReportLatencyColor>("follow");
+  const [pngSpeedColor, setPngSpeedColor] =
+    useState<ReportSpeedColor>("follow");
+  const [pngScaleTiers, setPngScaleTiers] = useState<ReportScaleTiers>(7);
+  const [effectiveThresholds, setEffectiveThresholds] = useState<{
+    latency?: number[];
+    speed?: number[];
+  }>({});
   const [pngWatermarkEnabled, setPngWatermarkEnabled] =
     useState<boolean>(false);
   const [pngWatermarkText, setPngWatermarkText] = useState<string>("");
   const [pngWatermarkOpacity, setPngWatermarkOpacity] = useState<number>(10);
   // Track which appearance fields the user actively overrode so untouched
-  // controls stay omitted from pngUrl and inherit User > Instance > Built-in
+  // controls stay omitted from pngUrl and inherit Group/User > Instance > Built-in
   // defaults (including admin-configured anti-theft watermarks).
   const [pngOverrides, setPngOverrides] = useState({
     style: false,
     speedUnit: false,
     singleNodeView: false,
     colorPreset: false,
+    latencyColor: false,
+    speedColor: false,
+    scaleTiers: false,
     watermark: false,
   });
   const [pngScale, setPngScale] = useState<number>(2);
@@ -236,8 +275,15 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       speedUnit: false,
       singleNodeView: false,
       colorPreset: false,
+      latencyColor: false,
+      speedColor: false,
+      scaleTiers: false,
       watermark: false,
     });
+    setPngLatencyColor("follow");
+    setPngSpeedColor("follow");
+    setPngScaleTiers(7);
+    setEffectiveThresholds({});
     setExportModalOpen(false);
 
     try {
@@ -251,9 +297,12 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       setStatus(st);
 
       try {
+        const catalogPath = st.group_id
+          ? `/v1/catalog?group_id=${encodeURIComponent(st.group_id)}`
+          : "/v1/catalog";
         const [prefsRes, catalogRes] = await Promise.allSettled([
           api<UserPreferences>("/v1/preferences"),
-          api<CatalogView>("/v1/catalog"),
+          api<CatalogView>(catalogPath),
         ]);
         if (reqId !== loadReqRef.current) return;
         const prefs =
@@ -267,37 +316,44 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           catalogRes.status === "fulfilled"
             ? catalogRes.value.report_defaults || {}
             : {};
+        const groupRp =
+          st.group_id && catalogRes.status === "fulfilled"
+            ? catalogRes.value.group_report_prefs || null
+            : null;
         const userRp = prefs?.report_prefs || {};
-        // Effective cascade: User > Instance > Built-in for accurate initial UI display
-        const rp: ReportPreferences = { ...instDefaults, ...userRp };
+        // Effective cascade matching ADR-2:
+        // Group task: Group > Instance > Built-in
+        // Personal task: User > Instance > Built-in
+        const rp: ReportPreferences = st.group_id
+          ? mergeEffectiveReportPrefs(instDefaults, groupRp)
+          : mergeEffectiveReportPrefs(instDefaults, userRp);
         if (rp.theme) setPngTheme(rp.theme);
-        if (
-          rp.style === "modern" ||
-          rp.style === "classic" ||
-          rp.style === "minimal"
-        ) {
-          setPngStyle(rp.style);
-        }
+        setPngStyle(normalizeReportStyle(rp.style));
         if (rp.speed_unit) {
           setSpeedUnit(normalizeSpeedUnit(rp.speed_unit));
         }
         if (rp.single_node_view === "card" || rp.single_node_view === "table") {
           setPngSingleNodeView(rp.single_node_view);
         }
-        if (
-          rp.color_preset === "default" ||
-          rp.color_preset === "vivid" ||
-          rp.color_preset === "high_contrast" ||
-          rp.color_preset === "ocean_grad"
-        ) {
-          setPngColorPreset(rp.color_preset);
-        }
+        setPngColorPreset(normalizeReportColorPreset(rp.color_preset));
+        setPngLatencyColor(normalizeReportLatencyColor(rp.latency_color));
+        setPngSpeedColor(normalizeReportSpeedColor(rp.speed_color));
+        setPngScaleTiers(normalizeScaleTiers(rp.scale_tiers));
+        setEffectiveThresholds({
+          latency:
+            Array.isArray(rp.latency_thresholds) &&
+            rp.latency_thresholds.length >= 2
+              ? rp.latency_thresholds
+              : undefined,
+          speed:
+            Array.isArray(rp.speed_thresholds) && rp.speed_thresholds.length >= 2
+              ? rp.speed_thresholds
+              : undefined,
+        });
         const effWatermarkEnabled =
-          typeof userRp.watermark_enabled === "boolean"
-            ? userRp.watermark_enabled
-            : typeof instDefaults.watermark_enabled === "boolean"
-              ? instDefaults.watermark_enabled
-              : false;
+          typeof rp.watermark_enabled === "boolean"
+            ? rp.watermark_enabled
+            : false;
         setPngWatermarkEnabled(effWatermarkEnabled);
         const effWatermarkText = rp.watermark_text || "";
         setPngWatermarkText(effWatermarkText);
@@ -634,6 +690,31 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     [result?.measurements, activeBackend]
   );
 
+  const colorScales = useMemo(
+    () =>
+      resolveWebColorConfig(
+        {
+          style: pngStyle,
+          color_preset: pngColorPreset,
+          latency_color: pngLatencyColor,
+          speed_color: pngSpeedColor,
+          scale_tiers: pngScaleTiers,
+          latency_thresholds: effectiveThresholds.latency,
+          speed_thresholds: effectiveThresholds.speed,
+        },
+        theme
+      ),
+    [
+      pngStyle,
+      pngColorPreset,
+      pngLatencyColor,
+      pngSpeedColor,
+      pngScaleTiers,
+      effectiveThresholds,
+      theme,
+    ]
+  );
+
   useEffect(() => {
     if (viewMode === "compare" && !hasMultiBackend) setViewMode("table");
     if (viewMode === "topology" && !hasTopology) setViewMode("table");
@@ -667,6 +748,9 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         ? pngSingleNodeView
         : undefined,
       colorPreset: pngOverrides.colorPreset ? pngColorPreset : undefined,
+      latencyColor: pngOverrides.latencyColor ? pngLatencyColor : undefined,
+      speedColor: pngOverrides.speedColor ? pngSpeedColor : undefined,
+      scaleTiers: pngOverrides.scaleTiers ? pngScaleTiers : undefined,
       watermarkEnabled: pngOverrides.watermark
         ? pngWatermarkEnabled
         : undefined,
@@ -699,6 +783,9 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     speedUnit,
     pngSingleNodeView,
     pngColorPreset,
+    pngLatencyColor,
+    pngSpeedColor,
+    pngScaleTiers,
     pngWatermarkEnabled,
     pngScale,
     lang,
@@ -787,6 +874,15 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       };
       if (pngOverrides.colorPreset || existing?.color_preset) {
         patch.color_preset = pngColorPreset;
+      }
+      if (pngOverrides.latencyColor || existing?.latency_color) {
+        patch.latency_color = pngLatencyColor;
+      }
+      if (pngOverrides.speedColor || existing?.speed_color) {
+        patch.speed_color = pngSpeedColor;
+      }
+      if (pngOverrides.scaleTiers || existing?.scale_tiers) {
+        patch.scale_tiers = pngScaleTiers;
       }
       if (
         pngOverrides.watermark ||
@@ -1116,6 +1212,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         pending={kpiPending}
         speedUnit={speedUnit}
         onSpeedUnitChange={handleSpeedUnitChange}
+        colorScales={colorScales}
       />
 
       {/* View Switcher + Multi-backend Selector */}
@@ -1232,6 +1329,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           onSelectNode={setDrawerNodeId}
           speedUnit={speedUnit}
           onSpeedUnitChange={handleSpeedUnitChange}
+          colorScales={colorScales}
           counts={{
             all: rows.length,
             healthy: kpis.healthy,
@@ -1281,6 +1379,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
             }}
             speedUnit={speedUnit}
             onSpeedUnitChange={handleSpeedUnitChange}
+            colorScales={colorScales}
             counts={compareCounts}
           />
         )}
@@ -1341,6 +1440,27 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
             setPngColorPreset(v);
             setPngOverrides((prev) =>
               prev.colorPreset ? prev : { ...prev, colorPreset: true }
+            );
+          }}
+          pngLatencyColor={pngLatencyColor}
+          onPngLatencyColorChange={(v) => {
+            setPngLatencyColor(v);
+            setPngOverrides((prev) =>
+              prev.latencyColor ? prev : { ...prev, latencyColor: true }
+            );
+          }}
+          pngSpeedColor={pngSpeedColor}
+          onPngSpeedColorChange={(v) => {
+            setPngSpeedColor(v);
+            setPngOverrides((prev) =>
+              prev.speedColor ? prev : { ...prev, speedColor: true }
+            );
+          }}
+          pngScaleTiers={pngScaleTiers}
+          onPngScaleTiersChange={(v) => {
+            setPngScaleTiers(v);
+            setPngOverrides((prev) =>
+              prev.scaleTiers ? prev : { ...prev, scaleTiers: true }
             );
           }}
           pngWatermarkEnabled={pngWatermarkEnabled}
@@ -1423,6 +1543,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         onSelectBackend={hasMultiBackend ? setActiveBackendTab : undefined}
         speedUnit={speedUnit}
         onSpeedUnitChange={handleSpeedUnitChange}
+        colorScales={colorScales}
         nodeIndex={drawerNodeIdx >= 0 ? drawerNodeIdx : undefined}
         totalNodes={drawerNavList.length}
         onPrevNode={

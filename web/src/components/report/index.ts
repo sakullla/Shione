@@ -13,6 +13,15 @@ export {
   type PngStudioPanelProps,
 } from "./PngStudioPanel";
 export {
+  COLOR_PRESET_META,
+  ReportColorControls,
+  type ReportColorControlsProps,
+} from "./ReportColorControls";
+export {
+  ReportVisualPreview,
+  type ReportVisualPreviewProps,
+} from "./ReportVisualPreview";
+export {
   ReportKpiStrip,
   type ReportKpiStripProps,
 } from "./ReportKpiStrip";

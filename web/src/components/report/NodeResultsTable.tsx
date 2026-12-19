@@ -43,11 +43,18 @@ import {
   type ReportSortDir,
 } from "@/lib/reportMetrics";
 import {
+  DEFAULT_DARK_COLOR_SCALES,
+  DEFAULT_LIGHT_COLOR_SCALES,
+  getLatencyCell,
+  getRateTone,
+  getSpeedCell,
+  type ResolvedColorScales,
+} from "@/lib/colorScales";
+import {
   DEFAULT_SPEED_UNIT,
   extractAvgSpeedMbps,
   extractPeakSpeedMbps,
   formatSpeedCompact,
-  speedHeatTier,
   type SpeedUnit,
 } from "@/lib/speedUnit";
 import type {
@@ -136,7 +143,8 @@ function bandwidthSubColumnLabels(
 function renderCompareValue(
   cell: CompareCell,
   metric: CompareMetric,
-  speedUnit: SpeedUnit
+  speedUnit: SpeedUnit,
+  colorScales: ResolvedColorScales
 ) {
   if (cell.status === "offline") {
     return <Badge tone="bad">{t("离线")}</Badge>;
@@ -167,27 +175,29 @@ function renderCompareValue(
       return <span className="text-[var(--muted)]">—</span>;
     }
     const v = Math.round(cell.minLatency);
-    const tone =
-      v <= 150
-        ? "text-[var(--ok)]"
-        : v <= 350
-          ? "text-[var(--warn)]"
-          : "text-[var(--bad)]";
-    return <span className={`font-semibold tabular-nums ${tone}`}>{v} ms</span>;
+    const latCell = getLatencyCell(colorScales, cell.minLatency);
+    return (
+      <span
+        className="rounded-md px-1.5 py-0.5 text-xs font-semibold tabular-nums"
+        style={{ backgroundColor: latCell.bg, color: latCell.fg }}
+      >
+        {v} ms
+      </span>
+    );
   }
 
   if (metric === "download") {
     if (cell.maxDownload === null) {
       return <span className="text-[var(--muted)]">—</span>;
     }
-    const tier = speedHeatTier(cell.maxDownload);
+    const spdCell = getSpeedCell(colorScales, cell.maxDownload);
     return (
       <span className="inline-flex items-center gap-1.5 tabular-nums">
         <span
           className="rounded-md px-1.5 py-0.5 text-xs font-semibold"
           style={{
-            backgroundColor: `var(--heat-s${tier}-bg)`,
-            color: `var(--heat-s${tier}-fg)`,
+            backgroundColor: spdCell.bg,
+            color: spdCell.fg,
           }}
         >
           {formatSpeedCompact(cell.maxDownload, speedUnit)}
@@ -206,14 +216,14 @@ function renderCompareValue(
     if (cell.maxUpload === null) {
       return <span className="text-[var(--muted)]">—</span>;
     }
-    const tier = speedHeatTier(cell.maxUpload);
+    const spdCell = getSpeedCell(colorScales, cell.maxUpload);
     return (
       <span className="inline-flex items-center gap-1.5 tabular-nums">
         <span
           className="rounded-md px-1.5 py-0.5 text-xs font-semibold"
           style={{
-            backgroundColor: `var(--heat-s${tier}-bg)`,
-            color: `var(--heat-s${tier}-fg)`,
+            backgroundColor: spdCell.bg,
+            color: spdCell.fg,
           }}
         >
           {formatSpeedCompact(cell.maxUpload, speedUnit)}
@@ -354,6 +364,7 @@ export interface NodeResultsTableProps {
   counts?: { all: number; healthy: number; issues: number };
   speedUnit?: SpeedUnit;
   onSpeedUnitChange?: (unit: SpeedUnit) => void;
+  colorScales?: ResolvedColorScales;
 }
 
 export function NodeResultsTable({
@@ -379,7 +390,14 @@ export function NodeResultsTable({
   counts,
   speedUnit = DEFAULT_SPEED_UNIT,
   onSpeedUnitChange,
+  colorScales,
 }: NodeResultsTableProps) {
+  const effectiveColorScales =
+    colorScales ||
+    (typeof document !== "undefined" &&
+    document.documentElement.getAttribute("data-theme") === "dark"
+      ? DEFAULT_DARK_COLOR_SCALES
+      : DEFAULT_LIGHT_COLOR_SCALES);
   const isCompare = mode === "compare";
   const [categoryFilter, setCategoryFilter] = useState<ColumnCategory>("all");
   const [hiddenCols, setHiddenCols] = useState<string[]>([]);
@@ -679,24 +697,24 @@ export function NodeResultsTable({
           }
         }
       }
-      if (evaluated === 0) return { text: "—", tone: "neutral" as Tone, title: "" };
+      if (evaluated === 0) return { text: "—", color: undefined as string | undefined, title: "" };
       const pct = Math.round((ok / evaluated) * 100);
-      const tone: Tone = pct >= 80 ? "ok" : pct >= 50 ? "warn" : "bad";
+      const color = getRateTone(effectiveColorScales, pct);
       if (isMs && Number.isFinite(bestMs)) {
         return {
           text: `${pct}%`,
           sub: `${t("最低")} ${Math.round(bestMs)}ms`,
-          tone,
+          color,
           title: `${ok}/${evaluated}`,
         };
       }
       return {
         text: `${pct}%`,
-        tone,
+        color,
         title: `${ok}/${evaluated}`,
       };
     });
-  }, [isCompare, rows, desktopColumns, itemMaxPeaks, speedUnit]);
+  }, [isCompare, rows, desktopColumns, itemMaxPeaks, speedUnit, effectiveColorScales]);
 
   const sortSelectValue =
     sortCol.startsWith("item:") ||
@@ -969,6 +987,7 @@ export function NodeResultsTable({
                                             mbps={avgMbps}
                                             speedUnit={speedUnit}
                                             compact
+                                            colorScales={effectiveColorScales}
                                           />
                                         </span>
                                         {showSpeedMax && peakMbps !== null && (
@@ -978,6 +997,7 @@ export function NodeResultsTable({
                                               mbps={peakMbps}
                                               speedUnit={speedUnit}
                                               compact
+                                              colorScales={effectiveColorScales}
                                             />
                                           </span>
                                         )}
@@ -988,6 +1008,7 @@ export function NodeResultsTable({
                                         peaks={columnPeaks}
                                         speedUnit={speedUnit}
                                         compact
+                                        colorScales={effectiveColorScales}
                                       />
                                     )}
                                   </div>
@@ -1003,6 +1024,7 @@ export function NodeResultsTable({
                                       }
                                       compact
                                       interactive={false}
+                                      colorScales={effectiveColorScales}
                                     />
                                   )}
                                 </div>
@@ -1040,6 +1062,7 @@ export function NodeResultsTable({
                                         peaks={columnPeaks}
                                         speedUnit={speedUnit}
                                         compact
+                                        colorScales={effectiveColorScales}
                                       />
                                     )}
                                   </React.Fragment>
@@ -1066,6 +1089,7 @@ export function NodeResultsTable({
                                       peaks={columnPeaks}
                                       speedUnit={speedUnit}
                                       compact
+                                      colorScales={effectiveColorScales}
                                     />
                                   )}
                                 </div>
@@ -1106,6 +1130,7 @@ export function NodeResultsTable({
                                         peaks={columnPeaks}
                                         speedUnit={speedUnit}
                                         compact
+                                        colorScales={effectiveColorScales}
                                       />
                                     )}
                                   </div>
@@ -1285,12 +1310,14 @@ export function NodeResultsTable({
                                       mbps={avgMbps}
                                       speedUnit={speedUnit}
                                       isPeak={isPeak}
+                                      colorScales={effectiveColorScales}
                                     />
                                   ) : (
                                     <MetricCellView
                                       measurement={meas}
                                       peaks={columnPeaks}
                                       speedUnit={speedUnit}
+                                      colorScales={effectiveColorScales}
                                     />
                                   )}
                                 </td>
@@ -1316,12 +1343,14 @@ export function NodeResultsTable({
                                       mbps={peakMbps}
                                       speedUnit={speedUnit}
                                       isPeak={isTopPeak}
+                                      colorScales={effectiveColorScales}
                                     />
                                   ) : (
                                     <MetricCellView
                                       measurement={meas}
                                       peaks={columnPeaks}
                                       speedUnit={speedUnit}
+                                      colorScales={effectiveColorScales}
                                     />
                                   )}
                                 </td>
@@ -1348,6 +1377,7 @@ export function NodeResultsTable({
                                         ? columnPeaks.maxUploadMbps
                                         : columnPeaks.maxDownloadMbps)
                                     }
+                                    colorScales={effectiveColorScales}
                                   />
                                 </td>
                               );
@@ -1362,6 +1392,7 @@ export function NodeResultsTable({
                                   measurement={meas}
                                   peaks={columnPeaks}
                                   speedUnit={speedUnit}
+                                  colorScales={effectiveColorScales}
                                 />
                               </td>
                             );
@@ -1391,14 +1422,15 @@ export function NodeResultsTable({
                               className="whitespace-nowrap px-3 py-2.5"
                             >
                               <span
+                                style={
+                                  "color" in stat && stat.color
+                                    ? { color: stat.color }
+                                    : undefined
+                                }
                                 className={
-                                  stat.tone === "ok"
-                                    ? "text-[var(--ok)]"
-                                    : stat.tone === "warn"
-                                      ? "text-[var(--warn)]"
-                                      : stat.tone === "bad"
-                                        ? "text-[var(--bad)]"
-                                        : "text-[var(--ink-2)]"
+                                  "color" in stat && stat.color
+                                    ? undefined
+                                    : "text-[var(--ink-2)]"
                                 }
                               >
                                 {stat.text}
@@ -1501,7 +1533,12 @@ export function NodeResultsTable({
                               </div>
                               <div className="flex shrink-0 items-center gap-1.5">
                                 {cell ? (
-                                  renderCompareValue(cell, compareMetric, speedUnit)
+                                  renderCompareValue(
+                                    cell,
+                                    compareMetric,
+                                    speedUnit,
+                                    effectiveColorScales
+                                  )
                                 ) : (
                                   <span className="text-[var(--muted)]">—</span>
                                 )}
@@ -1593,7 +1630,12 @@ export function NodeResultsTable({
                                 }`}
                               >
                                 <div className="inline-flex items-center gap-1.5">
-                                  {renderCompareValue(cell, compareMetric, speedUnit)}
+                                  {renderCompareValue(
+                                    cell,
+                                    compareMetric,
+                                    speedUnit,
+                                    effectiveColorScales
+                                  )}
                                   {cell.isBest && (
                                     <Award
                                       aria-label={t("最优")}

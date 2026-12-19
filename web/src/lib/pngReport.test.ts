@@ -53,7 +53,7 @@ describe("buildPngReportUrl", () => {
     assert.equal(parsed.searchParams.get("page_size"), "0");
   });
 
-  it("forwards style, speed_unit, single_node_view, color_preset, and watermark query params", () => {
+  it("forwards style, speed_unit, single_node_view, color_preset, mono colors, scale_tiers, and watermark query params", () => {
     const url = buildPngReportUrl("/v1/tasks/t_2/report.png", {
       theme: "ocean",
       scale: 2,
@@ -66,6 +66,9 @@ describe("buildPngReportUrl", () => {
       speedUnit: "MB/s",
       singleNodeView: "table",
       colorPreset: "vivid",
+      latencyColor: "emerald",
+      speedColor: "rose",
+      scaleTiers: 9,
       watermarkEnabled: true,
       watermarkText: "Shione Lab",
       watermarkOpacity: 15,
@@ -75,6 +78,9 @@ describe("buildPngReportUrl", () => {
     assert.equal(parsed.searchParams.get("speed_unit"), "MB/s");
     assert.equal(parsed.searchParams.get("single_node_view"), "table");
     assert.equal(parsed.searchParams.get("color_preset"), "vivid");
+    assert.equal(parsed.searchParams.get("latency_color"), "emerald");
+    assert.equal(parsed.searchParams.get("speed_color"), "rose");
+    assert.equal(parsed.searchParams.get("scale_tiers"), "9");
     assert.equal(parsed.searchParams.get("watermark_enabled"), "true");
     assert.equal(parsed.searchParams.get("watermark_text"), "Shione Lab");
     assert.equal(parsed.searchParams.get("watermark_opacity"), "15");
@@ -93,8 +99,9 @@ describe("buildPngReportUrl", () => {
       speedUnit: "Mbps",
     });
     const shareParsed = new URL(shareUrl, "http://localhost");
+    assert.equal(shareParsed.searchParams.get("watermark_enabled"), null);
     // Untouched optional appearance params stay omitted so server-side
-    // User > Instance > Built-in precedence & admin watermarks stay intact
+    // User/Group > Instance > Built-in precedence & admin watermarks stay intact
     const inheritedUrl = buildPngReportUrl("/v1/tasks/t_3/report.png", {
       theme: "light",
       scale: 2,
@@ -109,15 +116,21 @@ describe("buildPngReportUrl", () => {
     assert.equal(inheritedParsed.searchParams.get("speed_unit"), null);
     assert.equal(inheritedParsed.searchParams.get("single_node_view"), null);
     assert.equal(inheritedParsed.searchParams.get("color_preset"), null);
+    assert.equal(inheritedParsed.searchParams.get("latency_color"), null);
+    assert.equal(inheritedParsed.searchParams.get("speed_color"), null);
+    assert.equal(inheritedParsed.searchParams.get("scale_tiers"), null);
     assert.equal(inheritedParsed.searchParams.get("watermark_enabled"), null);
     assert.equal(inheritedParsed.searchParams.get("watermark_text"), null);
     assert.equal(inheritedParsed.searchParams.get("watermark_opacity"), null);
   });
 
-  it("mergeReportPrefsForSave preserves unrelated existing report_prefs fields", () => {
+  it("mergeReportPrefsForSave preserves unrelated existing report_prefs fields including mono color and scale_tiers", () => {
     const merged = mergeReportPrefsForSave(
       {
         theme: "light",
+        latency_color: "emerald",
+        speed_color: "violet",
+        scale_tiers: 9,
         latency_thresholds: [80, 180, 320],
         speed_thresholds: [20, 80, 200],
         view_mode: "matrix",
@@ -135,6 +148,9 @@ describe("buildPngReportUrl", () => {
     assert.equal(merged.style, "classic");
     assert.equal(merged.speed_unit, "MB/s");
     assert.equal(merged.single_node_view, "table");
+    assert.equal(merged.latency_color, "emerald");
+    assert.equal(merged.speed_color, "violet");
+    assert.equal(merged.scale_tiers, 9);
     assert.deepEqual(merged.latency_thresholds, [80, 180, 320]);
     assert.deepEqual(merged.speed_thresholds, [20, 80, 200]);
     assert.equal(merged.view_mode, "matrix");

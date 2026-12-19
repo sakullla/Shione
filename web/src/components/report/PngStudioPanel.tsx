@@ -16,9 +16,19 @@ import {
 } from "lucide-react";
 import { t } from "@/i18n";
 import { ReportThemePicker } from "@/components/ReportThemePicker";
+import { ReportColorControls } from "./ReportColorControls";
 import { Card, SegmentedControl, Select, Toggle } from "@/components/ui";
+import {
+  normalizeReportColorPreset,
+  normalizeReportLatencyColor,
+  normalizeReportSpeedColor,
+  normalizeScaleTiers,
+} from "@/lib/colorScales";
 import type {
   ReportColorPreset,
+  ReportLatencyColor,
+  ReportScaleTiers,
+  ReportSpeedColor,
   ReportStyle,
   SingleNodeView,
   SpeedUnit,
@@ -32,13 +42,6 @@ const HIDEABLE_COLUMNS = [
   { id: "exit", label: "出口" },
   { id: "speed_max", label: "最大速度" },
   { id: "speed_series", label: "每秒时序图" },
-];
-
-const COLOR_PRESET_OPTIONS: { value: ReportColorPreset; label: string }[] = [
-  { value: "default", label: "默认热力" },
-  { value: "vivid", label: "鲜明分级" },
-  { value: "high_contrast", label: "高对比度" },
-  { value: "ocean_grad", label: "汐海渐变" },
 ];
 
 export interface PngStudioPanelProps {
@@ -73,6 +76,12 @@ export interface PngStudioPanelProps {
   maskIPLocked?: boolean;
   pngColorPreset?: ReportColorPreset | string;
   onPngColorPresetChange?: (v: ReportColorPreset) => void;
+  pngLatencyColor?: ReportLatencyColor | string;
+  onPngLatencyColorChange?: (v: ReportLatencyColor) => void;
+  pngSpeedColor?: ReportSpeedColor | string;
+  onPngSpeedColorChange?: (v: ReportSpeedColor) => void;
+  pngScaleTiers?: ReportScaleTiers | number;
+  onPngScaleTiersChange?: (v: ReportScaleTiers) => void;
   pngWatermarkEnabled?: boolean;
   onPngWatermarkEnabledChange?: (v: boolean) => void;
   pngWatermarkText?: string;
@@ -132,6 +141,12 @@ export function PngStudioPanel({
   maskIPLocked = false,
   pngColorPreset = "default",
   onPngColorPresetChange,
+  pngLatencyColor = "follow",
+  onPngLatencyColorChange,
+  pngSpeedColor = "follow",
+  onPngSpeedColorChange,
+  pngScaleTiers = 7,
+  onPngScaleTiersChange,
   pngWatermarkEnabled = false,
   onPngWatermarkEnabledChange,
   pngWatermarkText = "",
@@ -166,11 +181,13 @@ export function PngStudioPanel({
   const normalizedSingleView: SingleNodeView =
     pngSingleNodeView === "table" ? "table" : "card";
   const normalizedPreset: ReportColorPreset =
-    pngColorPreset === "vivid" ||
-    pngColorPreset === "high_contrast" ||
-    pngColorPreset === "ocean_grad"
-      ? pngColorPreset
-      : "default";
+    normalizeReportColorPreset(pngColorPreset);
+  const normalizedLatencyColor: ReportLatencyColor =
+    normalizeReportLatencyColor(pngLatencyColor);
+  const normalizedSpeedColor: ReportSpeedColor =
+    normalizeReportSpeedColor(pngSpeedColor);
+  const normalizedScaleTiers: ReportScaleTiers =
+    normalizeScaleTiers(pngScaleTiers);
 
   const showSingleNodeControl =
     Boolean(onPngSingleNodeViewChange) &&
@@ -178,6 +195,9 @@ export function PngStudioPanel({
 
   const advancedCustomizedCount =
     (normalizedPreset !== "default" ? 1 : 0) +
+    (normalizedLatencyColor !== "follow" ? 1 : 0) +
+    (normalizedSpeedColor !== "follow" ? 1 : 0) +
+    (normalizedScaleTiers === 9 ? 1 : 0) +
     (!hideWatermarkControls && pngWatermarkEnabled ? 1 : 0) +
     (pngTitle.trim() ? 1 : 0) +
     (pngBrand.trim() ? 1 : 0) +
@@ -412,19 +432,20 @@ export function PngStudioPanel({
         {advancedOpen && (
           <div className="mt-3 space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-3">
             {onPngColorPresetChange && (
-              <label className="block space-y-1 font-medium text-[var(--ink-2)]">
-                <span>{t("热力配色预设")}</span>
-                <Select
-                  ariaLabel={t("热力配色预设")}
-                  value={normalizedPreset}
-                  onChange={(v) => onPngColorPresetChange(v as ReportColorPreset)}
-                  className="py-1.5 text-xs"
-                  options={COLOR_PRESET_OPTIONS.map((opt) => ({
-                    value: opt.value,
-                    label: t(opt.label),
-                  }))}
-                />
-              </label>
+              <ReportColorControls
+                mode="studio"
+                theme={pngTheme}
+                style={normalizedStyle}
+                speedUnit={pngSpeedUnit}
+                colorPreset={normalizedPreset}
+                onColorPresetChange={onPngColorPresetChange}
+                latencyColor={normalizedLatencyColor}
+                onLatencyColorChange={onPngLatencyColorChange || (() => {})}
+                speedColor={normalizedSpeedColor}
+                onSpeedColorChange={onPngSpeedColorChange || (() => {})}
+                scaleTiers={normalizedScaleTiers}
+                onScaleTiersChange={onPngScaleTiersChange || (() => {})}
+              />
             )}
 
             {!hideWatermarkControls && onPngWatermarkEnabledChange && (

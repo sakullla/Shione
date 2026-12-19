@@ -1,20 +1,35 @@
-// Pure speed unit conversion, formatting, 6-tier heatmap color grading, peak
+// Pure speed unit conversion, formatting, 7/9-tier heatmap color grading, peak
 // extraction, and 0/1/N per-second sample normalization shared across Web UI,
 // Mini App, and SharePage.
 // Zero app imports so `node --test src/lib/*.test.ts` runs it directly.
+
+import {
+  DEFAULT_DARK_COLOR_SCALES,
+  DEFAULT_LIGHT_COLOR_SCALES,
+  DEFAULT_SPEED_THRESHOLDS_7,
+  DEFAULT_SPEED_THRESHOLDS_9,
+  speedBucket,
+} from "./colorScales.ts";
 
 export type SpeedUnit = "MB/s" | "Mbps";
 
 export const DEFAULT_SPEED_UNIT: SpeedUnit = "MB/s";
 
 /**
- * Default 6-tier speed heatmap thresholds in internal Mbps, matching
- * internal/report/theme.go (`[10, 50, 150, 300, 600]` Mbps =
- * `[1.25, 6.25, 18.75, 37.5, 75]` MB/s).
+ * Default 7-tier standard speed thresholds in internal Mbps, matching
+ * internal/report/color_scales.go (`[8, 40, 80, 200, 400, 800]` Mbps =
+ * `[1, 5, 10, 25, 50, 100]` MB/s).
  */
-export const DEFAULT_SPEED_THRESHOLDS_MBPS = [10, 50, 150, 300, 600] as const;
+export const DEFAULT_SPEED_THRESHOLDS_MBPS = DEFAULT_SPEED_THRESHOLDS_7;
 
-export type SpeedHeatTier = 0 | 1 | 2 | 3 | 4 | 5;
+/**
+ * Fine 9-tier speed thresholds in internal Mbps, matching
+ * internal/report/color_scales.go (`[8, 16, 40, 80, 200, 400, 800, 1600]` Mbps
+ * = `[1, 2, 5, 10, 25, 50, 100, 200]` MB/s).
+ */
+export const DEFAULT_SPEED_THRESHOLDS_9_MBPS = DEFAULT_SPEED_THRESHOLDS_9;
+
+export type SpeedHeatTier = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 
 export interface SpeedHeatTone {
   tier: SpeedHeatTier;
@@ -30,84 +45,27 @@ export interface SpeedHeatTone {
 }
 
 /**
- * Calibrated 6-tier speed heatmap palette aligned 1:1 with
- * internal/report/theme.go (cool slate -> sky -> emerald -> warm gold ->
- * coral orange -> ultra-fast rose-magenta).
+ * Calibrated 7-tier Tidal cool jewel speed palette aligned 1:1 with
+ * internal/report/color_scales.go (slate mist -> mint -> emerald teal ->
+ * tidal cyan -> sky blue -> royal indigo -> starlight violet).
  */
-export const SPEED_HEAT_TONES: readonly SpeedHeatTone[] = [
-  {
-    tier: 0,
-    cssVarPrefix: "--heat-s0",
-    lightBg: "#eef2f6",
-    lightFg: "#334155",
-    lightBar: "#94a3b8",
-    lightBarTop: "#64748b",
-    darkBg: "#162132",
-    darkFg: "#cbd5e1",
-    darkBar: "#64748b",
-    darkBarTop: "#94a3b8",
-  },
-  {
-    tier: 1,
-    cssVarPrefix: "--heat-s1",
-    lightBg: "#dff2fe",
-    lightFg: "#075985",
-    lightBar: "#38bdf8",
-    lightBarTop: "#0284c7",
-    darkBg: "#0c2d44",
-    darkFg: "#7dd3fc",
-    darkBar: "#38bdf8",
-    darkBarTop: "#bae6fd",
-  },
-  {
-    tier: 2,
-    cssVarPrefix: "--heat-s2",
-    lightBg: "#d1fae5",
-    lightFg: "#065f46",
-    lightBar: "#34d399",
-    lightBarTop: "#059669",
-    darkBg: "#083429",
-    darkFg: "#6ee7b7",
-    darkBar: "#34d399",
-    darkBarTop: "#a7f3d0",
-  },
-  {
-    tier: 3,
-    cssVarPrefix: "--heat-s3",
-    lightBg: "#fef08a",
-    lightFg: "#713f12",
-    lightBar: "#fbbf24",
-    lightBarTop: "#d97706",
-    darkBg: "#362609",
-    darkFg: "#fde047",
-    darkBar: "#fbbf24",
-    darkBarTop: "#fef08a",
-  },
-  {
-    tier: 4,
-    cssVarPrefix: "--heat-s4",
-    lightBg: "#fed7aa",
-    lightFg: "#7c2d12",
-    lightBar: "#fb923c",
-    lightBarTop: "#ea580c",
-    darkBg: "#3d200c",
-    darkFg: "#fdba74",
-    darkBar: "#fb923c",
-    darkBarTop: "#fed7aa",
-  },
-  {
-    tier: 5,
-    cssVarPrefix: "--heat-s5",
-    lightBg: "#fec3d2",
-    lightFg: "#881337",
-    lightBar: "#f43f6e",
-    lightBarTop: "#c81e4b",
-    darkBg: "#44132a",
-    darkFg: "#f9a8d4",
-    darkBar: "#f472b6",
-    darkBarTop: "#fbcfe8",
-  },
-] as const;
+export const SPEED_HEAT_TONES: readonly SpeedHeatTone[] =
+  DEFAULT_LIGHT_COLOR_SCALES.speedCells.map((light, idx) => {
+    const dark = DEFAULT_DARK_COLOR_SCALES.speedCells[idx];
+    const tier = idx as SpeedHeatTier;
+    return {
+      tier,
+      cssVarPrefix: `--heat-s${tier}`,
+      lightBg: light.bg,
+      lightFg: light.fg,
+      lightBar: light.bar,
+      lightBarTop: light.barTop,
+      darkBg: dark.bg,
+      darkFg: dark.fg,
+      darkBar: dark.bar,
+      darkBarTop: dark.barTop,
+    };
+  });
 
 export interface SpeedSampleRaw {
   offset: number;
@@ -181,6 +139,28 @@ export function mbpsToDisplayValue(
 }
 
 /**
+ * displayValueToMbps converts a display speed value in "MB/s" or "Mbps" into
+ * internal Mbps using the canonical 1 MB/s = 8 Mbps relation.
+ */
+export function displayValueToMbps(
+  val: number,
+  unit: SpeedUnit = DEFAULT_SPEED_UNIT
+): number {
+  if (!Number.isFinite(val) || val <= 0) return 0;
+  return normalizeSpeedUnit(unit) === "MB/s" ? val * 8 : val;
+}
+
+/**
+ * formatThresholdNumber formats a threshold value cleanly without trailing
+ * decimals for whole integers (e.g. 1, 5, 10, 25, 50, 100).
+ */
+export function formatThresholdNumber(val: number): string {
+  if (!Number.isFinite(val)) return "";
+  if (Number.isInteger(val)) return String(val);
+  return String(Number(val.toFixed(2)));
+}
+
+/**
  * formatSpeedNumber formats an internal Mbps value into the numeric part for
  * the requested display unit, matching internal/report/speed_series.go.
  */
@@ -243,30 +223,22 @@ export function formatSpeedDelta(
 }
 
 /**
- * speedHeatTier maps an internal Mbps speed to a 0..5 heatmap bucket index
- * aligned with internal/report/theme.go thresholds.
+ * speedHeatTier maps an internal Mbps speed to a 0..6 heatmap bucket index
+ * aligned with internal/report/color_scales.go 7-tier standard thresholds.
  */
 export function speedHeatTier(
   mbps: number,
   thresholds: readonly number[] = DEFAULT_SPEED_THRESHOLDS_MBPS
 ): SpeedHeatTier {
-  const v = Number.isFinite(mbps) && mbps > 0 ? mbps : 0;
   const th =
     thresholds.length >= 2 ? thresholds : DEFAULT_SPEED_THRESHOLDS_MBPS;
-  let bucket = 0;
-  for (let i = 0; i < th.length; i++) {
-    if (v >= th[i]) {
-      bucket = i + 1;
-    } else {
-      break;
-    }
-  }
+  const bucket = speedBucket(mbps, th);
   const totalBuckets = th.length + 1;
-  if (totalBuckets === 6) {
-    return Math.max(0, Math.min(5, bucket)) as SpeedHeatTier;
+  if (totalBuckets === 7) {
+    return Math.max(0, Math.min(6, bucket)) as SpeedHeatTier;
   }
-  const scaled = Math.round((bucket / Math.max(1, totalBuckets - 1)) * 5);
-  return Math.max(0, Math.min(5, scaled)) as SpeedHeatTier;
+  const scaled = Math.round((bucket / Math.max(1, totalBuckets - 1)) * 6);
+  return Math.max(0, Math.min(6, scaled)) as SpeedHeatTier;
 }
 
 export function getSpeedHeatTone(

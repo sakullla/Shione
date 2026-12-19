@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   DEFAULT_SPEED_UNIT,
+  displayValueToMbps,
   downsampleSpeedPoints,
   extractAvgSpeedMbps,
   extractPeakSpeedMbps,
@@ -9,6 +10,7 @@ import {
   formatSpeedCompact,
   formatSpeedDelta,
   formatSpeedNumber,
+  formatThresholdNumber,
   getSpeedHeatTone,
   mbpsToDisplayValue,
   normalizeSpeedSparkData,
@@ -34,6 +36,11 @@ describe("speedUnit normalization, conversion, and formatting", () => {
     assert.equal(mbpsToDisplayValue(80, "Mbps"), 80);
     assert.equal(mbpsToDisplayValue(-5, "MB/s"), 0);
     assert.equal(mbpsToDisplayValue(Number.NaN, "Mbps"), 0);
+    assert.equal(displayValueToMbps(10, "MB/s"), 80);
+    assert.equal(displayValueToMbps(80, "Mbps"), 80);
+    assert.equal(displayValueToMbps(-1, "MB/s"), 0);
+    assert.equal(formatThresholdNumber(25), "25");
+    assert.equal(formatThresholdNumber(12.5), "12.5");
     assert.equal(rawValueToMbps(12_500_000, "B/s"), 100);
     assert.equal(rawValueToMbps(100, "Mbps"), 100);
   });
@@ -51,21 +58,22 @@ describe("speedUnit normalization, conversion, and formatting", () => {
     assert.equal(formatSpeedDelta(16, "Mbps"), "±16.0 Mbps");
   });
 
-  it("assigns 6-tier heatmap tiers consistently with Go thresholds", () => {
+  it("assigns 7-tier Tidal heatmap tiers consistently with Go thresholds", () => {
     assert.equal(speedHeatTier(0), 0);
-    assert.equal(speedHeatTier(9.99), 0);
-    assert.equal(speedHeatTier(10), 1);
-    assert.equal(speedHeatTier(50), 2);
-    assert.equal(speedHeatTier(150), 3);
-    assert.equal(speedHeatTier(300), 4);
-    assert.equal(speedHeatTier(600), 5);
-    assert.equal(speedHeatTier(1200), 5);
+    assert.equal(speedHeatTier(7.99), 0);
+    assert.equal(speedHeatTier(8), 1);
+    assert.equal(speedHeatTier(40), 2);
+    assert.equal(speedHeatTier(80), 3);
+    assert.equal(speedHeatTier(200), 4);
+    assert.equal(speedHeatTier(400), 5);
+    assert.equal(speedHeatTier(800), 6);
+    assert.equal(speedHeatTier(1600), 6);
 
-    const tone = getSpeedHeatTone(650);
-    assert.equal(tone.tier, 5);
-    assert.equal(tone.cssVarPrefix, "--heat-s5");
-    assert.equal(tone.lightFg, "#881337");
-    assert.equal(tone.darkFg, "#f9a8d4");
+    const tone = getSpeedHeatTone(900);
+    assert.equal(tone.tier, 6);
+    assert.equal(tone.cssVarPrefix, "--heat-s6");
+    assert.equal(tone.lightFg, "#532385");
+    assert.equal(tone.darkFg, "#D1B3FF");
   });
 });
 

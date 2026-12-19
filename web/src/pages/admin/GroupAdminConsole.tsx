@@ -10,6 +10,7 @@ import {
   Image as ImageIcon,
   Loader2,
   Lock,
+  Palette,
   Pin,
   RotateCcw,
   Save,
@@ -34,18 +35,64 @@ import {
   LimitsEditor,
   PageHeader,
   SearchInput,
+  SegmentedControl,
   Skeleton,
   Toggle,
 } from "@/components/ui";
 import { BackendPicker, type BackendPickerItem } from "@/components/BackendPicker";
+import { ReportThemePicker } from "@/components/ReportThemePicker";
+import {
+  ReportColorControls,
+  ReportVisualPreview,
+} from "@/components/report";
+import {
+  normalizeReportColorPreset,
+  normalizeReportLatencyColor,
+  normalizeReportSpeedColor,
+  normalizeReportStyle,
+  normalizeReportTheme,
+  normalizeScaleTiers,
+} from "@/lib/colorScales";
+import { normalizeSpeedUnit } from "@/lib/speedUnit";
 import type {
   AuditEntry,
   CatalogView,
   GroupManageView,
   GroupPolicy,
   QuickPreset,
+  ReportPreferences,
+  ReportStyle,
+  SpeedUnit,
   TestItem,
 } from "@/types/api";
+
+function hasGroupReportOverride(rp?: ReportPreferences | null): boolean {
+  if (!rp) return false;
+  return Boolean(
+    rp.theme ||
+      rp.style ||
+      rp.speed_unit ||
+      rp.color_preset ||
+      rp.latency_color ||
+      rp.speed_color ||
+      rp.scale_tiers ||
+      typeof rp.watermark_enabled === "boolean" ||
+      rp.watermark_text ||
+      rp.watermark_opacity ||
+      rp.scale ||
+      rp.single_node_view ||
+      rp.title ||
+      rp.brand ||
+      rp.footer ||
+      rp.sort_by ||
+      typeof rp.mask_ip === "boolean" ||
+      rp.page_size ||
+      rp.view_mode ||
+      (Array.isArray(rp.hide_columns) && rp.hide_columns.length >= 0) ||
+      (Array.isArray(rp.latency_thresholds) && rp.latency_thresholds.length > 0) ||
+      (Array.isArray(rp.speed_thresholds) && rp.speed_thresholds.length > 0)
+  );
+}
 
 type ResultVisibilityMode = "direct" | "summary" | "private";
 
@@ -105,11 +152,17 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
   const [auditSearch, setAuditSearch] = useState("");
   const [saving, setSaving] = useState(false);
 
-  // Catalog metadata for default items & max_backends
+  // Catalog metadata for default items, max_backends & instance report defaults
   const [offeredItems, setOfferedItems] = useState<TestItem[]>([]);
   const [quickPresets, setQuickPresets] = useState<QuickPreset[]>([]);
   const [maxBackends, setMaxBackends] = useState<number>(0);
   const [itemSearch, setItemSearch] = useState("");
+  const [instanceReportDefaults, setInstanceReportDefaults] =
+    useState<ReportPreferences>({});
+  const [customReportEnabled, setCustomReportEnabled] = useState(false);
+  const [groupReportPrefs, setGroupReportPrefs] = useState<ReportPreferences>(
+    {}
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -151,6 +204,15 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
       setOfferedItems(resolvedCat?.items || []);
       setQuickPresets(resolvedCat?.quick_presets || []);
       setMaxBackends(resolvedCat?.max_backends || 0);
+      const instDefaults = resolvedCat?.report_defaults || {};
+      setInstanceReportDefaults(instDefaults);
+      const hasOverride = hasGroupReportOverride(g.policy.report_prefs);
+      setCustomReportEnabled(hasOverride);
+      setGroupReportPrefs(
+        hasOverride
+          ? { ...instDefaults, ...(g.policy.report_prefs || {}) }
+          : { ...instDefaults }
+      );
     } catch (e) {
       toast(e instanceof Error ? e.message : t("加载群配置失败"), "error");
     } finally {
@@ -247,6 +309,28 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
     }
     if (policy.direct_image !== undefined) {
       payload.direct_image = policy.direct_image;
+    }
+    if (customReportEnabled) {
+      payload.report_prefs = {
+        theme: normalizeReportTheme(groupReportPrefs.theme),
+        style: normalizeReportStyle(groupReportPrefs.style),
+        speed_unit: normalizeSpeedUnit(groupReportPrefs.speed_unit),
+        color_preset: normalizeReportColorPreset(groupReportPrefs.color_preset),
+        latency_color: normalizeReportLatencyColor(
+          groupReportPrefs.latency_color
+        ),
+        speed_color: normalizeReportSpeedColor(groupReportPrefs.speed_color),
+        scale_tiers: normalizeScaleTiers(groupReportPrefs.scale_tiers),
+        watermark_enabled: Boolean(groupReportPrefs.watermark_enabled),
+        watermark_text: (groupReportPrefs.watermark_text || "").trim(),
+        watermark_opacity: Math.min(
+          35,
+          Math.max(
+            0,
+            Math.round(Number(groupReportPrefs.watermark_opacity ?? 10))
+          )
+        ),
+      };
     }
 
     setSaving(true);
@@ -945,6 +1029,224 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                   "启用群内测速及至少 1 个在线测速后端并保存后，即可在此勾选群默认测试项。"
                 )}
               </p>
+            )}
+          </div>
+        </Card>
+
+        {/* Card 3.5: Group Independent Report Appearance */}
+        <Card
+          title={
+            <span className="inline-flex items-center gap-2">
+              <Palette className="h-4 w-4 text-[var(--brand)]" />
+              {t("群报告外观配置")}
+            </span>
+          }
+          subtitle={t(
+            "独立定制本群 Web 报告、PNG 出图与 Telegram 群发图的外观配色，不影响其他群与实例默认。"
+          )}
+          actions={
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone={customReportEnabled ? "brand" : "neutral"}>
+                {customReportEnabled ? t("群独立外观已启用") : t("沿用实例默认")}
+              </Badge>
+              {customReportEnabled && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomReportEnabled(false);
+                    setGroupReportPrefs({ ...instanceReportDefaults });
+                  }}
+                  className="btn-ghost inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  {t("恢复继承实例默认")}
+                </button>
+              )}
+            </div>
+          }
+        >
+          <div className="space-y-4">
+            <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-4 py-3.5">
+              <Toggle
+                checked={customReportEnabled}
+                onChange={(checked) => {
+                  setCustomReportEnabled(checked);
+                  if (checked) {
+                    setGroupReportPrefs((prev) => ({
+                      ...instanceReportDefaults,
+                      ...prev,
+                    }));
+                  }
+                }}
+                label={t("启用群独立外观")}
+                description={t(
+                  "开启后，本群任务详情、PNG 导出、群分享与 Telegram 群发图优先采用以下外观；关闭并保存即恢复沿用实例默认。"
+                )}
+              />
+            </div>
+
+            {customReportEnabled && (
+              <div className="space-y-4">
+                <div className="space-y-1.5 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("主题")}</span>
+                  <ReportThemePicker
+                    ariaLabel={t("主题")}
+                    value={normalizeReportTheme(groupReportPrefs.theme)}
+                    onChange={(v) =>
+                      setGroupReportPrefs((p) => ({ ...p, theme: v }))
+                    }
+                    compact
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                  <div className="space-y-1.5 text-xs font-medium text-[var(--ink-2)]">
+                    <span>{t("视觉风格")}</span>
+                    <SegmentedControl<ReportStyle>
+                      size="sm"
+                      fullWidth
+                      ariaLabel={t("视觉风格")}
+                      value={normalizeReportStyle(groupReportPrefs.style)}
+                      onChange={(v) =>
+                        setGroupReportPrefs((p) => ({ ...p, style: v }))
+                      }
+                      options={[
+                        { value: "modern", label: t("现代热力") },
+                        { value: "classic", label: t("经典饱满") },
+                        { value: "minimal", label: t("克制极简") },
+                      ]}
+                    />
+                  </div>
+                  <div className="space-y-1.5 text-xs font-medium text-[var(--ink-2)]">
+                    <span>{t("速度单位")}</span>
+                    <SegmentedControl<SpeedUnit>
+                      size="sm"
+                      fullWidth
+                      ariaLabel={t("速度单位")}
+                      value={normalizeSpeedUnit(groupReportPrefs.speed_unit)}
+                      onChange={(v) =>
+                        setGroupReportPrefs((p) => ({ ...p, speed_unit: v }))
+                      }
+                      options={[
+                        { value: "MB/s", label: "MB/s" },
+                        { value: "Mbps", label: "Mbps" },
+                      ]}
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-4 rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-4">
+                  <ReportColorControls
+                    mode="group"
+                    theme={normalizeReportTheme(groupReportPrefs.theme)}
+                    style={normalizeReportStyle(groupReportPrefs.style)}
+                    speedUnit={normalizeSpeedUnit(groupReportPrefs.speed_unit)}
+                    colorPreset={normalizeReportColorPreset(
+                      groupReportPrefs.color_preset
+                    )}
+                    onColorPresetChange={(v) =>
+                      setGroupReportPrefs((p) => ({ ...p, color_preset: v }))
+                    }
+                    latencyColor={normalizeReportLatencyColor(
+                      groupReportPrefs.latency_color
+                    )}
+                    onLatencyColorChange={(v) =>
+                      setGroupReportPrefs((p) => ({ ...p, latency_color: v }))
+                    }
+                    speedColor={normalizeReportSpeedColor(
+                      groupReportPrefs.speed_color
+                    )}
+                    onSpeedColorChange={(v) =>
+                      setGroupReportPrefs((p) => ({ ...p, speed_color: v }))
+                    }
+                    scaleTiers={normalizeScaleTiers(
+                      groupReportPrefs.scale_tiers
+                    )}
+                    onScaleTiersChange={(v) =>
+                      setGroupReportPrefs((p) => ({ ...p, scale_tiers: v }))
+                    }
+                  />
+
+                  <div className="space-y-3 border-t border-[var(--line)] pt-3.5">
+                    <Toggle
+                      checked={Boolean(groupReportPrefs.watermark_enabled)}
+                      onChange={(v) =>
+                        setGroupReportPrefs((p) => ({
+                          ...p,
+                          watermark_enabled: v,
+                          watermark_opacity: p.watermark_opacity || 10,
+                        }))
+                      }
+                      label={t("斜向防盗水印")}
+                    />
+                    {groupReportPrefs.watermark_enabled && (
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                          <span>{t("水印文案")}</span>
+                          <input
+                            type="text"
+                            maxLength={64}
+                            value={groupReportPrefs.watermark_text || ""}
+                            onChange={(e) =>
+                              setGroupReportPrefs((p) => ({
+                                ...p,
+                                watermark_text: e.target.value,
+                              }))
+                            }
+                            placeholder={group.name || "Shione"}
+                            className="field-input"
+                          />
+                        </label>
+                        <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                          <div className="flex items-center justify-between">
+                            <span>{t("水印透明度 (1%–35%)")}</span>
+                            <span className="font-mono text-[var(--brand-ink)] tabular-nums">
+                              {groupReportPrefs.watermark_opacity || 10}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={1}
+                            max={35}
+                            value={groupReportPrefs.watermark_opacity || 10}
+                            onChange={(e) =>
+                              setGroupReportPrefs((p) => ({
+                                ...p,
+                                watermark_opacity: Number(e.target.value),
+                              }))
+                            }
+                            className="mt-2 w-full accent-[var(--brand)]"
+                          />
+                        </label>
+                      </div>
+                    )}
+                  </div>
+
+                  <ReportVisualPreview
+                    theme={normalizeReportTheme(groupReportPrefs.theme)}
+                    style={normalizeReportStyle(groupReportPrefs.style)}
+                    speedUnit={normalizeSpeedUnit(groupReportPrefs.speed_unit)}
+                    colorPreset={normalizeReportColorPreset(
+                      groupReportPrefs.color_preset
+                    )}
+                    latencyColor={normalizeReportLatencyColor(
+                      groupReportPrefs.latency_color
+                    )}
+                    speedColor={normalizeReportSpeedColor(
+                      groupReportPrefs.speed_color
+                    )}
+                    scaleTiers={normalizeScaleTiers(
+                      groupReportPrefs.scale_tiers
+                    )}
+                    watermarkEnabled={Boolean(
+                      groupReportPrefs.watermark_enabled
+                    )}
+                    watermarkText={groupReportPrefs.watermark_text || ""}
+                    watermarkOpacity={groupReportPrefs.watermark_opacity || 10}
+                    brand={group.name || instanceReportDefaults.brand || "Shione"}
+                  />
+                </div>
+              </div>
             )}
           </div>
         </Card>

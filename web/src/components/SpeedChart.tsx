@@ -9,14 +9,32 @@ import {
   type SpeedSeries,
 } from "@/lib/speedChart";
 import {
+  DEFAULT_DARK_COLOR_SCALES,
+  DEFAULT_LIGHT_COLOR_SCALES,
+  getSpeedCell,
+  type ResolvedColorScales,
+} from "@/lib/colorScales";
+import {
   DEFAULT_SPEED_UNIT,
   formatSpeed,
   formatSpeedCompactNumber,
   formatSpeedDelta,
-  speedHeatTier,
   type SpeedUnit,
 } from "@/lib/speedUnit";
 import type { Measurement } from "@/types/api";
+
+function resolveChartScales(
+  colorScales?: ResolvedColorScales
+): ResolvedColorScales {
+  if (colorScales) return colorScales;
+  if (
+    typeof document !== "undefined" &&
+    document.documentElement.getAttribute("data-theme") === "dark"
+  ) {
+    return DEFAULT_DARK_COLOR_SCALES;
+  }
+  return DEFAULT_LIGHT_COLOR_SCALES;
+}
 
 const VIEW_W = 420;
 const VIEW_H = 164;
@@ -29,6 +47,7 @@ export interface SpeedChartProps {
   upload?: Measurement | null;
   speedUnit?: SpeedUnit;
   onSpeedUnitChange?: (unit: SpeedUnit) => void;
+  colorScales?: ResolvedColorScales;
 }
 
 export function SpeedChart({
@@ -36,7 +55,9 @@ export function SpeedChart({
   upload,
   speedUnit = DEFAULT_SPEED_UNIT,
   onSpeedUnitChange,
+  colorScales,
 }: SpeedChartProps) {
+  const scales = resolveChartScales(colorScales);
   const uid = useId().replace(/:/g, "");
   const dlSeries = useMemo(() => normalizeSpeedSeries(download), [download]);
   const ulSeries = useMemo(() => normalizeSpeedSeries(upload), [upload]);
@@ -176,7 +197,7 @@ export function SpeedChart({
 
       const topY = yForMbps(pt.mbps);
       const bh = Math.max(2, baselineY - topY);
-      const tier = speedHeatTier(pt.mbps);
+      const cell = getSpeedCell(scales, pt.mbps);
       const isHovered = activeSec !== null && Math.abs(pt.sec - activeSec) < 0.01;
       return (
         <g
@@ -189,7 +210,7 @@ export function SpeedChart({
             width={Number(bw.toFixed(2))}
             height={Number(bh.toFixed(2))}
             rx={bw >= 4 ? 1.5 : 0.5}
-            fill={`var(--heat-s${tier}-bar)`}
+            fill={cell.bar}
           />
           <rect
             x={Number(bx.toFixed(2))}
@@ -197,7 +218,7 @@ export function SpeedChart({
             width={Number(bw.toFixed(2))}
             height={Number(Math.min(bh, 2).toFixed(2))}
             rx={bw >= 4 ? 1 : 0}
-            fill={`var(--heat-s${tier}-top)`}
+            fill={cell.barTop}
           />
         </g>
       );

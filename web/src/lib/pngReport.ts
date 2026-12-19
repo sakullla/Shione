@@ -18,6 +18,9 @@ export interface PngReportUrlOptions {
   speedUnit?: string;
   singleNodeView?: string;
   colorPreset?: string;
+  latencyColor?: string;
+  speedColor?: string;
+  scaleTiers?: number;
   watermarkEnabled?: boolean;
   watermarkText?: string;
   watermarkOpacity?: number;
@@ -44,6 +47,9 @@ export interface ReportPrefsLike {
   watermark_text?: string;
   watermark_opacity?: number;
   color_preset?: string;
+  latency_color?: string;
+  speed_color?: string;
+  scale_tiers?: number;
   latency_thresholds?: number[];
   speed_thresholds?: number[];
 }
@@ -130,6 +136,11 @@ export function buildPngReportUrl(
   if (opts.speedUnit) params.set("speed_unit", opts.speedUnit);
   if (opts.singleNodeView) params.set("single_node_view", opts.singleNodeView);
   if (opts.colorPreset) params.set("color_preset", opts.colorPreset);
+  if (opts.latencyColor) params.set("latency_color", opts.latencyColor);
+  if (opts.speedColor) params.set("speed_color", opts.speedColor);
+  if (opts.scaleTiers === 7 || opts.scaleTiers === 9) {
+    params.set("scale_tiers", String(opts.scaleTiers));
+  }
   if (typeof opts.watermarkEnabled === "boolean") {
     params.set("watermark_enabled", String(opts.watermarkEnabled));
   }

@@ -23,7 +23,21 @@ import {
 } from "@/components/ui";
 import { ReportThemePicker } from "@/components/ReportThemePicker";
 import {
-  DEFAULT_SPEED_THRESHOLDS_MBPS,
+  ReportColorControls,
+  ReportVisualPreview,
+} from "@/components/report";
+import {
+  MAX_CUSTOM_THRESHOLDS,
+  MIN_CUSTOM_THRESHOLDS,
+  normalizeReportColorPreset,
+  normalizeReportLatencyColor,
+  normalizeReportSpeedColor,
+  normalizeReportStyle,
+  normalizeScaleTiers,
+} from "@/lib/colorScales";
+import {
+  displayValueToMbps,
+  formatThresholdNumber,
   mbpsToDisplayValue,
   normalizeSpeedUnit,
 } from "@/lib/speedUnit";
@@ -34,53 +48,6 @@ import type {
   SpeedUnit,
   SystemSettingsView,
 } from "@/types/api";
-
-const COLOR_PRESETS: {
-  id: "default" | "vivid" | "high_contrast" | "ocean_grad";
-  label: string;
-  desc: string;
-  lightLatency: string[];
-  darkLatency: string[];
-  lightSpeed: string[];
-  darkSpeed: string[];
-}[] = [
-  {
-    id: "default",
-    label: "默认热力",
-    desc: "六段全格热力分级（冷蓝→翠绿→暖金→珊瑚橙→极速玫红）",
-    lightLatency: ["#065F46", "#075985", "#3F6212", "#854D0E", "#9A3412", "#9F1239"],
-    darkLatency: ["#6EE7B7", "#7DD3FC", "#BEF264", "#FDE047", "#FDBA74", "#FDA4AF"],
-    lightSpeed: ["#334155", "#075985", "#065F46", "#713F12", "#7C2D12", "#881337"],
-    darkSpeed: ["#CBD5E1", "#7DD3FC", "#6EE7B7", "#FDE047", "#FDBA74", "#F9A8D4"],
-  },
-  {
-    id: "vivid",
-    label: "鲜明分级",
-    desc: "六段渐变色阶 + 单元格浅底着色，一目了然",
-    lightLatency: ["#047857", "#15803D", "#4D7C0F", "#B45309", "#C2410C", "#BE123C"],
-    darkLatency: ["#34D399", "#4ADE80", "#A3E635", "#FBBF24", "#FB923C", "#FB7185"],
-    lightSpeed: ["#475569", "#B45309", "#0369A1", "#0F766E", "#047857", "#6D28D9"],
-    darkSpeed: ["#94A3B8", "#FBBF24", "#38BDF8", "#2DD4BF", "#34D399", "#C084FC"],
-  },
-  {
-    id: "high_contrast",
-    label: "高对比度",
-    desc: "强对比纯文字色阶，适合投影与高密矩阵",
-    lightLatency: ["#065F46", "#166534", "#3F6212", "#92400E", "#9A3412", "#9F1239"],
-    darkLatency: ["#6EE7B7", "#86EFAC", "#D9F99D", "#FDE047", "#FDBA74", "#FDA4AF"],
-    lightSpeed: ["#334155", "#92400E", "#075985", "#115E59", "#065F46", "#3730A3"],
-    darkSpeed: ["#CBD5E1", "#FDE047", "#7DD3FC", "#5EEAD4", "#6EE7B7", "#C7D2FE"],
-  },
-  {
-    id: "ocean_grad",
-    label: "汐海渐变",
-    desc: "青蓝海潮渐变色阶，适配深海与亮色主题",
-    lightLatency: ["#0E7490", "#0F766E", "#0369A1", "#B45309", "#C2410C", "#BE123C"],
-    darkLatency: ["#22D3EE", "#2DD4BF", "#38BDF8", "#FCD34D", "#FB923C", "#FB7185"],
-    lightSpeed: ["#475569", "#0F766E", "#0E7490", "#0369A1", "#1D4ED8", "#4338CA"],
-    darkSpeed: ["#94A3B8", "#5EEAD4", "#22D3EE", "#38BDF8", "#60A5FA", "#818CF8"],
-  },
-];
 
 function parseNumberThresholds(
   raw: string,
@@ -93,8 +60,14 @@ function parseNumberThresholds(
     .split(/[,，\s]+/)
     .map((s) => s.trim())
     .filter(Boolean);
-  if (parts.length < 2 || parts.length > 5) {
-    return { values: [], error: t("需填写 2–5 个严格递增的正数阈值，或留空使用预设默认。") };
+  if (
+    parts.length < MIN_CUSTOM_THRESHOLDS ||
+    parts.length > MAX_CUSTOM_THRESHOLDS
+  ) {
+    return {
+      values: [],
+      error: t("需填写 2–8 个严格递增的正数阈值，或留空使用当前档位默认。"),
+    };
   }
   const nums: number[] = [];
   for (const p of parts) {
@@ -115,18 +88,14 @@ function parseNumberThresholds(
   return { values: nums, error: "" };
 }
 
-function pickScaleColor(
-  scale: string[],
-  bucketIndex: number,
-  bucketCount: number
+function formatSpeedThresholdsForUnit(
+  mbpsList: readonly number[] | undefined,
+  unit: SpeedUnit
 ): string {
-  if (scale.length === 0) return "currentColor";
-  if (bucketCount <= 1) return scale[0];
-  const idx = Math.min(
-    scale.length - 1,
-    Math.round((bucketIndex / (bucketCount - 1)) * (scale.length - 1))
-  );
-  return scale[idx];
+  if (!Array.isArray(mbpsList) || mbpsList.length === 0) return "";
+  return mbpsList
+    .map((mbps) => formatThresholdNumber(mbpsToDisplayValue(mbps, unit)))
+    .join(", ");
 }
 
 const RETENTION_TILES = [
@@ -156,7 +125,10 @@ export function AdminReportRetentionTab({
     () => (settings.report_defaults?.latency_thresholds || []).join(", ")
   );
   const [speedThresholdsText, setSpeedThresholdsText] = useState<string>(() =>
-    (settings.report_defaults?.speed_thresholds || []).join(", ")
+    formatSpeedThresholdsForUnit(
+      settings.report_defaults?.speed_thresholds,
+      normalizeSpeedUnit(settings.report_defaults?.speed_unit)
+    )
   );
   const [savingReport, setSavingReport] = useState(false);
 
@@ -175,7 +147,10 @@ export function AdminReportRetentionTab({
       (settings.report_defaults?.latency_thresholds || []).join(", ")
     );
     setSpeedThresholdsText(
-      (settings.report_defaults?.speed_thresholds || []).join(", ")
+      formatSpeedThresholdsForUnit(
+        settings.report_defaults?.speed_thresholds,
+        normalizeSpeedUnit(settings.report_defaults?.speed_unit)
+      )
     );
     setRetDays(settings.retention?.days ?? 7);
     if (settings.retention?.days && settings.retention.days > 0) {
@@ -192,8 +167,32 @@ export function AdminReportRetentionTab({
     }
   }, [focusRetention]);
 
+  const activeSpeedUnit = normalizeSpeedUnit(reportPrefs.speed_unit);
   const parsedLatency = parseNumberThresholds(latencyThresholdsText, true, 60000);
-  const parsedSpeed = parseNumberThresholds(speedThresholdsText, false, 100000);
+  const parsedSpeedDisplay = parseNumberThresholds(
+    speedThresholdsText,
+    false,
+    activeSpeedUnit === "MB/s" ? 12500 : 100000
+  );
+  const parsedSpeedMbps = parsedSpeedDisplay.values.map((v) =>
+    Number(displayValueToMbps(v, activeSpeedUnit).toFixed(4))
+  );
+
+  function handleSpeedUnitChange(nextUnit: SpeedUnit) {
+    const prevUnit = normalizeSpeedUnit(reportPrefs.speed_unit);
+    if (nextUnit !== prevUnit && speedThresholdsText.trim()) {
+      const parsed = parseNumberThresholds(
+        speedThresholdsText,
+        false,
+        prevUnit === "MB/s" ? 12500 : 100000
+      );
+      if (!parsed.error && parsed.values.length > 0) {
+        const mbpsList = parsed.values.map((v) => displayValueToMbps(v, prevUnit));
+        setSpeedThresholdsText(formatSpeedThresholdsForUnit(mbpsList, nextUnit));
+      }
+    }
+    setReportPrefs((p) => ({ ...p, speed_unit: nextUnit }));
+  }
 
   async function saveReportDefaults(e: React.FormEvent) {
     e.preventDefault();
@@ -201,19 +200,16 @@ export function AdminReportRetentionTab({
       toast(`${t("延迟分段阈值")}：${parsedLatency.error}`, "error");
       return;
     }
-    if (parsedSpeed.error) {
-      toast(`${t("速度分段阈值")}：${parsedSpeed.error}`, "error");
+    if (parsedSpeedDisplay.error) {
+      toast(`${t("速度分段阈值")}：${parsedSpeedDisplay.error}`, "error");
       return;
     }
     setSavingReport(true);
     try {
       const payload: ReportPreferences = {
         ...reportPrefs,
-        style:
-          reportPrefs.style === "classic" || reportPrefs.style === "minimal"
-            ? reportPrefs.style
-            : "modern",
-        speed_unit: normalizeSpeedUnit(reportPrefs.speed_unit),
+        style: normalizeReportStyle(reportPrefs.style),
+        speed_unit: activeSpeedUnit,
         single_node_view:
           reportPrefs.single_node_view === "table" ? "table" : "card",
         watermark_enabled: Boolean(reportPrefs.watermark_enabled),
@@ -222,9 +218,12 @@ export function AdminReportRetentionTab({
           35,
           Math.max(0, Math.round(Number(reportPrefs.watermark_opacity ?? 10)))
         ),
-        color_preset: reportPrefs.color_preset || "default",
+        color_preset: normalizeReportColorPreset(reportPrefs.color_preset),
+        latency_color: normalizeReportLatencyColor(reportPrefs.latency_color),
+        speed_color: normalizeReportSpeedColor(reportPrefs.speed_color),
+        scale_tiers: normalizeScaleTiers(reportPrefs.scale_tiers),
         latency_thresholds: parsedLatency.values,
-        speed_thresholds: parsedSpeed.values,
+        speed_thresholds: parsedSpeedMbps,
       };
       await apiPut("/v1/admin/settings/report", payload);
       toast(t("默认报告外观已保存。"), "ok");
@@ -380,10 +379,8 @@ export function AdminReportRetentionTab({
                 size="sm"
                 fullWidth
                 ariaLabel={t("默认速度单位")}
-                value={normalizeSpeedUnit(reportPrefs.speed_unit)}
-                onChange={(v) =>
-                  setReportPrefs((p) => ({ ...p, speed_unit: v }))
-                }
+                value={activeSpeedUnit}
+                onChange={handleSpeedUnitChange}
                 options={[
                   { value: "MB/s", label: "MB/s" },
                   { value: "Mbps", label: "Mbps" },
@@ -558,255 +555,63 @@ export function AdminReportRetentionTab({
               )}
             </div>
 
-            <div className="space-y-2.5 border-t border-[var(--line)] pt-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[var(--ink)]">
-                  {t("延迟 / 速度分段配色预设")}
-                </span>
-                <span className="text-[11px] text-[var(--muted)]">
-                  {t("控制 PNG 矩阵与单节点卡的数值分段着色风格")}
-                </span>
-              </div>
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-                {COLOR_PRESETS.map((preset) => {
-                  const active =
-                    (reportPrefs.color_preset || "default") === preset.id;
-                  const darkTheme =
-                    reportPrefs.theme === "dark" ||
-                    reportPrefs.theme === "ocean";
-                  const swatches = darkTheme
-                    ? preset.darkLatency
-                    : preset.lightLatency;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() =>
-                        setReportPrefs((p) => ({
-                          ...p,
-                          color_preset: preset.id,
-                        }))
-                      }
-                      className={`flex flex-col items-start rounded-xl border p-3 text-left transition-all ${
-                        active
-                          ? "border-[var(--brand)] bg-[var(--brand-soft)]/70 ring-1 ring-inset ring-[var(--brand-line)]"
-                          : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)]"
-                      }`}
-                    >
-                      <span className="text-xs font-semibold text-[var(--ink)]">
-                        {t(preset.label)}
-                      </span>
-                      <span className="mt-1 text-[11px] leading-snug text-[var(--muted)]">
-                        {t(preset.desc)}
-                      </span>
-                      <div className="mt-2.5 flex w-full gap-1">
-                        {swatches.map((hex, idx) => (
-                          <span
-                            key={idx}
-                            className="h-2 flex-1 rounded-full"
-                            style={{ backgroundColor: hex }}
-                          />
-                        ))}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
-                <div className="space-y-1">
-                  <label className="block text-xs font-medium text-[var(--ink-2)]">
-                    {t("自定义延迟分段阈值 (ms，逗号分隔 2–5 个)")}
-                  </label>
-                  <input
-                    type="text"
-                    value={latencyThresholdsText}
-                    onChange={(e) => setLatencyThresholdsText(e.target.value)}
-                    placeholder="100, 200, 350, 600"
-                    className="field-input font-mono text-xs"
-                  />
-                  {parsedLatency.error && (
-                    <p className="text-[11px] text-[var(--bad)]">
-                      {parsedLatency.error}
-                    </p>
-                  )}
-                </div>
-                <div className="space-y-1">
-                  <label className="block text-xs font-medium text-[var(--ink-2)]">
-                    {t("自定义速度分段阈值 (Mbps，逗号分隔 2–5 个)")}
-                  </label>
-                  <input
-                    type="text"
-                    value={speedThresholdsText}
-                    onChange={(e) => setSpeedThresholdsText(e.target.value)}
-                    placeholder="10, 50, 150, 300, 600"
-                    className="field-input font-mono text-xs"
-                  />
-                  {parsedSpeed.error && (
-                    <p className="text-[11px] text-[var(--bad)]">
-                      {parsedSpeed.error}
-                    </p>
-                  )}
-                </div>
-              </div>
+            <div className="border-t border-[var(--line)] pt-4">
+              <ReportColorControls
+                mode="admin"
+                theme={reportPrefs.theme || "light"}
+                style={reportPrefs.style || "modern"}
+                speedUnit={activeSpeedUnit}
+                colorPreset={reportPrefs.color_preset || "default"}
+                onColorPresetChange={(v) =>
+                  setReportPrefs((p) => ({ ...p, color_preset: v }))
+                }
+                latencyColor={reportPrefs.latency_color || "follow"}
+                onLatencyColorChange={(v) =>
+                  setReportPrefs((p) => ({ ...p, latency_color: v }))
+                }
+                speedColor={reportPrefs.speed_color || "follow"}
+                onSpeedColorChange={(v) =>
+                  setReportPrefs((p) => ({ ...p, speed_color: v }))
+                }
+                scaleTiers={normalizeScaleTiers(reportPrefs.scale_tiers)}
+                onScaleTiersChange={(v) =>
+                  setReportPrefs((p) => ({ ...p, scale_tiers: v }))
+                }
+                latencyThresholdsText={latencyThresholdsText}
+                onLatencyThresholdsTextChange={setLatencyThresholdsText}
+                latencyThresholdsError={parsedLatency.error}
+                speedThresholdsText={speedThresholdsText}
+                onSpeedThresholdsTextChange={setSpeedThresholdsText}
+                speedThresholdsError={parsedSpeedDisplay.error}
+                onResetThresholds={() => {
+                  setLatencyThresholdsText("");
+                  setSpeedThresholdsText("");
+                }}
+              />
             </div>
 
-            {/* Live Visual Preview Card */}
-            {(() => {
-              const activePreset =
-                COLOR_PRESETS.find(
-                  (p) => p.id === (reportPrefs.color_preset || "default")
-                ) || COLOR_PRESETS[0];
-              const tKey = reportPrefs.theme || "light";
-              const isDark = tKey === "dark" || tKey === "ocean";
-              const previewBg =
-                tKey === "dark"
-                  ? "#0F172A"
-                  : tKey === "ocean"
-                    ? "#082032"
-                    : tKey === "paper"
-                      ? "#FAF8F5"
-                      : "#FFFFFF";
-              const previewInk = isDark ? "#F1F5F9" : "#0F172A";
-              const latScale = isDark
-                ? activePreset.darkLatency
-                : activePreset.lightLatency;
-              const spdScale = isDark
-                ? activePreset.darkSpeed
-                : activePreset.lightSpeed;
-              const latTh =
+            {/* Dual-Layer WYSIWYG Live Visual Preview */}
+            <ReportVisualPreview
+              theme={reportPrefs.theme || "light"}
+              style={reportPrefs.style || "modern"}
+              speedUnit={activeSpeedUnit}
+              colorPreset={reportPrefs.color_preset || "default"}
+              latencyColor={reportPrefs.latency_color || "follow"}
+              speedColor={reportPrefs.speed_color || "follow"}
+              scaleTiers={normalizeScaleTiers(reportPrefs.scale_tiers)}
+              latencyThresholds={
                 parsedLatency.values.length >= 2
                   ? parsedLatency.values
-                  : [100, 200, 350, 600];
-              const spdTh =
-                parsedSpeed.values.length >= 2
-                  ? parsedSpeed.values
-                  : [...DEFAULT_SPEED_THRESHOLDS_MBPS];
-              const previewUnit = normalizeSpeedUnit(reportPrefs.speed_unit);
-              const fmtSpdTh = (mbps: number) => {
-                const v = mbpsToDisplayValue(mbps, previewUnit);
-                return Number.isInteger(v) ? String(v) : Number(v.toFixed(2)).toString();
-              };
-              const latLabels = [
-                `<${latTh[0]}ms`,
-                ...latTh
-                  .slice(0, -1)
-                  .map((v, i) => `${v}-${latTh[i + 1]}ms`),
-                `≥${latTh[latTh.length - 1]}ms`,
-              ];
-              const spdLabels = [
-                `<${fmtSpdTh(spdTh[0])}`,
-                ...spdTh
-                  .slice(0, -1)
-                  .map((v, i) => `${fmtSpdTh(v)}-${fmtSpdTh(spdTh[i + 1])}`),
-                `≥${fmtSpdTh(spdTh[spdTh.length - 1])}`,
-              ];
-              const wmText =
-                (reportPrefs.watermark_text || "").trim() ||
-                (reportPrefs.brand || "").trim() ||
-                "Shione";
-              const wmOpacity = Math.min(
-                35,
-                Math.max(1, Number(reportPrefs.watermark_opacity || 10))
-              );
-
-              return (
-                <div
-                  className="relative overflow-hidden rounded-xl border border-[var(--line-strong)] p-4 transition-colors"
-                  style={{ backgroundColor: previewBg, color: previewInk }}
-                >
-                  {reportPrefs.watermark_enabled && (
-                    <div
-                      aria-hidden="true"
-                      className="pointer-events-none absolute -inset-8 flex flex-wrap items-center justify-center gap-8 overflow-hidden select-none"
-                      style={{
-                        transform: "rotate(-28deg)",
-                        opacity: wmOpacity / 100,
-                      }}
-                    >
-                      {Array.from({ length: 12 }).map((_, i) => (
-                        <span
-                          key={i}
-                          className="whitespace-nowrap text-sm font-bold tracking-wider"
-                        >
-                          {wmText}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className="relative space-y-2.5 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold">
-                        {t("实时视觉预览")} · {t(activePreset.label)}
-                      </span>
-                      <span className="text-[11px] opacity-70">
-                        {reportPrefs.watermark_enabled
-                          ? t("水印 {0}%", wmOpacity)
-                          : t("无水印")}
-                      </span>
-                    </div>
-
-                    <div className="space-y-1">
-                      <div className="text-[10.5px] opacity-75">
-                        {t("延迟色阶")}
-                      </div>
-                      <div className="flex flex-wrap gap-1.5 tabular-nums">
-                        {latLabels.map((lbl, idx) => {
-                          const c = pickScaleColor(
-                            latScale,
-                            idx,
-                            latLabels.length
-                          );
-                          return (
-                            <span
-                              key={lbl}
-                              className="rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold"
-                              style={{
-                                color: c,
-                                backgroundColor: `${c}1f`,
-                                border: `1px solid ${c}44`,
-                              }}
-                            >
-                              {lbl}
-                            </span>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    <div className="space-y-1">
-                      <div className="text-[10.5px] opacity-75">
-                        {t("速度色阶")} ({previewUnit})
-                      </div>
-                      <div className="flex flex-wrap gap-1.5 tabular-nums">
-                        {spdLabels.map((lbl, idx) => {
-                          const c = pickScaleColor(
-                            spdScale,
-                            idx,
-                            spdLabels.length
-                          );
-                          return (
-                            <span
-                              key={lbl}
-                              className="rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold"
-                              style={{
-                                color: c,
-                                backgroundColor: `${c}1f`,
-                                border: `1px solid ${c}44`,
-                              }}
-                            >
-                              {lbl}
-                            </span>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
+                  : undefined
+              }
+              speedThresholds={
+                parsedSpeedMbps.length >= 2 ? parsedSpeedMbps : undefined
+              }
+              watermarkEnabled={Boolean(reportPrefs.watermark_enabled)}
+              watermarkText={reportPrefs.watermark_text || ""}
+              watermarkOpacity={reportPrefs.watermark_opacity || 10}
+              brand={reportPrefs.brand || ""}
+            />
           </div>
 
           <div>

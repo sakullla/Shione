@@ -311,6 +311,23 @@ export type ReportColorPreset =
   | "vivid"
   | "high_contrast"
   | "ocean_grad";
+export type ReportLatencyColor =
+  | "follow"
+  | "emerald"
+  | "teal"
+  | "sky"
+  | "amber"
+  | "orange"
+  | "rose";
+export type ReportSpeedColor =
+  | "follow"
+  | "emerald"
+  | "teal"
+  | "sky"
+  | "violet"
+  | "orange"
+  | "rose";
+export type ReportScaleTiers = 7 | 9;
 
 export type BackendSelectionMode =
   | "auto_single"
@@ -337,6 +354,9 @@ export interface ReportPreferences {
   watermark_text?: string;
   watermark_opacity?: number;
   color_preset?: ReportColorPreset | string;
+  latency_color?: ReportLatencyColor | string;
+  speed_color?: ReportSpeedColor | string;
+  scale_tiers?: ReportScaleTiers | number;
   latency_thresholds?: number[];
   speed_thresholds?: number[];
 }
@@ -423,6 +443,7 @@ export interface CatalogView {
   rules: Rule[];
   preferences: UserPreferences;
   report_defaults: ReportPreferences;
+  group_report_prefs?: ReportPreferences | null;
   usage: UsageView;
   retention_days: number;
   max_backends: number;
@@ -904,6 +925,7 @@ export interface GroupPolicy {
   default_items?: string[];
   default_backends?: string[];
   allow_public_share?: boolean;
+  report_prefs?: ReportPreferences | null;
 }
 
 export interface TaskShare {
@@ -927,6 +949,7 @@ export interface SharedTaskView {
   share: SharedMeta;
   status: TaskStatus;
   result: TaskResult;
+  report_prefs?: ReportPreferences;
 }
 
 export interface APITokenView {
@@ -1057,6 +1080,7 @@ export interface InviteContext {
   draft_revision?: number;
   draft_nodes?: number;
   task_id?: string;
+  report_prefs?: ReportPreferences;
 }
 
 export interface InvitePreviewResponse extends PreviewResponse {

@@ -14,6 +14,12 @@ import {
   type ReportNetworkLike,
 } from "@/lib/reportMetrics";
 import {
+  DEFAULT_DARK_COLOR_SCALES,
+  DEFAULT_LIGHT_COLOR_SCALES,
+  getRateTone,
+  type ResolvedColorScales,
+} from "@/lib/colorScales";
+import {
   DEFAULT_SPEED_UNIT,
   formatSpeedCompactNumber,
   type SpeedUnit,
@@ -31,6 +37,7 @@ export interface ReportKpiStripProps<
   fallbackTotalNodes?: boolean;
   speedUnit?: SpeedUnit;
   onSpeedUnitChange?: (unit: SpeedUnit) => void;
+  colorScales?: ResolvedColorScales;
 }
 
 export function ReportKpiStrip<
@@ -44,7 +51,14 @@ export function ReportKpiStrip<
   fallbackTotalNodes = false,
   speedUnit = DEFAULT_SPEED_UNIT,
   onSpeedUnitChange,
+  colorScales,
 }: ReportKpiStripProps<M, N>) {
+  const scales =
+    colorScales ||
+    (typeof document !== "undefined" &&
+    document.documentElement.getAttribute("data-theme") === "dark"
+      ? DEFAULT_DARK_COLOR_SCALES
+      : DEFAULT_LIGHT_COLOR_SCALES);
   const avgLatencyMs = useMemo(() => {
     if (!rows || rows.length === 0) return null;
     let sum = 0;
@@ -59,13 +73,7 @@ export function ReportKpiStrip<
   }, [rows]);
 
   const rateColor =
-    kpis.rate === null
-      ? "var(--muted)"
-      : kpis.rate >= 80
-        ? "var(--ok)"
-        : kpis.rate >= 50
-          ? "var(--warn)"
-          : "var(--bad)";
+    kpis.rate === null ? "var(--muted)" : getRateTone(scales, kpis.rate);
 
   return (
     <div

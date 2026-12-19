@@ -40,7 +40,19 @@ import {
   buildPngReportUrl,
   computeFallbackTotalPages,
 } from "@/lib/pngReport";
-import { DEFAULT_SPEED_UNIT, type SpeedUnit } from "@/lib/speedUnit";
+import {
+  normalizeReportColorPreset,
+  normalizeReportLatencyColor,
+  normalizeReportSpeedColor,
+  normalizeReportStyle,
+  normalizeScaleTiers,
+  resolveWebColorConfig,
+} from "@/lib/colorScales";
+import {
+  DEFAULT_SPEED_UNIT,
+  normalizeSpeedUnit,
+  type SpeedUnit,
+} from "@/lib/speedUnit";
 import { getTelegramBridge, haptic } from "@/lib/telegram";
 import type { TaskStreamMode } from "@/lib/taskStream";
 import { computeColumnPeaks } from "@/components/NodeMetricBadges";
@@ -69,6 +81,9 @@ import {
 import type {
   InviteContext,
   ReportColorPreset,
+  ReportLatencyColor,
+  ReportScaleTiers,
+  ReportSpeedColor,
   ReportStyle,
   SingleNodeView,
   TaskResult,
@@ -136,18 +151,27 @@ export function InviteReportView({
     useState<SingleNodeView>("card");
   const [pngColorPreset, setPngColorPreset] =
     useState<ReportColorPreset>("default");
+  const [pngLatencyColor, setPngLatencyColor] =
+    useState<ReportLatencyColor>("follow");
+  const [pngSpeedColor, setPngSpeedColor] =
+    useState<ReportSpeedColor>("follow");
+  const [pngScaleTiers, setPngScaleTiers] = useState<ReportScaleTiers>(7);
   const [pngWatermarkEnabled, setPngWatermarkEnabled] =
     useState<boolean>(false);
   const [pngWatermarkText, setPngWatermarkText] = useState<string>("");
   const [pngWatermarkOpacity, setPngWatermarkOpacity] = useState<number>(10);
   // Only forward appearance overrides to the server once the user explicitly
-  // modifies them so default Mini App PNGs honor Telegram /style preferences
-  // and admin-configured instance defaults (including watermarks).
+  // modifies them so default Mini App PNGs honor group/user/instance preferences
+  // and admin-configured watermarks.
   const [pngOverrides, setPngOverrides] = useState({
+    theme: false,
     style: false,
     speedUnit: false,
     singleNodeView: false,
     colorPreset: false,
+    latencyColor: false,
+    speedColor: false,
+    scaleTiers: false,
     watermark: false,
   });
   const [pngScale, setPngScale] = useState<number>(2);
@@ -172,8 +196,34 @@ export function InviteReportView({
   const [lightboxOpen, setLightboxOpen] = useState<boolean>(false);
 
   useEffect(() => {
-    setPngTheme(theme);
-  }, [theme]);
+    if (!pngOverrides.theme && !invite.report_prefs?.theme) {
+      setPngTheme(theme);
+    }
+  }, [theme, pngOverrides.theme, invite.report_prefs?.theme]);
+
+  // Hydrate effective appearance preferences from InviteContext.report_prefs
+  useEffect(() => {
+    const rp = invite.report_prefs;
+    if (!rp) return;
+    if (rp.theme) setPngTheme(rp.theme);
+    if (rp.style) setPngStyle(normalizeReportStyle(rp.style));
+    if (rp.speed_unit) setSpeedUnit(normalizeSpeedUnit(rp.speed_unit));
+    if (rp.single_node_view === "card" || rp.single_node_view === "table") {
+      setPngSingleNodeView(rp.single_node_view);
+    }
+    if (rp.color_preset) {
+      setPngColorPreset(normalizeReportColorPreset(rp.color_preset));
+    }
+    if (rp.latency_color) {
+      setPngLatencyColor(normalizeReportLatencyColor(rp.latency_color));
+    }
+    if (rp.speed_color) {
+      setPngSpeedColor(normalizeReportSpeedColor(rp.speed_color));
+    }
+    if (rp.scale_tiers) {
+      setPngScaleTiers(normalizeScaleTiers(rp.scale_tiers));
+    }
+  }, [cleanId, invite.report_prefs]);
 
   // Sync Telegram Mini App native BackButton with open overlays (lightbox / diagnostic drawer)
   useEffect(() => {
@@ -212,12 +262,19 @@ export function InviteReportView({
     setPngViewMode("matrix");
     setPngRetryTick(0);
     setPngOverrides({
+      theme: false,
       style: false,
       speedUnit: false,
       singleNodeView: false,
       colorPreset: false,
+      latencyColor: false,
+      speedColor: false,
+      scaleTiers: false,
       watermark: false,
     });
+    setPngLatencyColor("follow");
+    setPngSpeedColor("follow");
+    setPngScaleTiers(7);
     setLightboxOpen(false);
   }, [cleanId]);
 
@@ -378,6 +435,32 @@ export function InviteReportView({
     [result?.measurements, activeBackend]
   );
 
+  const colorScales = useMemo(
+    () =>
+      resolveWebColorConfig(
+        {
+          style: pngStyle,
+          color_preset: pngColorPreset,
+          latency_color: pngLatencyColor,
+          speed_color: pngSpeedColor,
+          scale_tiers: pngScaleTiers,
+          latency_thresholds: invite.report_prefs?.latency_thresholds,
+          speed_thresholds: invite.report_prefs?.speed_thresholds,
+        },
+        theme
+      ),
+    [
+      pngStyle,
+      pngColorPreset,
+      pngLatencyColor,
+      pngSpeedColor,
+      pngScaleTiers,
+      invite.report_prefs?.latency_thresholds,
+      invite.report_prefs?.speed_thresholds,
+      theme,
+    ]
+  );
+
   const fallbackTotalPngPages = useMemo(() => {
     const count =
       result?.node_order?.length || taskStatus?.progress?.nodes_total || 0;
@@ -401,6 +484,9 @@ export function InviteReportView({
           ? pngSingleNodeView
           : undefined,
         colorPreset: pngOverrides.colorPreset ? pngColorPreset : undefined,
+        latencyColor: pngOverrides.latencyColor ? pngLatencyColor : undefined,
+        speedColor: pngOverrides.speedColor ? pngSpeedColor : undefined,
+        scaleTiers: pngOverrides.scaleTiers ? pngScaleTiers : undefined,
         watermarkEnabled: pngOverrides.watermark
           ? pngWatermarkEnabled
           : undefined,
@@ -434,6 +520,9 @@ export function InviteReportView({
     speedUnit,
     pngSingleNodeView,
     pngColorPreset,
+    pngLatencyColor,
+    pngSpeedColor,
+    pngScaleTiers,
     pngWatermarkEnabled,
     pngScale,
     lang,
@@ -680,6 +769,7 @@ export function InviteReportView({
         fallbackTotalNodes
         speedUnit={speedUnit}
         onSpeedUnitChange={handleSpeedUnitChange}
+        colorScales={colorScales}
       />
 
       {/* View Switcher + Multi-Backend Tabs */}
@@ -784,6 +874,9 @@ export function InviteReportView({
           pngTheme={pngTheme}
           onPngThemeChange={(v) => {
             setPngTheme(v);
+            setPngOverrides((prev) =>
+              prev.theme ? prev : { ...prev, theme: true }
+            );
             setPngPage(1);
           }}
           pngStyle={pngStyle}
@@ -812,6 +905,27 @@ export function InviteReportView({
             setPngColorPreset(v);
             setPngOverrides((prev) =>
               prev.colorPreset ? prev : { ...prev, colorPreset: true }
+            );
+          }}
+          pngLatencyColor={pngLatencyColor}
+          onPngLatencyColorChange={(v) => {
+            setPngLatencyColor(v);
+            setPngOverrides((prev) =>
+              prev.latencyColor ? prev : { ...prev, latencyColor: true }
+            );
+          }}
+          pngSpeedColor={pngSpeedColor}
+          onPngSpeedColorChange={(v) => {
+            setPngSpeedColor(v);
+            setPngOverrides((prev) =>
+              prev.speedColor ? prev : { ...prev, speedColor: true }
+            );
+          }}
+          pngScaleTiers={pngScaleTiers}
+          onPngScaleTiersChange={(v) => {
+            setPngScaleTiers(v);
+            setPngOverrides((prev) =>
+              prev.scaleTiers ? prev : { ...prev, scaleTiers: true }
             );
           }}
           pngWatermarkEnabled={pngWatermarkEnabled}
@@ -911,6 +1025,7 @@ export function InviteReportView({
             onSelectNode={setDrawerNodeId}
             speedUnit={speedUnit}
             onSpeedUnitChange={handleSpeedUnitChange}
+            colorScales={colorScales}
             counts={{
               all: rows.length,
               healthy: kpis.healthy,
@@ -960,6 +1075,7 @@ export function InviteReportView({
             }}
             speedUnit={speedUnit}
             onSpeedUnitChange={handleSpeedUnitChange}
+            colorScales={colorScales}
             counts={compareCounts}
           />
         )}
@@ -990,6 +1106,7 @@ export function InviteReportView({
         onSelectBackend={hasMultiBackend ? setActiveBackendTab : undefined}
         speedUnit={speedUnit}
         onSpeedUnitChange={handleSpeedUnitChange}
+        colorScales={colorScales}
       />
 
       {/* Shared Fullscreen PNG Lightbox */}

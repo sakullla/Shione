@@ -2,15 +2,35 @@ import React, { useId, useMemo, useState } from "react";
 import { t } from "@/i18n";
 import { formatMetricCell, readableReason, type Tone } from "@/lib/format";
 import {
+  DEFAULT_DARK_COLOR_SCALES,
+  DEFAULT_LIGHT_COLOR_SCALES,
+  getSpeedCell,
+  speedBucket,
+  type HeatCell,
+  type ResolvedColorScales,
+} from "@/lib/colorScales";
+import {
   DEFAULT_SPEED_UNIT,
   formatSpeed,
   formatSpeedCompact,
   normalizeSpeedSparkData,
-  speedHeatTier,
   type SpeedSamplePoint,
   type SpeedUnit,
 } from "@/lib/speedUnit";
 import type { Measurement } from "@/types/api";
+
+function resolveSparkScales(
+  colorScales?: ResolvedColorScales
+): ResolvedColorScales {
+  if (colorScales) return colorScales;
+  if (
+    typeof document !== "undefined" &&
+    document.documentElement.getAttribute("data-theme") === "dark"
+  ) {
+    return DEFAULT_DARK_COLOR_SCALES;
+  }
+  return DEFAULT_LIGHT_COLOR_SCALES;
+}
 
 const STATUS_PILL_CLASSES: Record<Tone, string> = {
   ok: "bg-[var(--ok-soft)] text-[var(--ok)] border-[var(--ok-line)]/80",
@@ -29,6 +49,7 @@ export interface SpeedSparkbarProps {
   interactive?: boolean;
   /** Flip hover tooltip below the waveform (e.g. first table row) to prevent clipping. */
   tooltipPlacement?: "top" | "bottom";
+  colorScales?: ResolvedColorScales;
   className?: string;
 }
 
@@ -47,6 +68,7 @@ interface PlotPoint {
   y: number;
   pt: SpeedSamplePoint;
   tier: number;
+  cell: HeatCell;
 }
 
 function buildSmoothPaths(
@@ -92,8 +114,10 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
   compact = false,
   interactive = !compact,
   tooltipPlacement = "top",
+  colorScales,
   className = "",
 }: SpeedSparkbarProps) {
+  const scales = resolveSparkScales(colorScales);
   const uid = useId().replace(/:/g, "");
   const maxBars = compact ? 24 : 36;
   const data = useMemo(
@@ -180,9 +204,9 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
   // Flat 0- or 1-sample -> proportional smooth horizon waveform.
   if (data.kind === "flat") {
     const pt = data.points[0];
-    const tier = speedHeatTier(pt.mbps);
-    const barColor = `var(--heat-s${tier}-bar)`;
-    const topColor = `var(--heat-s${tier}-top)`;
+    const flatCell = getSpeedCell(scales, pt.mbps);
+    const barColor = flatCell.bar;
+    const topColor = flatCell.barTop;
     const hFrac = speedHeightFrac(pt.mbps, refMax);
     const lineY = Math.max(topPad, bottomY - plotH * hFrac);
     const isHovered = interactive && activeIdx !== null;
@@ -258,7 +282,9 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
     const hFrac = speedHeightFrac(pt.mbps, refMax);
     const y =
       pt.mbps <= 0 ? bottomY - 1 : Math.max(topPad, bottomY - plotH * hFrac);
-    return { x, y, pt, tier: speedHeatTier(pt.mbps) };
+    const tier = speedBucket(pt.mbps, scales.speedThresholds);
+    const cell = scales.speedCells[Math.min(tier, scales.speedCells.length - 1)];
+    return { x, y, pt, tier, cell };
   });
 
   const { linePath, areaPath } = buildSmoothPaths(plotPts, bottomY);
@@ -268,7 +294,10 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
     clampedActiveIdx !== null ? plotPts[clampedActiveIdx] : null;
   const activePoint = activePlot?.pt ?? null;
 
-  const avgTier = speedHeatTier(data.avgMbps > 0 ? data.avgMbps : data.peakMbps);
+  const avgCell = getSpeedCell(
+    scales,
+    data.avgMbps > 0 ? data.avgMbps : data.peakMbps
+  );
   const hasTierVariance = plotPts.some((p) => p.tier !== plotPts[0].tier);
   const areaGradId = `sp-area-${uid}`;
   const strokeGradId = `sp-stroke-${uid}`;
@@ -333,7 +362,7 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
                   <stop
                     key={i}
                     offset={`${((i / (n - 1)) * 100).toFixed(1)}%`}
-                    stopColor={`var(--heat-s${p.tier}-bar)`}
+                    stopColor={p.cell.bar}
                   />
                 ))}
               </linearGradient>
@@ -342,7 +371,7 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
                   <stop
                     key={i}
                     offset={`${((i / (n - 1)) * 100).toFixed(1)}%`}
-                    stopColor={`var(--heat-s${p.tier}-top)`}
+                    stopColor={p.cell.barTop}
                   />
                 ))}
               </linearGradient>
@@ -358,12 +387,12 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
             <linearGradient id={areaGradId} x1="0" y1="0" x2="0" y2="1">
               <stop
                 offset="0%"
-                stopColor={`var(--heat-s${avgTier}-bar)`}
+                stopColor={avgCell.bar}
                 stopOpacity={0.5}
               />
               <stop
                 offset="100%"
-                stopColor={`var(--heat-s${avgTier}-bar)`}
+                stopColor={avgCell.bar}
                 stopOpacity={0.07}
               />
             </linearGradient>
@@ -397,7 +426,7 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
           stroke={
             hasTierVariance
               ? `url(#${strokeGradId})`
-              : `var(--heat-s${avgTier}-top)`
+              : avgCell.barTop
           }
           strokeWidth={1.75}
           strokeLinecap="round"
@@ -431,7 +460,7 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
             backgroundColor:
               activePlot.pt.mbps <= 0
                 ? "var(--bad)"
-                : `var(--heat-s${activePlot.tier}-top)`,
+                : activePlot.cell.barTop,
           }}
         />
       )}

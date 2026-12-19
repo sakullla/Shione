@@ -13,7 +13,13 @@ import {
 import { t } from "@/i18n";
 import { FlagSprite, FlagText } from "@/components/FlagText";
 import { Badge, Drawer } from "@/components/ui";
+import {
+  LatencyBadge,
+  LossBadge,
+  SpeedHeatBadge,
+} from "@/components/NodeMetricBadges";
 import { SpeedChart } from "@/components/SpeedChart";
+import type { ResolvedColorScales } from "@/lib/colorScales";
 import {
   copyText,
   failureOwnerLabel,
@@ -52,6 +58,7 @@ export interface NodeDiagnosticDrawerProps {
   onSelectBackend?: (backendId: string) => void;
   speedUnit?: SpeedUnit;
   onSpeedUnitChange?: (unit: SpeedUnit) => void;
+  colorScales?: ResolvedColorScales;
   /** Optional 0-based index & navigation callbacks for rapid node-to-node inspection. */
   nodeIndex?: number;
   totalNodes?: number;
@@ -72,6 +79,7 @@ export function NodeDiagnosticDrawer({
   onSelectBackend,
   speedUnit = DEFAULT_SPEED_UNIT,
   onSpeedUnitChange,
+  colorScales,
   nodeIndex,
   totalNodes,
   onPrevNode,
@@ -238,14 +246,19 @@ export function NodeDiagnosticDrawer({
               )}
               <Badge tone={statusTone}>{statusText}</Badge>
               {Number.isFinite(row.minLatency) && (
-                <Badge tone="neutral" className="tabular-nums">
-                  {Math.round(row.minLatency)} ms
-                </Badge>
+                <LatencyBadge
+                  ms={row.minLatency}
+                  compact
+                  colorScales={colorScales}
+                />
               )}
               {row.maxDownload > 0 && (
-                <Badge tone="brand" className="tabular-nums">
-                  ↓ {formatSpeedCompact(row.maxDownload, speedUnit)}
-                </Badge>
+                <SpeedHeatBadge
+                  mbps={row.maxDownload}
+                  speedUnit={speedUnit}
+                  compact
+                  colorScales={colorScales}
+                />
               )}
               {row.peakDownload > row.maxDownload * 1.05 && (
                 <Badge tone="neutral" className="tabular-nums">
@@ -391,6 +404,7 @@ export function NodeDiagnosticDrawer({
             upload={uploadMeas}
             speedUnit={speedUnit}
             onSpeedUnitChange={onSpeedUnitChange}
+            colorScales={colorScales}
           />
 
           {/* IP Risk Quick Profile Card (if available) */}
@@ -485,7 +499,7 @@ export function NodeDiagnosticDrawer({
                   </div>
                 );
               }
-              const cell = formatMetricCell(m, { speedUnit });
+              const cell = formatMetricCell(m, { speedUnit, colorScales });
               const reason = readableReason(m);
               const owner = failureOwnerLabel(m?.failure_owner);
               const iq = m?.ip_quality;
@@ -526,7 +540,37 @@ export function NodeDiagnosticDrawer({
                           {cell.badge}
                         </Badge>
                       )}
-                      <Badge tone={cell.tone}>{cell.text}</Badge>
+                      {m &&
+                      m.has_value &&
+                      m.status === "success" &&
+                      m.unit === "ms" ? (
+                        <LatencyBadge
+                          ms={m.value}
+                          compact
+                          colorScales={colorScales}
+                        />
+                      ) : m &&
+                        m.has_value &&
+                        m.status === "success" &&
+                        m.unit === "%" ? (
+                        <LossBadge
+                          pct={m.value}
+                          compact
+                          colorScales={colorScales}
+                        />
+                      ) : m &&
+                        m.has_value &&
+                        m.status === "success" &&
+                        (m.unit === "Mbps" || m.unit === "B/s") ? (
+                        <SpeedHeatBadge
+                          mbps={rawValueToMbps(m.value, m.unit)}
+                          speedUnit={speedUnit}
+                          compact
+                          colorScales={colorScales}
+                        />
+                      ) : (
+                        <Badge tone={cell.tone}>{cell.text}</Badge>
+                      )}
                     </div>
                   </div>
 

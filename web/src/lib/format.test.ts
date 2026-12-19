@@ -119,6 +119,40 @@ describe("formatMetricCell & buildCSV speedUnit support", () => {
     assert.equal(mbps.badge, undefined);
   });
 
+  it("grades latency and packet loss using calibrated 7-tier latency & 4-tier loss thresholds", () => {
+    const mkLat = (value: number): Measurement => ({
+      task_id: "t1",
+      node_id: "n1",
+      backend_id: "b1",
+      item_id: "latency.tcp",
+      kind: "latency",
+      unit: "ms",
+      status: "success",
+      has_value: true,
+      value,
+    });
+    assert.equal(formatMetricCell(mkLat(25)).tone, "ok");
+    assert.equal(formatMetricCell(mkLat(160)).tone, "warn");
+    assert.equal(formatMetricCell(mkLat(450)).tone, "bad");
+
+    const mkLoss = (value: number): Measurement => ({
+      task_id: "t1",
+      node_id: "n1",
+      backend_id: "b1",
+      item_id: "latency.loss",
+      kind: "loss",
+      unit: "%",
+      status: "success",
+      has_value: true,
+      value,
+    });
+    assert.equal(formatMetricCell(mkLoss(0)).tone, "ok");
+    assert.equal(formatMetricCell(mkLoss(0.5)).text, "0.5%");
+    assert.equal(formatMetricCell(mkLoss(0.5)).tone, "warn");
+    assert.equal(formatMetricCell(mkLoss(3)).tone, "warn");
+    assert.equal(formatMetricCell(mkLoss(8)).tone, "bad");
+  });
+
   it("exports avg and max bandwidth columns in buildCSV using selected speedUnit", () => {
     const result: TaskResult = {
       task_id: "t1",

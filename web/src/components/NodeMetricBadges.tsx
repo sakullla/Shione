@@ -5,12 +5,30 @@ import { FlagSprite, FlagText } from "@/components/FlagText";
 import { formatMetricCell, readableReason, type Tone } from "@/lib/format";
 import { parseFlagCode } from "@/lib/flags";
 import {
+  DEFAULT_DARK_COLOR_SCALES,
+  DEFAULT_LIGHT_COLOR_SCALES,
+  getLatencyCell,
+  getLossCell,
+  getSpeedCell,
+  type ResolvedColorScales,
+} from "@/lib/colorScales";
+import {
   DEFAULT_SPEED_UNIT,
   formatSpeedNumber,
-  speedHeatTier,
   type SpeedUnit,
 } from "@/lib/speedUnit";
 import type { Measurement, NetworkInfo } from "@/types/api";
+
+function effectiveScales(colorScales?: ResolvedColorScales): ResolvedColorScales {
+  if (colorScales) return colorScales;
+  if (
+    typeof document !== "undefined" &&
+    document.documentElement.getAttribute("data-theme") === "dark"
+  ) {
+    return DEFAULT_DARK_COLOR_SCALES;
+  }
+  return DEFAULT_LIGHT_COLOR_SCALES;
+}
 
 export interface ColumnPeaks {
   maxDownloadMbps: number;
@@ -90,27 +108,78 @@ const TONE_PILL: Record<Tone, string> = {
 export function LatencyBadge({
   ms,
   compact = false,
+  colorScales,
 }: {
   ms: number;
   compact?: boolean;
+  colorScales?: ResolvedColorScales;
 }) {
   const v = Math.round(ms);
-  const tone: Tone = v <= 150 ? "ok" : v <= 350 ? "warn" : "bad";
+  const scales = effectiveScales(colorScales);
+  const cell = getLatencyCell(scales, ms);
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full border font-semibold leading-none tabular-nums ${
+      className={`inline-flex items-center gap-1.5 rounded-full font-semibold leading-none tabular-nums ${
         compact ? "px-2 py-0.5 text-[11px]" : "px-2.5 py-1 text-[12px]"
-      } ${TONE_PILL[tone]}`}
+      }`}
+      style={{
+        backgroundColor: cell.bg,
+        color: cell.fg,
+        boxShadow:
+          scales.preset === "high_contrast"
+            ? "inset 0 0 0 1px var(--line-strong)"
+            : "inset 0 0 0 1px color-mix(in srgb, currentColor 20%, transparent)",
+      }}
     >
       <span
         aria-hidden="true"
-        className={`h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT[tone]}`}
+        className="h-1.5 w-1.5 shrink-0 rounded-full"
+        style={{ backgroundColor: cell.bar }}
       />
       <span>
         {v}
-        <span className="ml-0.5 text-[10px] font-medium opacity-75">ms</span>
+        <span className="ml-0.5 text-[10px] font-medium opacity-80">ms</span>
       </span>
+    </span>
+  );
+}
+
+export function LossBadge({
+  pct,
+  compact = false,
+  colorScales,
+}: {
+  pct: number;
+  compact?: boolean;
+  colorScales?: ResolvedColorScales;
+}) {
+  const scales = effectiveScales(colorScales);
+  const cell = getLossCell(scales, pct);
+  const label = Number.isInteger(pct)
+    ? String(pct)
+    : String(Number(pct.toFixed(1)));
+
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 rounded-full font-semibold leading-none tabular-nums ${
+        compact ? "px-2 py-0.5 text-[11px]" : "px-2.5 py-1 text-[12px]"
+      }`}
+      style={{
+        backgroundColor: cell.bg,
+        color: cell.fg,
+        boxShadow:
+          scales.preset === "high_contrast"
+            ? "inset 0 0 0 1px var(--line-strong)"
+            : "inset 0 0 0 1px color-mix(in srgb, currentColor 20%, transparent)",
+      }}
+    >
+      <span
+        aria-hidden="true"
+        className="h-1.5 w-1.5 shrink-0 rounded-full"
+        style={{ backgroundColor: cell.bar }}
+      />
+      <span>{label}%</span>
     </span>
   );
 }
@@ -120,13 +189,16 @@ export function SpeedHeatBadge({
   speedUnit = DEFAULT_SPEED_UNIT,
   isPeak = false,
   compact = false,
+  colorScales,
 }: {
   mbps: number;
   speedUnit?: SpeedUnit;
   isPeak?: boolean;
   compact?: boolean;
+  colorScales?: ResolvedColorScales;
 }) {
-  const tier = speedHeatTier(mbps);
+  const scales = effectiveScales(colorScales);
+  const cell = getSpeedCell(scales, mbps);
   const numStr = formatSpeedNumber(mbps, speedUnit);
   return (
     <span
@@ -135,18 +207,20 @@ export function SpeedHeatBadge({
         compact ? "px-1.5 py-0.5 text-[11px]" : "px-2 py-1 text-[12px]"
       }`}
       style={{
-        backgroundColor: `var(--heat-s${tier}-bg)`,
-        color: `var(--heat-s${tier}-fg)`,
+        backgroundColor: cell.bg,
+        color: cell.fg,
         boxShadow: isPeak
-          ? `inset 0 0 0 1px color-mix(in srgb, var(--heat-s${tier}-top) 45%, transparent)`
-          : "inset 0 0 0 1px color-mix(in srgb, currentColor 16%, transparent)",
+          ? `inset 0 0 0 1px color-mix(in srgb, ${cell.barTop} 50%, transparent)`
+          : scales.preset === "high_contrast"
+            ? "inset 0 0 0 1px var(--line-strong)"
+            : "inset 0 0 0 1px color-mix(in srgb, currentColor 18%, transparent)",
       }}
     >
       {isPeak && (
         <Crown
           aria-hidden="true"
           className="h-3 w-3 shrink-0 opacity-90"
-          style={{ color: `var(--heat-s${tier}-top)` }}
+          style={{ color: cell.barTop }}
         />
       )}
       <span>
@@ -167,6 +241,7 @@ export function BandwidthBar({
   speedUnit = DEFAULT_SPEED_UNIT,
   showThreads = false,
   compact = false,
+  colorScales,
 }: {
   mbps: number;
   maxMbps: number;
@@ -175,21 +250,23 @@ export function BandwidthBar({
   speedUnit?: SpeedUnit;
   showThreads?: boolean;
   compact?: boolean;
+  colorScales?: ResolvedColorScales;
 }) {
   const label = formatSpeedNumber(mbps, speedUnit);
   const pct =
     maxMbps > 0 ? Math.max(8, Math.min(100, Math.round((mbps / maxMbps) * 100))) : 50;
   const isPeak = maxMbps > 0 && mbps >= maxMbps * 0.995 && mbps > 0;
-  const tier = speedHeatTier(mbps);
+  const scales = effectiveScales(colorScales);
+  const cell = getSpeedCell(scales, mbps);
   const fillStyle =
     direction === "upload"
       ? {
           width: `${pct}%`,
-          background: `var(--heat-s${tier}-bar)`,
+          background: cell.bar,
         }
       : {
           width: `${pct}%`,
-          background: `var(--heat-s${tier}-bar)`,
+          background: cell.bar,
         };
 
   return (
@@ -203,14 +280,14 @@ export function BandwidthBar({
           <span
             aria-hidden="true"
             className="h-1.5 w-1.5 shrink-0 rounded-full"
-            style={{ backgroundColor: `var(--heat-s${tier}-top)` }}
+            style={{ backgroundColor: cell.barTop }}
           />
         )}
         <span
           className="rounded px-1.5 py-0.5 text-[12px] font-semibold"
           style={{
-            backgroundColor: `var(--heat-s${tier}-bg)`,
-            color: `var(--heat-s${tier}-fg)`,
+            backgroundColor: cell.bg,
+            color: cell.fg,
           }}
         >
           {label}
@@ -371,13 +448,15 @@ export function MetricCellView({
   peaks,
   speedUnit = DEFAULT_SPEED_UNIT,
   compact = false,
+  colorScales,
 }: {
   measurement?: Measurement | null;
   peaks?: ColumnPeaks;
   speedUnit?: SpeedUnit;
   compact?: boolean;
+  colorScales?: ResolvedColorScales;
 }) {
-  const cell = formatMetricCell(measurement, { speedUnit });
+  const cell = formatMetricCell(measurement, { speedUnit, colorScales });
   const titleText = cell.sub || readableReason(measurement) || undefined;
 
   if (
@@ -402,7 +481,28 @@ export function MetricCellView({
   ) {
     return (
       <div title={titleText} className="inline-flex items-center">
-        <LatencyBadge ms={measurement.value} compact={compact} />
+        <LatencyBadge
+          ms={measurement.value}
+          compact={compact}
+          colorScales={colorScales}
+        />
+      </div>
+    );
+  }
+
+  if (
+    measurement &&
+    measurement.has_value &&
+    measurement.unit === "%" &&
+    measurement.status === "success"
+  ) {
+    return (
+      <div title={titleText} className="inline-flex items-center">
+        <LossBadge
+          pct={measurement.value}
+          compact={compact}
+          colorScales={colorScales}
+        />
       </div>
     );
   }
@@ -428,6 +528,7 @@ export function MetricCellView({
             threads={measurement.threads}
             speedUnit={speedUnit}
             compact={compact}
+            colorScales={colorScales}
           />
         </div>
       );

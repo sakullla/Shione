@@ -1,5 +1,13 @@
 import { getLang, getLocale, t } from "../i18n/index.ts";
 import {
+  DEFAULT_LATENCY_THRESHOLDS_7,
+  DEFAULT_SPEED_THRESHOLDS_7,
+  latencyBucket,
+  lossBucket,
+  speedBucket,
+  type ResolvedColorScales,
+} from "./colorScales.ts";
+import {
   DEFAULT_SPEED_UNIT,
   extractPeakSpeedMbps,
   formatSpeed,
@@ -202,7 +210,11 @@ export function formatNATType(natType?: string): {
 
 export function formatMetricCell(
   m?: Measurement | null,
-  opts?: { speedUnit?: SpeedUnit; showThreadsBadge?: boolean }
+  opts?: {
+    speedUnit?: SpeedUnit;
+    showThreadsBadge?: boolean;
+    colorScales?: ResolvedColorScales;
+  }
 ): {
   text: string;
   tone: Tone;
@@ -323,13 +335,23 @@ export function formatMetricCell(
   if (m.has_value) {
     if (m.unit === "ms") {
       const v = Math.round(m.value);
-      const tone: Tone = v <= 150 ? "ok" : v <= 350 ? "warn" : "bad";
+      const th =
+        opts?.colorScales?.latencyThresholds ?? DEFAULT_LATENCY_THRESHOLDS_7;
+      const bucket = latencyBucket(m.value, th);
+      const total = th.length + 1;
+      const frac = total > 1 ? bucket / (total - 1) : 0;
+      const tone: Tone = frac <= 0.35 ? "ok" : frac <= 0.68 ? "warn" : "bad";
       return { text: `${v} ms`, tone };
     }
     if (m.unit === "Mbps" || m.unit === "B/s") {
       const mbps = rawValueToMbps(m.value, m.unit);
       const speedUnit = normalizeSpeedUnit(opts?.speedUnit ?? DEFAULT_SPEED_UNIT);
-      const tone: Tone = mbps >= 50 ? "ok" : mbps >= 10 ? "info" : "warn";
+      const th =
+        opts?.colorScales?.speedThresholds ?? DEFAULT_SPEED_THRESHOLDS_7;
+      const bucket = speedBucket(mbps, th);
+      const total = th.length + 1;
+      const frac = total > 1 ? bucket / (total - 1) : 0;
+      const tone: Tone = bucket === 0 ? "warn" : frac >= 0.5 ? "ok" : "info";
       const threadBadge =
         opts?.showThreadsBadge && m.threads && m.threads > 1
           ? `${m.threads}T`
@@ -342,8 +364,12 @@ export function formatMetricCell(
       };
     }
     if (m.unit === "%") {
-      const tone: Tone = m.value <= 0 ? "ok" : m.value <= 20 ? "warn" : "bad";
-      return { text: `${m.value.toFixed(0)}%`, tone };
+      const lb = lossBucket(m.value);
+      const tone: Tone = lb === 0 ? "ok" : lb <= 2 ? "warn" : "bad";
+      const numText = Number.isInteger(m.value)
+        ? String(m.value)
+        : String(Number(m.value.toFixed(1)));
+      return { text: `${numText}%`, tone };
     }
     return {
       text: `${Number(m.value.toFixed(2))}${m.unit ? " " + m.unit : ""}`,

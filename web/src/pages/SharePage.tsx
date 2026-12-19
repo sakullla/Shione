@@ -49,7 +49,19 @@ import {
   buildPngReportUrl,
   computeFallbackTotalPages,
 } from "@/lib/pngReport";
-import { DEFAULT_SPEED_UNIT, type SpeedUnit } from "@/lib/speedUnit";
+import {
+  normalizeReportColorPreset,
+  normalizeReportLatencyColor,
+  normalizeReportSpeedColor,
+  normalizeReportStyle,
+  normalizeScaleTiers,
+  resolveWebColorConfig,
+} from "@/lib/colorScales";
+import {
+  DEFAULT_SPEED_UNIT,
+  normalizeSpeedUnit,
+  type SpeedUnit,
+} from "@/lib/speedUnit";
 import {
   mergeTaskMeasurements,
   subscribeTaskStream,
@@ -76,6 +88,9 @@ import {
 import type {
   Measurement,
   ReportColorPreset,
+  ReportLatencyColor,
+  ReportScaleTiers,
+  ReportSpeedColor,
   ReportStyle,
   SharedMeta,
   SharedTaskView,
@@ -118,12 +133,25 @@ export function SharePage({ token }: { token: string }) {
     useState<SingleNodeView>("card");
   const [pngColorPreset, setPngColorPreset] =
     useState<ReportColorPreset>("default");
-  // Omit unmodified appearance params so shared PNGs honor instance defaults until changed.
+  const [pngLatencyColor, setPngLatencyColor] =
+    useState<ReportLatencyColor>("follow");
+  const [pngSpeedColor, setPngSpeedColor] =
+    useState<ReportSpeedColor>("follow");
+  const [pngScaleTiers, setPngScaleTiers] = useState<ReportScaleTiers>(7);
+  const [effectiveThresholds, setEffectiveThresholds] = useState<{
+    latency?: number[];
+    speed?: number[];
+  }>({});
+  // Omit unmodified appearance params so shared PNGs honor group/instance defaults until changed.
   const [pngOverrides, setPngOverrides] = useState({
+    theme: false,
     style: false,
     speedUnit: false,
     singleNodeView: false,
     colorPreset: false,
+    latencyColor: false,
+    speedColor: false,
+    scaleTiers: false,
   });
   const [pngScale, setPngScale] = useState<number>(2);
   const [pngSortBy, setPngSortBy] = useState<string>("");
@@ -144,8 +172,10 @@ export function SharePage({ token }: { token: string }) {
   const [lightboxOpen, setLightboxOpen] = useState(false);
 
   useEffect(() => {
-    setPngTheme(theme);
-  }, [theme]);
+    if (!pngOverrides.theme) {
+      setPngTheme(theme);
+    }
+  }, [theme, pngOverrides.theme]);
 
   useEffect(() => {
     document.title = `${t("只读分享报告")} · ${t("汐音")}`;
@@ -186,6 +216,42 @@ export function SharePage({ token }: { token: string }) {
         setStatus(data.status);
         setResult(data.result);
         setError("");
+        if (!opts?.silent && data.report_prefs) {
+          const rp = data.report_prefs;
+          if (rp.theme) {
+            setPngTheme(rp.theme);
+            setPngOverrides((prev) => ({ ...prev, theme: true }));
+          }
+          if (rp.style) setPngStyle(normalizeReportStyle(rp.style));
+          if (rp.speed_unit) setSpeedUnit(normalizeSpeedUnit(rp.speed_unit));
+          if (rp.single_node_view === "card" || rp.single_node_view === "table") {
+            setPngSingleNodeView(rp.single_node_view);
+          }
+          if (rp.color_preset) {
+            setPngColorPreset(normalizeReportColorPreset(rp.color_preset));
+          }
+          if (rp.latency_color) {
+            setPngLatencyColor(normalizeReportLatencyColor(rp.latency_color));
+          }
+          if (rp.speed_color) {
+            setPngSpeedColor(normalizeReportSpeedColor(rp.speed_color));
+          }
+          if (rp.scale_tiers) {
+            setPngScaleTiers(normalizeScaleTiers(rp.scale_tiers));
+          }
+          setEffectiveThresholds({
+            latency:
+              Array.isArray(rp.latency_thresholds) &&
+              rp.latency_thresholds.length >= 2
+                ? rp.latency_thresholds
+                : undefined,
+            speed:
+              Array.isArray(rp.speed_thresholds) &&
+              rp.speed_thresholds.length >= 2
+                ? rp.speed_thresholds
+                : undefined,
+          });
+        }
         if (data.result?.backends?.length) {
           setActiveBackendTab((prev) =>
             prev && data.result.backends.includes(prev)
@@ -224,11 +290,19 @@ export function SharePage({ token }: { token: string }) {
     setPngPage(1);
     setPngViewMode("matrix");
     setPngOverrides({
+      theme: false,
       style: false,
       speedUnit: false,
       singleNodeView: false,
       colorPreset: false,
+      latencyColor: false,
+      speedColor: false,
+      scaleTiers: false,
     });
+    setPngLatencyColor("follow");
+    setPngSpeedColor("follow");
+    setPngScaleTiers(7);
+    setEffectiveThresholds({});
     void loadShare();
   }, [loadShare]);
 
@@ -359,6 +433,31 @@ export function SharePage({ token }: { token: string }) {
     [result?.measurements, activeBackend]
   );
 
+  const colorScales = useMemo(
+    () =>
+      resolveWebColorConfig(
+        {
+          style: pngStyle,
+          color_preset: pngColorPreset,
+          latency_color: pngLatencyColor,
+          speed_color: pngSpeedColor,
+          scale_tiers: pngScaleTiers,
+          latency_thresholds: effectiveThresholds.latency,
+          speed_thresholds: effectiveThresholds.speed,
+        },
+        theme
+      ),
+    [
+      pngStyle,
+      pngColorPreset,
+      pngLatencyColor,
+      pngSpeedColor,
+      pngScaleTiers,
+      effectiveThresholds,
+      theme,
+    ]
+  );
+
   useEffect(() => {
     if (viewMode === "compare" && !hasMultiBackend) setViewMode("table");
     if (viewMode === "topology" && !hasTopology) setViewMode("table");
@@ -391,6 +490,9 @@ export function SharePage({ token }: { token: string }) {
           ? pngSingleNodeView
           : undefined,
         colorPreset: pngOverrides.colorPreset ? pngColorPreset : undefined,
+        latencyColor: pngOverrides.latencyColor ? pngLatencyColor : undefined,
+        speedColor: pngOverrides.speedColor ? pngSpeedColor : undefined,
+        scaleTiers: pngOverrides.scaleTiers ? pngScaleTiers : undefined,
         scale: pngScale,
         lang,
         maskIP: true,
@@ -412,6 +514,9 @@ export function SharePage({ token }: { token: string }) {
     speedUnit,
     pngSingleNodeView,
     pngColorPreset,
+    pngLatencyColor,
+    pngSpeedColor,
+    pngScaleTiers,
     pngScale,
     lang,
     pngHideCols,
@@ -713,6 +818,7 @@ export function SharePage({ token }: { token: string }) {
               pending={!result && isActive}
               speedUnit={speedUnit}
               onSpeedUnitChange={handleSpeedUnitChange}
+              colorScales={colorScales}
             />
 
             {/* View Switcher + Multi-Backend Tabs */}
@@ -776,6 +882,7 @@ export function SharePage({ token }: { token: string }) {
                 onSelectNode={setDrawerNodeId}
                 speedUnit={speedUnit}
                 onSpeedUnitChange={handleSpeedUnitChange}
+                colorScales={colorScales}
                 counts={{
                   all: rows.length,
                   healthy: kpis.healthy,
@@ -820,6 +927,7 @@ export function SharePage({ token }: { token: string }) {
                 }}
                 speedUnit={speedUnit}
                 onSpeedUnitChange={handleSpeedUnitChange}
+                colorScales={colorScales}
                 counts={compareCounts}
               />
             )}
@@ -847,6 +955,9 @@ export function SharePage({ token }: { token: string }) {
                 pngTheme={pngTheme}
                 onPngThemeChange={(v) => {
                   setPngTheme(v);
+                  setPngOverrides((prev) =>
+                    prev.theme ? prev : { ...prev, theme: true }
+                  );
                   setPngPage(1);
                 }}
                 pngStyle={pngStyle}
@@ -877,6 +988,27 @@ export function SharePage({ token }: { token: string }) {
                   setPngColorPreset(v);
                   setPngOverrides((prev) =>
                     prev.colorPreset ? prev : { ...prev, colorPreset: true }
+                  );
+                }}
+                pngLatencyColor={pngLatencyColor}
+                onPngLatencyColorChange={(v) => {
+                  setPngLatencyColor(v);
+                  setPngOverrides((prev) =>
+                    prev.latencyColor ? prev : { ...prev, latencyColor: true }
+                  );
+                }}
+                pngSpeedColor={pngSpeedColor}
+                onPngSpeedColorChange={(v) => {
+                  setPngSpeedColor(v);
+                  setPngOverrides((prev) =>
+                    prev.speedColor ? prev : { ...prev, speedColor: true }
+                  );
+                }}
+                pngScaleTiers={pngScaleTiers}
+                onPngScaleTiersChange={(v) => {
+                  setPngScaleTiers(v);
+                  setPngOverrides((prev) =>
+                    prev.scaleTiers ? prev : { ...prev, scaleTiers: true }
                   );
                 }}
                 hideWatermarkControls
@@ -937,6 +1069,7 @@ export function SharePage({ token }: { token: string }) {
               onSelectBackend={hasMultiBackend ? setActiveBackendTab : undefined}
               speedUnit={speedUnit}
               onSpeedUnitChange={handleSpeedUnitChange}
+              colorScales={colorScales}
               nodeIndex={drawerNodeIdx >= 0 ? drawerNodeIdx : undefined}
               totalNodes={drawerNavList.length}
               onPrevNode={
