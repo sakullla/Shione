@@ -422,6 +422,9 @@ func AutoPageLayout(view model.ReportView, opts Options) (pageSize int, scale in
 	if opts.PageSize > 0 {
 		return opts.PageSize, scale
 	}
+	if sheet := prepareDiagnostics(view, opts); len(sheet.blocks) > 0 {
+		return sheet.pageLayout(scale)
+	}
 	m := measureAutoPageMetrics(view, opts)
 	if !m.valid {
 		return autoPageDefaultRows, scale
@@ -461,6 +464,10 @@ func AutoPageLayout(view model.ReportView, opts Options) (pageSize int, scale in
 func AutoPageSize(view model.ReportView, opts Options) int {
 	if opts.PageSize > 0 {
 		return opts.PageSize
+	}
+	if sheet := prepareDiagnostics(view, opts); len(sheet.blocks) > 0 {
+		size, _ := sheet.pageLayout(opts.effectiveScale())
+		return size
 	}
 	m := measureAutoPageMetrics(view, opts)
 	if !m.valid {
@@ -859,6 +866,7 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 						}
 					}
 					metric.FailureOwner = m.FailureOwner
+					metric.Diagnostic = reportObservation(m.Diagnostic)
 					metric.Stats = m.Stats
 					metric.Samples = m.Samples
 					metric.Threads = m.Threads

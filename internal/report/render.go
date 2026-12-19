@@ -575,7 +575,16 @@ func RenderViewWithOptions(view model.ReportView, opts Options) ([]byte, error) 
 	var height int
 	var renderAt func(band *image.RGBA, activeScale int)
 
-	if shouldRenderTopology(view, opts) {
+	if sheet := prepareDiagnostics(view, opts); len(sheet.blocks) > 0 {
+		width = diagnosticWidth
+		height = max(pageMinH, sheet.draw(sheetCanvas{face: face, pal: pal}, view, opts))
+		if (width+height)*scale > autoPageMaxDimSum {
+			scale = 1
+		}
+		renderAt = func(band *image.RGBA, activeScale int) {
+			sheet.draw(sheetCanvas{img: band, face: face, pal: pal, scale: activeScale}, view, opts)
+		}
+	} else if shouldRenderTopology(view, opts) {
 		prepared := prepareTopology(face, view, opts)
 		width = prepared.width
 		height = max(pageMinH, prepared.draw(nil, face, view, pal, 1, opts))
