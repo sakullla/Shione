@@ -879,10 +879,21 @@ func TestT3A3InviteReportPNGExplicitAutoPageSizeHeadersAndTopology(t *testing.T)
 	})
 	setupGroup(t, e)
 
-	// Store a large sponsor PageSize=500 so omitted page_size inherits 500 (single sheet for 120 nodes),
-	// whereas explicit ?page_size=0 must override it and trigger AutoPageLayout!
+	// Store a large group PageSize=500 (and a conflicting sponsor personal PageSize=25)
+	// so omitted page_size inherits the group's 500 (single sheet for 120 nodes, isolated
+	// from sponsor personal preferences per R3), whereas explicit ?page_size=0 must
+	// override it and trigger AutoPageLayout!
+	g, err := e.ctrl.Group(ctx, "-10001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol := g.Policy
+	pol.ReportPrefs = &model.ReportPreferences{PageSize: 500}
+	if _, err := e.ctrl.ConfigureGroup(ctx, "100", "-10001", pol); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
-		ReportPrefs: model.ReportPreferences{PageSize: 500},
+		ReportPrefs: model.ReportPreferences{PageSize: 25},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -953,7 +964,7 @@ func TestT3A3InviteReportPNGExplicitAutoPageSizeHeadersAndTopology(t *testing.T)
 		t.Fatalf("topology headers: status=%d total=%q size=%q page=%q", topo.Code, topo.Header().Get("X-Report-Total-Pages"), topo.Header().Get("X-Report-Page-Size"), topo.Header().Get("X-Report-Page"))
 	}
 
-	// 5. Omitting page_size inherits sponsor's stored PageSize=500 (1 page for 120 nodes).
+	// 5. Omitting page_size inherits group -10001's stored PageSize=500 (1 page for 120 nodes), ignoring sponsor personal PageSize=25.
 	inherited := getPNG("")
 	if inherited.Code != http.StatusOK || inherited.Header().Get("X-Report-Total-Pages") != "1" ||
 		inherited.Header().Get("X-Report-Page-Size") != "500" || inherited.Header().Get("X-Report-Page") != "1" {
