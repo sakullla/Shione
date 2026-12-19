@@ -891,11 +891,12 @@ func TestReportPreferencesWatermarkAndColorPreset(t *testing.T) {
 		{LatencyThresholds: []int{100}},
 		{LatencyThresholds: []int{200, 100}},
 		{LatencyThresholds: []int{0, 100}},
-		{LatencyThresholds: []int{10, 20, 30, 40, 50, 60}},
+		{LatencyThresholds: []int{10, 20, 30, 40, 50, 60, 70, 80, 90}},
 		{SpeedThresholds: []float64{50}},
 		{SpeedThresholds: []float64{100, 100}},
 		{SpeedThresholds: []float64{-1, 50}},
 		{SpeedThresholds: []float64{math.NaN(), 50}},
+		{SpeedThresholds: []float64{1, 2, 3, 4, 5, 6, 7, 8, 9}},
 	} {
 		if err := bad.Validate(); err == nil {
 			t.Fatalf("invalid ReportPreferences accepted: %+v", bad)
@@ -1365,5 +1366,225 @@ func TestReportMetaJSONAndClone(t *testing.T) {
 	}
 	if !zeDec.HasElapsed || zeDec.ElapsedSeconds != 0 {
 		t.Fatalf("zero elapsed round-trip = %+v", zeDec)
+	}
+}
+
+func TestReportPreferencesMonoColorScaleTiersAndThresholds(t *testing.T) {
+	// 1. Canonical helper slices return expected order and fresh copies.
+	latColors := ReportLatencyColors()
+	wantLat := []string{MonoColorFollow, MonoColorEmerald, MonoColorTeal, MonoColorSky, MonoColorAmber, MonoColorOrange, MonoColorRose}
+	if len(latColors) != len(wantLat) {
+		t.Fatalf("ReportLatencyColors() = %v, want %v", latColors, wantLat)
+	}
+	for i := range wantLat {
+		if latColors[i] != wantLat[i] {
+			t.Fatalf("ReportLatencyColors()[%d] = %q, want %q", i, latColors[i], wantLat[i])
+		}
+	}
+	latColors[0] = "mutated"
+	if ReportLatencyColors()[0] != MonoColorFollow {
+		t.Fatal("ReportLatencyColors() aliased internal slice")
+	}
+
+	spdColors := ReportSpeedColors()
+	wantSpd := []string{MonoColorFollow, MonoColorEmerald, MonoColorTeal, MonoColorSky, MonoColorViolet, MonoColorOrange, MonoColorRose}
+	if len(spdColors) != len(wantSpd) {
+		t.Fatalf("ReportSpeedColors() = %v, want %v", spdColors, wantSpd)
+	}
+	for i := range wantSpd {
+		if spdColors[i] != wantSpd[i] {
+			t.Fatalf("ReportSpeedColors()[%d] = %q, want %q", i, spdColors[i], wantSpd[i])
+		}
+	}
+	spdColors[0] = "mutated"
+	if ReportSpeedColors()[0] != MonoColorFollow {
+		t.Fatal("ReportSpeedColors() aliased internal slice")
+	}
+
+	tiers := ReportScaleTiers()
+	if len(tiers) != 2 || tiers[0] != ScaleTiersStandard || tiers[1] != ScaleTiersFine {
+		t.Fatalf("ReportScaleTiers() = %v, want [7 9]", tiers)
+	}
+	tiers[0] = 99
+	if ReportScaleTiers()[0] != ScaleTiersStandard {
+		t.Fatal("ReportScaleTiers() aliased internal slice")
+	}
+
+	// 2. Validation & normalization for LatencyColor, SpeedColor, ScaleTiers.
+	for _, c := range []string{"", "  ", "follow", " FOLLOW ", "emerald", "TEAL", "Sky", "amber", "orange", "rose"} {
+		if !ValidReportLatencyColor(c) {
+			t.Fatalf("ValidReportLatencyColor(%q) = false, want true", c)
+		}
+		if err := (ReportPreferences{LatencyColor: c}).Validate(); err != nil {
+			t.Fatalf("LatencyColor %q rejected: %v", c, err)
+		}
+	}
+	for _, bad := range []string{"violet", "purple", "red", "blue", "custom"} {
+		if ValidReportLatencyColor(bad) {
+			t.Fatalf("ValidReportLatencyColor(%q) = true, want false", bad)
+		}
+		if got := NormalizeReportLatencyColor(bad); got != MonoColorFollow {
+			t.Fatalf("NormalizeReportLatencyColor(%q) = %q, want follow", bad, got)
+		}
+		if err := (ReportPreferences{LatencyColor: bad}).Validate(); err == nil || !strings.HasPrefix(err.Error(), "latency_color:") {
+			t.Fatalf("invalid LatencyColor %q err = %v", bad, err)
+		}
+	}
+
+	for _, c := range []string{"", "  ", "follow", " FOLLOW ", "emerald", "TEAL", "Sky", "violet", "orange", "rose"} {
+		if !ValidReportSpeedColor(c) {
+			t.Fatalf("ValidReportSpeedColor(%q) = false, want true", c)
+		}
+		if err := (ReportPreferences{SpeedColor: c}).Validate(); err != nil {
+			t.Fatalf("SpeedColor %q rejected: %v", c, err)
+		}
+	}
+	for _, bad := range []string{"amber", "yellow", "green", "pink", "custom"} {
+		if ValidReportSpeedColor(bad) {
+			t.Fatalf("ValidReportSpeedColor(%q) = true, want false", bad)
+		}
+		if got := NormalizeReportSpeedColor(bad); got != MonoColorFollow {
+			t.Fatalf("NormalizeReportSpeedColor(%q) = %q, want follow", bad, got)
+		}
+		if err := (ReportPreferences{SpeedColor: bad}).Validate(); err == nil || !strings.HasPrefix(err.Error(), "speed_color:") {
+			t.Fatalf("invalid SpeedColor %q err = %v", bad, err)
+		}
+	}
+
+	for _, tr := range []int{0, 7, 9} {
+		if !ValidScaleTiers(tr) {
+			t.Fatalf("ValidScaleTiers(%d) = false, want true", tr)
+		}
+		if err := (ReportPreferences{ScaleTiers: tr}).Validate(); err != nil {
+			t.Fatalf("ScaleTiers %d rejected: %v", tr, err)
+		}
+	}
+	if NormalizeScaleTiers(0) != 7 || NormalizeScaleTiers(7) != 7 || NormalizeScaleTiers(9) != 9 || NormalizeScaleTiers(5) != 7 {
+		t.Fatal("NormalizeScaleTiers mismatch")
+	}
+	for _, bad := range []int{-1, 5, 6, 8, 10} {
+		if ValidScaleTiers(bad) {
+			t.Fatalf("ValidScaleTiers(%d) = true, want false", bad)
+		}
+		if err := (ReportPreferences{ScaleTiers: bad}).Validate(); err == nil || !strings.HasPrefix(err.Error(), "scale_tiers:") {
+			t.Fatalf("invalid ScaleTiers %d err = %v", bad, err)
+		}
+	}
+
+	// 3. Threshold lengths 2..8 accepted (including 6 and 8); 1 and 9 rejected.
+	for _, th := range [][]int{
+		{30, 100},
+		{30, 60, 100, 180, 300, 500},
+		{20, 40, 70, 110, 160, 240, 350, 500},
+	} {
+		if err := (ReportPreferences{LatencyThresholds: th}).Validate(); err != nil {
+			t.Fatalf("valid LatencyThresholds %v rejected: %v", th, err)
+		}
+	}
+	for _, th := range [][]float64{
+		{8, 80},
+		{8, 40, 80, 200, 400, 800},
+		{8, 16, 40, 80, 200, 400, 800, 1600},
+	} {
+		if err := (ReportPreferences{SpeedThresholds: th}).Validate(); err != nil {
+			t.Fatalf("valid SpeedThresholds %v rejected: %v", th, err)
+		}
+	}
+	if err := (ReportPreferences{SpeedThresholds: []float64{10, math.Inf(1)}}).Validate(); err == nil {
+		t.Fatal("+Inf speed threshold accepted")
+	}
+	if err := (ReportPreferences{LatencyThresholds: []int{10, 60001}}).Validate(); err == nil {
+		t.Fatal("out-of-range latency threshold accepted")
+	}
+
+	// 4. IsEmpty, JSON round-trip, legacy compatibility, Clone & Merge semantics.
+	if (ReportPreferences{LatencyColor: MonoColorEmerald}).IsEmpty() {
+		t.Fatal("LatencyColor should mark prefs non-empty")
+	}
+	if (ReportPreferences{SpeedColor: MonoColorRose}).IsEmpty() {
+		t.Fatal("SpeedColor should mark prefs non-empty")
+	}
+	if (ReportPreferences{ScaleTiers: ScaleTiersFine}).IsEmpty() {
+		t.Fatal("ScaleTiers should mark prefs non-empty")
+	}
+	if !(ReportPreferences{LatencyColor: "  ", SpeedColor: "\t", ScaleTiers: 0}).IsEmpty() {
+		t.Fatal("whitespace-only mono colors with ScaleTiers=0 should be empty")
+	}
+
+	// Legacy JSON omits new fields and unmarshals cleanly to zero values.
+	var legacy ReportPreferences
+	if err := json.Unmarshal([]byte(`{"theme":"paper","color_preset":"ocean_grad"}`), &legacy); err != nil {
+		t.Fatalf("unmarshal legacy: %v", err)
+	}
+	if legacy.LatencyColor != "" || legacy.SpeedColor != "" || legacy.ScaleTiers != 0 {
+		t.Fatalf("legacy polluted: %+v", legacy)
+	}
+	encLegacy, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"latency_color"`, `"speed_color"`, `"scale_tiers"`} {
+		if strings.Contains(string(encLegacy), key) {
+			t.Fatalf("zero field %s not omitted in %s", key, encLegacy)
+		}
+	}
+
+	// Full round-trip + Normalized + Clone.
+	orig := ReportPreferences{
+		ColorPreset:       " OCEAN_GRAD ",
+		LatencyColor:      " EMERALD ",
+		SpeedColor:        " VIOLET ",
+		ScaleTiers:        ScaleTiersFine,
+		LatencyThresholds: []int{20, 40, 70, 110, 160, 240, 350, 500},
+		SpeedThresholds:   []float64{8, 16, 40, 80, 200, 400, 800, 1600},
+	}.Normalized()
+	if orig.LatencyColor != MonoColorEmerald || orig.SpeedColor != MonoColorViolet || orig.ScaleTiers != ScaleTiersFine {
+		t.Fatalf("normalized = %+v", orig)
+	}
+	raw, err := json.Marshal(orig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dec ReportPreferences
+	if err := json.Unmarshal(raw, &dec); err != nil {
+		t.Fatal(err)
+	}
+	if dec.LatencyColor != MonoColorEmerald || dec.SpeedColor != MonoColorViolet || dec.ScaleTiers != ScaleTiersFine ||
+		len(dec.LatencyThresholds) != 8 || len(dec.SpeedThresholds) != 8 {
+		t.Fatalf("round-trip mismatch: %+v", dec)
+	}
+	cp := dec.Clone()
+	cp.LatencyColor = MonoColorRose
+	cp.SpeedColor = MonoColorTeal
+	cp.ScaleTiers = ScaleTiersStandard
+	if dec.LatencyColor != MonoColorEmerald || dec.SpeedColor != MonoColorViolet || dec.ScaleTiers != ScaleTiersFine {
+		t.Fatalf("Clone mutated original: %+v", dec)
+	}
+
+	// Merge: empty inherits, explicit "follow" overrides lower mono chip, invalid ignored.
+	base := DefaultReportPreferences().Merge(ReportPreferences{
+		LatencyColor: MonoColorEmerald,
+		SpeedColor:   MonoColorRose,
+		ScaleTiers:   ScaleTiersFine,
+	})
+	inherited := base.Merge(ReportPreferences{Theme: ReportThemeDark})
+	if inherited.LatencyColor != MonoColorEmerald || inherited.SpeedColor != MonoColorRose || inherited.ScaleTiers != ScaleTiersFine {
+		t.Fatalf("empty override clobbered base: %+v", inherited)
+	}
+	followed := inherited.Merge(ReportPreferences{
+		LatencyColor: " FOLLOW ",
+		SpeedColor:   MonoColorFollow,
+		ScaleTiers:   ScaleTiersStandard,
+	})
+	if followed.LatencyColor != MonoColorFollow || followed.SpeedColor != MonoColorFollow || followed.ScaleTiers != ScaleTiersStandard {
+		t.Fatalf("explicit follow override failed: %+v", followed)
+	}
+	ignoredBad := base.Merge(ReportPreferences{
+		LatencyColor: "violet",
+		SpeedColor:   "amber",
+		ScaleTiers:   6,
+	})
+	if ignoredBad.LatencyColor != MonoColorEmerald || ignoredBad.SpeedColor != MonoColorRose || ignoredBad.ScaleTiers != ScaleTiersFine {
+		t.Fatalf("invalid override clobbered base: %+v", ignoredBad)
 	}
 }

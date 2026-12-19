@@ -772,18 +772,24 @@ func TestUnifiedPacketLossSemantics(t *testing.T) {
 	for _, theme := range model.ReportThemes() {
 		pal := paletteFor(theme)
 		for _, tc := range []struct {
-			pct      float64
-			wantTone color.RGBA
-			wantBg   color.RGBA
+			pct        float64
+			wantBucket int
+			wantBg     color.RGBA
 		}{
-			{0, pal.success, pal.badgeSuccess.bg},
-			{10, pal.partial, pal.badgePartial.bg},
-			{49.9, pal.partial, pal.badgePartial.bg},
-			{50, pal.failure, pal.badgeFailure.bg},
-			{100, pal.failure, pal.badgeFailure.bg},
+			{0, 0, pal.badgeSuccess.bg},
+			{0.5, 1, pal.badgePartial.bg},
+			{1.0, 1, pal.badgePartial.bg},
+			{3.0, 2, pal.badgeRestricted.bg},
+			{5.0, 2, pal.badgeRestricted.bg},
+			{8.0, 3, pal.badgeFailure.bg},
+			{50.0, 3, pal.badgeFailure.bg},
+			{100.0, 3, pal.badgeFailure.bg},
 		} {
-			if got := pal.lossTone(tc.pct); got != tc.wantTone {
-				t.Errorf("theme=%s lossTone(%.1f) = %v, want %v", theme, tc.pct, got, tc.wantTone)
+			if got := LossBucket(tc.pct); got != tc.wantBucket {
+				t.Errorf("theme=%s LossBucket(%.1f) = %d, want %d", theme, tc.pct, got, tc.wantBucket)
+			}
+			if got := pal.lossTone(tc.pct); got != pal.grading.lossScale[tc.wantBucket] {
+				t.Errorf("theme=%s lossTone(%.1f) = %v, want %v", theme, tc.pct, got, pal.grading.lossScale[tc.wantBucket])
 			}
 			bg, _, _ := pal.metricBadge(model.MetricView{
 				ItemID: "latency.loss", Status: model.StatusSuccess, HasValue: true, Value: tc.pct,

@@ -950,10 +950,8 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 					}
 					if ok {
 						hc := pal.speedHeatCell(valMbps)
-						if hc.bg != pal.surface || r%2 == 1 {
-							if pal.grading.tintCells || pal.style == model.ReportStyleMinimal {
-								c.rect(cellX, ry, cellW, rowFillH, hc.bg)
-							}
+						if hc.bg != pal.surface && (pal.grading.tintCells || pal.style == model.ReportStyleMinimal) {
+							c.rect(cellX, ry, cellW, rowFillH, hc.bg)
 						}
 						wt := weightSemiBold
 						if i < len(p.colMaxBW) && p.colBWCount[i] >= 2 && p.colMaxBW[i] > 0 && valMbps >= p.colMaxBW[i]*0.999 {
@@ -987,13 +985,13 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 					}
 				} else if m.Status == model.StatusSuccess && m.HasValue && m.Unit == model.UnitMillisecond {
 					hc := pal.latencyHeatCell(m.Value)
-					if pal.grading.tintCells || pal.style == model.ReportStyleMinimal {
+					if hc.bg != pal.surface && (pal.grading.tintCells || pal.style == model.ReportStyleMinimal) {
 						c.rect(cellX, ry, cellW, rowFillH, hc.bg)
 					}
 					drawMatrixCellLines(c, face, cellX, cellW, ry, mr.h, mr.cells[i], 12, weightSemiBold, hc.fg)
 				} else if m.Status == model.StatusSuccess && m.HasValue && m.ItemID == "latency.loss" {
 					hc := pal.lossHeatCell(m.Value)
-					if pal.grading.tintCells || pal.style == model.ReportStyleMinimal {
+					if hc.bg != pal.surface && (pal.grading.tintCells || pal.style == model.ReportStyleMinimal) {
 						c.rect(cellX, ry, cellW, rowFillH, hc.bg)
 					}
 					drawMatrixCellLines(c, face, cellX, cellW, ry, mr.h, mr.cells[i], 12, weightSemiBold, hc.fg)

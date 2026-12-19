@@ -350,14 +350,14 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 			} else if m.Unit == model.UnitMillisecond && m.HasValue {
 				hc := pal.latencyHeatCell(m.Value)
 				tone = hc.fg
-				if pal.grading.tintCells || pal.style == model.ReportStyleMinimal {
+				if hc.bg != pal.surface && (pal.grading.tintCells || pal.style == model.ReportStyleMinimal) {
 					cellBg = hc.bg
 					hasFill = true
 				}
 			} else if m.ItemID == "latency.loss" && m.HasValue {
 				hc := pal.lossHeatCell(m.Value)
 				tone = hc.fg
-				if pal.grading.tintCells || pal.style == model.ReportStyleMinimal {
+				if hc.bg != pal.surface && (pal.grading.tintCells || pal.style == model.ReportStyleMinimal) {
 					cellBg = hc.bg
 					hasFill = true
 				}

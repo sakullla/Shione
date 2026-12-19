@@ -171,6 +171,21 @@ const (
 	ColorPresetHighContrast = "high_contrast"
 	ColorPresetOceanGrad    = "ocean_grad"
 
+	MonoColorFollow  = "follow"
+	MonoColorEmerald = "emerald"
+	MonoColorTeal    = "teal"
+	MonoColorSky     = "sky"
+	MonoColorViolet  = "violet"
+	MonoColorAmber   = "amber"
+	MonoColorOrange  = "orange"
+	MonoColorRose    = "rose"
+
+	ScaleTiersStandard = 7
+	ScaleTiersFine     = 9
+
+	MinCustomThresholds = 2
+	MaxCustomThresholds = 8
+
 	DefaultWatermarkOpacity = 10
 	MaxWatermarkOpacity     = 35
 )
@@ -358,6 +373,119 @@ func NormalizeReportColorPreset(preset string) string {
 	}
 }
 
+// ReportLatencyColors returns all supported latency monochrome override choices
+// in canonical order (including "follow").
+func ReportLatencyColors() []string {
+	return []string{
+		MonoColorFollow,
+		MonoColorEmerald,
+		MonoColorTeal,
+		MonoColorSky,
+		MonoColorAmber,
+		MonoColorOrange,
+		MonoColorRose,
+	}
+}
+
+// ValidReportLatencyColor reports whether color is empty (unset/inherit),
+// "follow" (explicitly inherit active preset), or one of the supported latency
+// monochrome chip identifiers.
+func ValidReportLatencyColor(c string) bool {
+	switch strings.ToLower(strings.TrimSpace(c)) {
+	case "", MonoColorFollow, MonoColorEmerald, MonoColorTeal, MonoColorSky, MonoColorAmber, MonoColorOrange, MonoColorRose:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeReportLatencyColor normalizes a latency monochrome color choice to
+// a canonical identifier, safely defaulting empty or unsupported values to "follow".
+func NormalizeReportLatencyColor(c string) string {
+	switch strings.ToLower(strings.TrimSpace(c)) {
+	case MonoColorEmerald:
+		return MonoColorEmerald
+	case MonoColorTeal:
+		return MonoColorTeal
+	case MonoColorSky:
+		return MonoColorSky
+	case MonoColorAmber:
+		return MonoColorAmber
+	case MonoColorOrange:
+		return MonoColorOrange
+	case MonoColorRose:
+		return MonoColorRose
+	default:
+		return MonoColorFollow
+	}
+}
+
+// ReportSpeedColors returns all supported speed monochrome override choices in
+// canonical order (including "follow").
+func ReportSpeedColors() []string {
+	return []string{
+		MonoColorFollow,
+		MonoColorEmerald,
+		MonoColorTeal,
+		MonoColorSky,
+		MonoColorViolet,
+		MonoColorOrange,
+		MonoColorRose,
+	}
+}
+
+// ValidReportSpeedColor reports whether color is empty (unset/inherit),
+// "follow" (explicitly inherit active preset), or one of the supported speed
+// monochrome chip identifiers.
+func ValidReportSpeedColor(c string) bool {
+	switch strings.ToLower(strings.TrimSpace(c)) {
+	case "", MonoColorFollow, MonoColorEmerald, MonoColorTeal, MonoColorSky, MonoColorViolet, MonoColorOrange, MonoColorRose:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeReportSpeedColor normalizes a speed monochrome color choice to a
+// canonical identifier, safely defaulting empty or unsupported values to "follow".
+func NormalizeReportSpeedColor(c string) string {
+	switch strings.ToLower(strings.TrimSpace(c)) {
+	case MonoColorEmerald:
+		return MonoColorEmerald
+	case MonoColorTeal:
+		return MonoColorTeal
+	case MonoColorSky:
+		return MonoColorSky
+	case MonoColorViolet:
+		return MonoColorViolet
+	case MonoColorOrange:
+		return MonoColorOrange
+	case MonoColorRose:
+		return MonoColorRose
+	default:
+		return MonoColorFollow
+	}
+}
+
+// ReportScaleTiers returns all supported built-in color grading tier counts.
+func ReportScaleTiers() []int {
+	return []int{ScaleTiersStandard, ScaleTiersFine}
+}
+
+// ValidScaleTiers reports whether tiers is 0 (unset/inherit), 7 (standard), or 9 (fine).
+func ValidScaleTiers(tiers int) bool {
+	return tiers == 0 || tiers == ScaleTiersStandard || tiers == ScaleTiersFine
+}
+
+// NormalizeScaleTiers normalizes a built-in tier count to 7 or 9, safely
+// defaulting empty or unsupported values to 7 (standard).
+func NormalizeScaleTiers(tiers int) int {
+	if tiers == ScaleTiersFine {
+		return ScaleTiersFine
+	}
+	return ScaleTiersStandard
+}
+
 // ReportPreferences holds cross-client PNG/view report appearance preferences.
 // Zero/nil fields mean "inherit from lower-priority defaults".
 // For HideColumns, nil means unset/inherit whereas a non-nil empty slice
@@ -380,6 +508,9 @@ type ReportPreferences struct {
 	WatermarkText     string    `json:"watermark_text,omitempty"`
 	WatermarkOpacity  int       `json:"watermark_opacity,omitempty"`
 	ColorPreset       string    `json:"color_preset,omitempty"`
+	LatencyColor      string    `json:"latency_color,omitempty"`
+	SpeedColor        string    `json:"speed_color,omitempty"`
+	ScaleTiers        int       `json:"scale_tiers,omitempty"`
 	LatencyThresholds []int     `json:"latency_thresholds,omitempty"`
 	SpeedThresholds   []float64 `json:"speed_thresholds,omitempty"`
 }
@@ -402,6 +533,9 @@ type reportPreferencesJSON struct {
 	WatermarkText     string    `json:"watermark_text,omitempty"`
 	WatermarkOpacity  int       `json:"watermark_opacity,omitempty"`
 	ColorPreset       string    `json:"color_preset,omitempty"`
+	LatencyColor      string    `json:"latency_color,omitempty"`
+	SpeedColor        string    `json:"speed_color,omitempty"`
+	ScaleTiers        int       `json:"scale_tiers,omitempty"`
 	LatencyThresholds []int     `json:"latency_thresholds,omitempty"`
 	SpeedThresholds   []float64 `json:"speed_thresholds,omitempty"`
 }
@@ -426,6 +560,9 @@ func (p ReportPreferences) MarshalJSON() ([]byte, error) {
 		WatermarkText:     p.WatermarkText,
 		WatermarkOpacity:  p.WatermarkOpacity,
 		ColorPreset:       p.ColorPreset,
+		LatencyColor:      p.LatencyColor,
+		SpeedColor:        p.SpeedColor,
+		ScaleTiers:        p.ScaleTiers,
 		LatencyThresholds: p.LatencyThresholds,
 		SpeedThresholds:   p.SpeedThresholds,
 	}
@@ -462,6 +599,9 @@ func (p *ReportPreferences) UnmarshalJSON(data []byte) error {
 	p.WatermarkText = wire.WatermarkText
 	p.WatermarkOpacity = wire.WatermarkOpacity
 	p.ColorPreset = wire.ColorPreset
+	p.LatencyColor = wire.LatencyColor
+	p.SpeedColor = wire.SpeedColor
+	p.ScaleTiers = wire.ScaleTiers
 	p.LatencyThresholds = wire.LatencyThresholds
 	p.SpeedThresholds = wire.SpeedThresholds
 	if wire.HideColumns == nil || *wire.HideColumns == nil {
@@ -492,6 +632,9 @@ func (p ReportPreferences) IsEmpty() bool {
 		strings.TrimSpace(p.WatermarkText) == "" &&
 		p.WatermarkOpacity == 0 &&
 		strings.TrimSpace(p.ColorPreset) == "" &&
+		strings.TrimSpace(p.LatencyColor) == "" &&
+		strings.TrimSpace(p.SpeedColor) == "" &&
+		p.ScaleTiers == 0 &&
 		len(p.LatencyThresholds) == 0 &&
 		len(p.SpeedThresholds) == 0
 }
@@ -569,9 +712,18 @@ func (p ReportPreferences) Validate() error {
 	if !ValidReportColorPreset(p.ColorPreset) {
 		return fmt.Errorf("color_preset: must be default, vivid, high_contrast, or ocean_grad")
 	}
+	if !ValidReportLatencyColor(p.LatencyColor) {
+		return fmt.Errorf("latency_color: must be follow, emerald, teal, sky, amber, orange, or rose")
+	}
+	if !ValidReportSpeedColor(p.SpeedColor) {
+		return fmt.Errorf("speed_color: must be follow, emerald, teal, sky, violet, orange, or rose")
+	}
+	if !ValidScaleTiers(p.ScaleTiers) {
+		return fmt.Errorf("scale_tiers: must be 7 or 9")
+	}
 	if len(p.LatencyThresholds) > 0 {
-		if len(p.LatencyThresholds) < 2 || len(p.LatencyThresholds) > 5 {
-			return fmt.Errorf("latency_thresholds: must contain between 2 and 5 values")
+		if len(p.LatencyThresholds) < MinCustomThresholds || len(p.LatencyThresholds) > MaxCustomThresholds {
+			return fmt.Errorf("latency_thresholds: must contain between %d and %d values", MinCustomThresholds, MaxCustomThresholds)
 		}
 		for i, v := range p.LatencyThresholds {
 			if v <= 0 || v > 60000 {
@@ -583,8 +735,8 @@ func (p ReportPreferences) Validate() error {
 		}
 	}
 	if len(p.SpeedThresholds) > 0 {
-		if len(p.SpeedThresholds) < 2 || len(p.SpeedThresholds) > 5 {
-			return fmt.Errorf("speed_thresholds: must contain between 2 and 5 values")
+		if len(p.SpeedThresholds) < MinCustomThresholds || len(p.SpeedThresholds) > MaxCustomThresholds {
+			return fmt.Errorf("speed_thresholds: must contain between %d and %d values", MinCustomThresholds, MaxCustomThresholds)
 		}
 		for i, v := range p.SpeedThresholds {
 			if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v > 100000 {
@@ -622,6 +774,8 @@ func (p ReportPreferences) Normalized() ReportPreferences {
 	out.ViewMode = strings.ToLower(strings.TrimSpace(out.ViewMode))
 	out.WatermarkText = strings.TrimSpace(out.WatermarkText)
 	out.ColorPreset = strings.ToLower(strings.TrimSpace(out.ColorPreset))
+	out.LatencyColor = strings.ToLower(strings.TrimSpace(out.LatencyColor))
+	out.SpeedColor = strings.ToLower(strings.TrimSpace(out.SpeedColor))
 	if out.HideColumns != nil {
 		clean := make([]string, 0, len(out.HideColumns))
 		seen := make(map[string]struct{}, len(out.HideColumns))
@@ -700,6 +854,15 @@ func (p ReportPreferences) Merge(override ReportPreferences) ReportPreferences {
 	}
 	if ov.ColorPreset != "" && ValidReportColorPreset(ov.ColorPreset) {
 		out.ColorPreset = ov.ColorPreset
+	}
+	if ov.LatencyColor != "" && ValidReportLatencyColor(ov.LatencyColor) {
+		out.LatencyColor = ov.LatencyColor
+	}
+	if ov.SpeedColor != "" && ValidReportSpeedColor(ov.SpeedColor) {
+		out.SpeedColor = ov.SpeedColor
+	}
+	if ov.ScaleTiers != 0 && ValidScaleTiers(ov.ScaleTiers) {
+		out.ScaleTiers = ov.ScaleTiers
 	}
 	if len(ov.LatencyThresholds) > 0 {
 		out.LatencyThresholds = append([]int(nil), ov.LatencyThresholds...)

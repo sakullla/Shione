@@ -2,7 +2,6 @@ package report
 
 import (
 	"image/color"
-	"math"
 	"strings"
 
 	"github.com/tideecho/tideecho/internal/model"
@@ -29,6 +28,7 @@ type heatCell struct {
 // elevation, accent, and semantic badge colors so rendering has zero mutable
 // package globals.
 type reportPalette struct {
+	theme string
 	dark  bool
 	style string
 
@@ -99,25 +99,32 @@ type reportPalette struct {
 type colorGrading struct {
 	preset            string
 	style             string
+	latencyColor      string
+	speedColor        string
+	scaleTiers        int
 	latencyThresholds []int
 	speedThresholds   []float64
 	latencyScale      []color.RGBA
 	speedScale        []color.RGBA
+	lossScale         []color.RGBA
+	rateScale         []color.RGBA
 	latencyCells      []heatCell
 	speedCells        []heatCell
+	lossCells         []heatCell
 	tintCells         bool
 	speedEnabled      bool
 }
 
 var (
-	defaultBaselineLatencyThresholds = []int{100, 200, 350, 600}
-	defaultPresetLatencyThresholds   = []int{100, 200, 350, 600}
-	defaultPresetSpeedThresholds     = []float64{10, 50, 150, 300, 600}
+	defaultBaselineLatencyThresholds = DefaultLatencyThresholds7
+	defaultPresetLatencyThresholds   = DefaultLatencyThresholds7
+	defaultPresetSpeedThresholds     = DefaultSpeedThresholds7
 )
 
 func paletteFor(theme string) reportPalette {
+	t := model.NormalizeReportTheme(theme)
 	var p reportPalette
-	switch model.NormalizeReportTheme(theme) {
+	switch t {
 	case model.ReportThemeDark:
 		p = darkPalette()
 	case model.ReportThemeOcean:
@@ -127,12 +134,18 @@ func paletteFor(theme string) reportPalette {
 	default:
 		p = lightPalette()
 	}
-	return p.withStyleAndGrading(model.ReportStyleModern, model.ColorPresetDefault, nil, nil)
+	return p.withColorScaleSpec(ColorScaleSpec{
+		Theme:      t,
+		Style:      model.ReportStyleModern,
+		Preset:     model.ColorPresetDefault,
+		ScaleTiers: model.ScaleTiersStandard,
+	})
 }
 
 func paletteForOptions(opts Options) reportPalette {
+	t := model.NormalizeReportTheme(opts.effectiveTheme())
 	var p reportPalette
-	switch model.NormalizeReportTheme(opts.effectiveTheme()) {
+	switch t {
 	case model.ReportThemeDark:
 		p = darkPalette()
 	case model.ReportThemeOcean:
@@ -142,12 +155,16 @@ func paletteForOptions(opts Options) reportPalette {
 	default:
 		p = lightPalette()
 	}
-	return p.withStyleAndGrading(
-		opts.effectiveStyle(),
-		opts.effectiveColorPreset(),
-		opts.effectiveLatencyThresholds(),
-		opts.effectiveSpeedThresholds(),
-	)
+	return p.withColorScaleSpec(ColorScaleSpec{
+		Theme:             t,
+		Style:             opts.effectiveStyle(),
+		Preset:            opts.effectiveColorPreset(),
+		LatencyColor:      opts.effectiveLatencyColor(),
+		SpeedColor:        opts.effectiveSpeedColor(),
+		ScaleTiers:        opts.effectiveScaleTiers(),
+		LatencyThresholds: opts.effectiveLatencyThresholds(),
+		SpeedThresholds:   opts.effectiveSpeedThresholds(),
+	})
 }
 
 func (p reportPalette) withColorGrading(preset string, customLatency []int, customSpeed []float64) reportPalette {
@@ -159,12 +176,40 @@ func (p reportPalette) withColorGrading(preset string, customLatency []int, cust
 }
 
 func (p reportPalette) withStyleAndGrading(style, preset string, customLatency []int, customSpeed []float64) reportPalette {
-	style = model.NormalizeReportStyle(style)
-	preset = model.NormalizeReportColorPreset(preset)
-	p.style = style
+	theme := p.theme
+	if theme == "" {
+		if p.dark {
+			theme = model.ReportThemeDark
+		} else {
+			theme = model.ReportThemeLight
+		}
+	}
+	return p.withColorScaleSpec(ColorScaleSpec{
+		Theme:             theme,
+		Style:             style,
+		Preset:            preset,
+		ScaleTiers:        model.ScaleTiersStandard,
+		LatencyThresholds: customLatency,
+		SpeedThresholds:   customSpeed,
+	})
+}
+
+func (p reportPalette) withColorScaleSpec(spec ColorScaleSpec) reportPalette {
+	if spec.Theme == "" {
+		if p.theme != "" {
+			spec.Theme = p.theme
+		} else if p.dark {
+			spec.Theme = model.ReportThemeDark
+		} else {
+			spec.Theme = model.ReportThemeLight
+		}
+	}
+	resolved := ResolveColorScales(spec)
+	p.theme = resolved.Theme
+	p.style = resolved.Style
 
 	// Style-aware gridlines, header, and footer chrome tokens.
-	switch style {
+	switch resolved.Style {
 	case model.ReportStyleClassic:
 		if p.dark {
 			p.gridH = p.borderStrong
@@ -174,6 +219,10 @@ func (p reportPalette) withStyleAndGrading(style, preset string, customLatency [
 		} else {
 			p.gridH = color.RGBA{0xd0, 0xd7, 0xe2, 0xff}
 			p.gridV = color.RGBA{0xd0, 0xd7, 0xe2, 0xff}
+			if p.theme == model.ReportThemePaper {
+				p.gridH = p.borderStrong
+				p.gridV = p.borderStrong
+			}
 			p.headerBg = blendRGBA(p.surfaceSubtle, p.border, 0.35)
 			p.footerBg = blendRGBA(p.surfaceSubtle, p.border, 0.22)
 		}
@@ -190,15 +239,20 @@ func (p reportPalette) withStyleAndGrading(style, preset string, customLatency [
 	}
 
 	g := colorGrading{
-		preset:            preset,
-		style:             style,
-		latencyThresholds: defaultPresetLatencyThresholds,
-		speedThresholds:   defaultPresetSpeedThresholds,
-		tintCells:         style != model.ReportStyleMinimal && preset != model.ColorPresetHighContrast,
+		preset:            resolved.Preset,
+		style:             resolved.Style,
+		latencyColor:      resolved.LatencyColor,
+		speedColor:        resolved.SpeedColor,
+		scaleTiers:        resolved.ScaleTiers,
+		latencyThresholds: resolved.LatencyThresholds,
+		speedThresholds:   resolved.SpeedThresholds,
+		latencyCells:      resolved.LatencyCells,
+		speedCells:        resolved.SpeedCells,
+		lossCells:         resolved.LossCells,
+		rateScale:         resolved.RateTones,
+		tintCells:         resolved.TintCells,
 		speedEnabled:      true,
 	}
-
-	g.latencyCells, g.speedCells = buildHeatScales(p, style, preset)
 	g.latencyScale = make([]color.RGBA, len(g.latencyCells))
 	for i, c := range g.latencyCells {
 		g.latencyScale[i] = c.fg
@@ -207,225 +261,12 @@ func (p reportPalette) withStyleAndGrading(style, preset string, customLatency [
 	for i, c := range g.speedCells {
 		g.speedScale[i] = c.fg
 	}
-
-	if len(customLatency) >= 2 && len(customLatency) <= 5 {
-		g.latencyThresholds = append([]int(nil), customLatency...)
-	}
-	if len(customSpeed) >= 2 && len(customSpeed) <= 5 {
-		g.speedThresholds = append([]float64(nil), customSpeed...)
-		g.speedEnabled = true
+	g.lossScale = make([]color.RGBA, len(g.lossCells))
+	for i, c := range g.lossCells {
+		g.lossScale[i] = c.fg
 	}
 	p.grading = g
 	return p
-}
-
-func buildHeatScales(p reportPalette, style, preset string) (lat []heatCell, spd []heatCell) {
-	// High-contrast preset prioritizes >= 6.5:1 foreground contrast across all styles.
-	if preset == model.ColorPresetHighContrast {
-		if p.dark {
-			lat = []heatCell{
-				{bg: p.surface, fg: color.RGBA{0x6e, 0xe7, 0xb7, 0xff}, bar: color.RGBA{0x34, 0xd3, 0x99, 0xff}, barTop: color.RGBA{0xa7, 0xf3, 0xd0, 0xff}},
-				{bg: p.surface, fg: color.RGBA{0x7d, 0xd3, 0xfc, 0xff}, bar: color.RGBA{0x38, 0xbd, 0xf8, 0xff}, barTop: color.RGBA{0xba, 0xe6, 0xfd, 0xff}},
-				{bg: p.surface, fg: color.RGBA{0xd9, 0xf9, 0x9d, 0xff}, bar: color.RGBA{0xa3, 0xe6, 0x35, 0xff}, barTop: color.RGBA{0xec, 0xfc, 0xcb, 0xff}},
-				{bg: p.surface, fg: color.RGBA{0xfd, 0xe0, 0x47, 0xff}, bar: color.RGBA{0xfa, 0xcc, 0x15, 0xff}, barTop: color.RGBA{0xfe, 0xf0, 0x8a, 0xff}},
-				{bg: p.surface, fg: color.RGBA{0xfd, 0xba, 0x74, 0xff}, bar: color.RGBA{0xfb, 0x92, 0x3c, 0xff}, barTop: color.RGBA{0xfe, 0xd7, 0xaa, 0xff}},
-				{bg: p.surface, fg: color.RGBA{0xfd, 0xa4, 0xaf, 0xff}, bar: color.RGBA{0xfb, 0x71, 0x85, 0xff}, barTop: color.RGBA{0xfe, 0xcd, 0xd3, 0xff}},
-			}
-			spd = []heatCell{
-				{bg: p.surface, fg: color.RGBA{0xcb, 0xd5, 0xe1, 0xff}, bar: color.RGBA{0x94, 0xa3, 0xb8, 0xff}, barTop: color.RGBA{0xcb, 0xd5, 0xe1, 0xff}},
-				{bg: p.surface, fg: color.RGBA{0x7d, 0xd3, 0xfc, 0xff}, bar: color.RGBA{0x38, 0xbd, 0xf8, 0xff}, barTop: color.RGBA{0xba, 0xe6, 0xfd, 0xff}},
-				{bg: p.surface, fg: color.RGBA{0x6e, 0xe7, 0xb7, 0xff}, bar: color.RGBA{0x34, 0xd3, 0x99, 0xff}, barTop: color.RGBA{0xa7, 0xf3, 0xd0, 0xff}},
-				{bg: p.surface, fg: color.RGBA{0xfd, 0xe0, 0x47, 0xff}, bar: color.RGBA{0xfb, 0xbf, 0x24, 0xff}, barTop: color.RGBA{0xfe, 0xf0, 0x8a, 0xff}},
-				{bg: p.surface, fg: color.RGBA{0xfd, 0xba, 0x74, 0xff}, bar: color.RGBA{0xfb, 0x92, 0x3c, 0xff}, barTop: color.RGBA{0xfe, 0xd7, 0xaa, 0xff}},
-				{bg: p.surface, fg: color.RGBA{0xf9, 0xa8, 0xd4, 0xff}, bar: color.RGBA{0xf4, 0x72, 0xb6, 0xff}, barTop: color.RGBA{0xfb, 0xcf, 0xe8, 0xff}},
-			}
-		} else {
-			lat = []heatCell{
-				{bg: p.surface, fg: color.RGBA{0x06, 0x5f, 0x46, 0xff}, bar: color.RGBA{0x05, 0x96, 0x69, 0xff}, barTop: color.RGBA{0x04, 0x78, 0x57, 0xff}},
-				{bg: p.surface, fg: color.RGBA{0x07, 0x59, 0x85, 0xff}, bar: color.RGBA{0x02, 0x84, 0xc7, 0xff}, barTop: color.RGBA{0x03, 0x69, 0xa1, 0xff}},
-				{bg: p.surface, fg: color.RGBA{0x3f, 0x62, 0x12, 0xff}, bar: color.RGBA{0x65, 0xa3, 0x0d, 0xff}, barTop: color.RGBA{0x4d, 0x7c, 0x0f, 0xff}},
-				{bg: p.surface, fg: color.RGBA{0x85, 0x4d, 0x0e, 0xff}, bar: color.RGBA{0xd9, 0x77, 0x06, 0xff}, barTop: color.RGBA{0xb4, 0x53, 0x09, 0xff}},
-				{bg: p.surface, fg: color.RGBA{0x9a, 0x34, 0x12, 0xff}, bar: color.RGBA{0xea, 0x58, 0x0c, 0xff}, barTop: color.RGBA{0xc2, 0x41, 0x0c, 0xff}},
-				{bg: p.surface, fg: color.RGBA{0x9f, 0x12, 0x39, 0xff}, bar: color.RGBA{0xe1, 0x1d, 0x48, 0xff}, barTop: color.RGBA{0xbe, 0x12, 0x3c, 0xff}},
-			}
-			spd = []heatCell{
-				{bg: p.surface, fg: color.RGBA{0x33, 0x41, 0x55, 0xff}, bar: color.RGBA{0x64, 0x74, 0x8b, 0xff}, barTop: color.RGBA{0x47, 0x55, 0x69, 0xff}},
-				{bg: p.surface, fg: color.RGBA{0x07, 0x59, 0x85, 0xff}, bar: color.RGBA{0x02, 0x84, 0xc7, 0xff}, barTop: color.RGBA{0x03, 0x69, 0xa1, 0xff}},
-				{bg: p.surface, fg: color.RGBA{0x06, 0x5f, 0x46, 0xff}, bar: color.RGBA{0x05, 0x96, 0x69, 0xff}, barTop: color.RGBA{0x04, 0x78, 0x57, 0xff}},
-				{bg: p.surface, fg: color.RGBA{0x85, 0x4d, 0x0e, 0xff}, bar: color.RGBA{0xd9, 0x77, 0x06, 0xff}, barTop: color.RGBA{0xb4, 0x53, 0x09, 0xff}},
-				{bg: p.surface, fg: color.RGBA{0x9a, 0x34, 0x12, 0xff}, bar: color.RGBA{0xea, 0x58, 0x0c, 0xff}, barTop: color.RGBA{0xc2, 0x41, 0x0c, 0xff}},
-				{bg: p.surface, fg: color.RGBA{0x88, 0x13, 0x37, 0xff}, bar: color.RGBA{0xe1, 0x1d, 0x48, 0xff}, barTop: color.RGBA{0x9f, 0x12, 0x39, 0xff}},
-			}
-		}
-		return lat, spd
-	}
-
-	// Ocean gradient preset: cool oceanic cyan -> seafoam -> sky -> azure -> indigo.
-	if preset == model.ColorPresetOceanGrad {
-		if p.dark {
-			lat = []heatCell{
-				{bg: color.RGBA{0x07, 0x33, 0x3a, 0xff}, fg: color.RGBA{0x67, 0xe8, 0xf9, 0xff}, bar: color.RGBA{0x22, 0xd3, 0xee, 0xff}, barTop: color.RGBA{0xa5, 0xf3, 0xfc, 0xff}},
-				{bg: color.RGBA{0x08, 0x34, 0x30, 0xff}, fg: color.RGBA{0x5e, 0xea, 0xd4, 0xff}, bar: color.RGBA{0x2d, 0xd4, 0xbf, 0xff}, barTop: color.RGBA{0x99, 0xf6, 0xe4, 0xff}},
-				{bg: color.RGBA{0x0b, 0x2c, 0x48, 0xff}, fg: color.RGBA{0x7d, 0xd3, 0xfc, 0xff}, bar: color.RGBA{0x38, 0xbd, 0xf8, 0xff}, barTop: color.RGBA{0xba, 0xe6, 0xfd, 0xff}},
-				{bg: color.RGBA{0x33, 0x26, 0x0a, 0xff}, fg: color.RGBA{0xfd, 0xe0, 0x47, 0xff}, bar: color.RGBA{0xfc, 0xd3, 0x4d, 0xff}, barTop: color.RGBA{0xfe, 0xf0, 0x8a, 0xff}},
-				{bg: color.RGBA{0x3b, 0x1e, 0x0d, 0xff}, fg: color.RGBA{0xfd, 0xba, 0x74, 0xff}, bar: color.RGBA{0xfb, 0x92, 0x3c, 0xff}, barTop: color.RGBA{0xfe, 0xd7, 0xaa, 0xff}},
-				{bg: color.RGBA{0x3c, 0x13, 0x22, 0xff}, fg: color.RGBA{0xfd, 0xa4, 0xaf, 0xff}, bar: color.RGBA{0xfb, 0x71, 0x85, 0xff}, barTop: color.RGBA{0xfe, 0xcd, 0xd3, 0xff}},
-			}
-			spd = []heatCell{
-				{bg: color.RGBA{0x13, 0x22, 0x33, 0xff}, fg: color.RGBA{0xcb, 0xd5, 0xe1, 0xff}, bar: color.RGBA{0x64, 0x74, 0x8b, 0xff}, barTop: color.RGBA{0x94, 0xa3, 0xb8, 0xff}},
-				{bg: color.RGBA{0x07, 0x34, 0x33, 0xff}, fg: color.RGBA{0x5e, 0xea, 0xd4, 0xff}, bar: color.RGBA{0x2d, 0xd4, 0xbf, 0xff}, barTop: color.RGBA{0x99, 0xf6, 0xe4, 0xff}},
-				{bg: color.RGBA{0x07, 0x32, 0x42, 0xff}, fg: color.RGBA{0x67, 0xe8, 0xf9, 0xff}, bar: color.RGBA{0x22, 0xd3, 0xee, 0xff}, barTop: color.RGBA{0xa5, 0xf3, 0xfc, 0xff}},
-				{bg: color.RGBA{0x0b, 0x2c, 0x4a, 0xff}, fg: color.RGBA{0x7d, 0xd3, 0xfc, 0xff}, bar: color.RGBA{0x38, 0xbd, 0xf8, 0xff}, barTop: color.RGBA{0xba, 0xe6, 0xfd, 0xff}},
-				{bg: color.RGBA{0x13, 0x27, 0x52, 0xff}, fg: color.RGBA{0x93, 0xc5, 0xfd, 0xff}, bar: color.RGBA{0x60, 0xa5, 0xfa, 0xff}, barTop: color.RGBA{0xbf, 0xdb, 0xfe, 0xff}},
-				{bg: color.RGBA{0x22, 0x1e, 0x54, 0xff}, fg: color.RGBA{0xc7, 0xd2, 0xfe, 0xff}, bar: color.RGBA{0x81, 0x8c, 0xf8, 0xff}, barTop: color.RGBA{0xc7, 0xd2, 0xfe, 0xff}},
-			}
-		} else {
-			lat = []heatCell{
-				{bg: color.RGBA{0xcf, 0xfa, 0xfe, 0xff}, fg: color.RGBA{0x15, 0x5e, 0x75, 0xff}, bar: color.RGBA{0x06, 0xb6, 0xd4, 0xff}, barTop: color.RGBA{0x0e, 0x74, 0x90, 0xff}},
-				{bg: color.RGBA{0xcc, 0xfb, 0xf1, 0xff}, fg: color.RGBA{0x11, 0x5e, 0x59, 0xff}, bar: color.RGBA{0x14, 0xb8, 0xa6, 0xff}, barTop: color.RGBA{0x0f, 0x76, 0x6e, 0xff}},
-				{bg: color.RGBA{0xe0, 0xf2, 0xfe, 0xff}, fg: color.RGBA{0x07, 0x59, 0x85, 0xff}, bar: color.RGBA{0x0e, 0xa5, 0xe9, 0xff}, barTop: color.RGBA{0x03, 0x69, 0xa1, 0xff}},
-				{bg: color.RGBA{0xfe, 0xf3, 0xc7, 0xff}, fg: color.RGBA{0x85, 0x4d, 0x0e, 0xff}, bar: color.RGBA{0xf5, 0x9e, 0x0b, 0xff}, barTop: color.RGBA{0xb4, 0x53, 0x09, 0xff}},
-				{bg: color.RGBA{0xff, 0xed, 0xd5, 0xff}, fg: color.RGBA{0x9a, 0x34, 0x12, 0xff}, bar: color.RGBA{0xf9, 0x73, 0x16, 0xff}, barTop: color.RGBA{0xc2, 0x41, 0x0c, 0xff}},
-				{bg: color.RGBA{0xff, 0xe4, 0xe6, 0xff}, fg: color.RGBA{0x9f, 0x12, 0x39, 0xff}, bar: color.RGBA{0xf4, 0x3f, 0x5e, 0xff}, barTop: color.RGBA{0xbe, 0x12, 0x3c, 0xff}},
-			}
-			spd = []heatCell{
-				{bg: color.RGBA{0xf1, 0xf5, 0xf9, 0xff}, fg: color.RGBA{0x33, 0x41, 0x55, 0xff}, bar: color.RGBA{0x94, 0xa3, 0xb8, 0xff}, barTop: color.RGBA{0x64, 0x74, 0x8b, 0xff}},
-				{bg: color.RGBA{0xcc, 0xfb, 0xf1, 0xff}, fg: color.RGBA{0x11, 0x5e, 0x59, 0xff}, bar: color.RGBA{0x2d, 0xd4, 0xbf, 0xff}, barTop: color.RGBA{0x0f, 0x76, 0x6e, 0xff}},
-				{bg: color.RGBA{0xcf, 0xfa, 0xfe, 0xff}, fg: color.RGBA{0x15, 0x5e, 0x75, 0xff}, bar: color.RGBA{0x22, 0xd3, 0xee, 0xff}, barTop: color.RGBA{0x0e, 0x74, 0x90, 0xff}},
-				{bg: color.RGBA{0xe0, 0xf2, 0xfe, 0xff}, fg: color.RGBA{0x07, 0x59, 0x85, 0xff}, bar: color.RGBA{0x38, 0xbd, 0xf8, 0xff}, barTop: color.RGBA{0x03, 0x69, 0xa1, 0xff}},
-				{bg: color.RGBA{0xdb, 0xea, 0xfe, 0xff}, fg: color.RGBA{0x1e, 0x40, 0xaf, 0xff}, bar: color.RGBA{0x3b, 0x82, 0xf6, 0xff}, barTop: color.RGBA{0x1d, 0x4e, 0xd8, 0xff}},
-				{bg: color.RGBA{0xe0, 0xe7, 0xff, 0xff}, fg: color.RGBA{0x37, 0x30, 0xa3, 0xff}, bar: color.RGBA{0x63, 0x66, 0xf1, 0xff}, barTop: color.RGBA{0x43, 0x38, 0xca, 0xff}},
-			}
-		}
-		return applyStyleToHeatCells(p, style, lat, spd)
-	}
-
-	// Vivid preset: strictly monotonic cool-to-hot jewel palette (slate -> sky ->
-	// emerald -> gold -> coral orange -> vibrant violet-magenta for ultra-fast).
-	if preset == model.ColorPresetVivid {
-		if p.dark {
-			lat = []heatCell{
-				{bg: color.RGBA{0x07, 0x38, 0x29, 0xff}, fg: color.RGBA{0x6e, 0xe7, 0xb7, 0xff}, bar: color.RGBA{0x10, 0xb9, 0x81, 0xff}, barTop: color.RGBA{0x6e, 0xe7, 0xb7, 0xff}},
-				{bg: color.RGBA{0x0b, 0x2f, 0x45, 0xff}, fg: color.RGBA{0x7d, 0xd3, 0xfc, 0xff}, bar: color.RGBA{0x0e, 0xa5, 0xe9, 0xff}, barTop: color.RGBA{0xba, 0xe6, 0xfd, 0xff}},
-				{bg: color.RGBA{0x22, 0x38, 0x0e, 0xff}, fg: color.RGBA{0xd9, 0xf9, 0x9d, 0xff}, bar: color.RGBA{0x84, 0xcc, 0x16, 0xff}, barTop: color.RGBA{0xd9, 0xf9, 0x9d, 0xff}},
-				{bg: color.RGBA{0x38, 0x2c, 0x06, 0xff}, fg: color.RGBA{0xfd, 0xe0, 0x47, 0xff}, bar: color.RGBA{0xfa, 0xcc, 0x15, 0xff}, barTop: color.RGBA{0xfe, 0xf0, 0x8a, 0xff}},
-				{bg: color.RGBA{0x42, 0x1e, 0x09, 0xff}, fg: color.RGBA{0xfd, 0xba, 0x74, 0xff}, bar: color.RGBA{0xf9, 0x73, 0x16, 0xff}, barTop: color.RGBA{0xfe, 0xd7, 0xaa, 0xff}},
-				{bg: color.RGBA{0x45, 0x10, 0x22, 0xff}, fg: color.RGBA{0xfd, 0xa4, 0xaf, 0xff}, bar: color.RGBA{0xf4, 0x3f, 0x5e, 0xff}, barTop: color.RGBA{0xfe, 0xcd, 0xd3, 0xff}},
-			}
-			spd = []heatCell{
-				{bg: color.RGBA{0x1a, 0x24, 0x36, 0xff}, fg: color.RGBA{0xcb, 0xd5, 0xe1, 0xff}, bar: color.RGBA{0x94, 0xa3, 0xb8, 0xff}, barTop: color.RGBA{0xcb, 0xd5, 0xe1, 0xff}},
-				{bg: color.RGBA{0x09, 0x31, 0x4a, 0xff}, fg: color.RGBA{0x7d, 0xd3, 0xfc, 0xff}, bar: color.RGBA{0x38, 0xbd, 0xf8, 0xff}, barTop: color.RGBA{0xba, 0xe6, 0xfd, 0xff}},
-				{bg: color.RGBA{0x07, 0x3a, 0x2c, 0xff}, fg: color.RGBA{0x6e, 0xe7, 0xb7, 0xff}, bar: color.RGBA{0x10, 0xb9, 0x81, 0xff}, barTop: color.RGBA{0xa7, 0xf3, 0xd0, 0xff}},
-				{bg: color.RGBA{0x38, 0x29, 0x07, 0xff}, fg: color.RGBA{0xfd, 0xe0, 0x47, 0xff}, bar: color.RGBA{0xfb, 0xbf, 0x24, 0xff}, barTop: color.RGBA{0xfe, 0xf0, 0x8a, 0xff}},
-				{bg: color.RGBA{0x42, 0x1f, 0x0a, 0xff}, fg: color.RGBA{0xfd, 0xba, 0x74, 0xff}, bar: color.RGBA{0xf9, 0x73, 0x16, 0xff}, barTop: color.RGBA{0xfe, 0xd7, 0xaa, 0xff}},
-				{bg: color.RGBA{0x39, 0x14, 0x4f, 0xff}, fg: color.RGBA{0xf0, 0xab, 0xfc, 0xff}, bar: color.RGBA{0xd9, 0x46, 0xef, 0xff}, barTop: color.RGBA{0xf5, 0xd0, 0xfe, 0xff}},
-			}
-		} else {
-			lat = []heatCell{
-				{bg: color.RGBA{0xbb, 0xf7, 0xd0, 0xff}, fg: color.RGBA{0x06, 0x4e, 0x3b, 0xff}, bar: color.RGBA{0x10, 0xb9, 0x81, 0xff}, barTop: color.RGBA{0x04, 0x78, 0x57, 0xff}},
-				{bg: color.RGBA{0xba, 0xe6, 0xfd, 0xff}, fg: color.RGBA{0x0c, 0x4a, 0x6e, 0xff}, bar: color.RGBA{0x0e, 0xa5, 0xe9, 0xff}, barTop: color.RGBA{0x03, 0x69, 0xa1, 0xff}},
-				{bg: color.RGBA{0xd9, 0xf9, 0x9d, 0xff}, fg: color.RGBA{0x36, 0x53, 0x14, 0xff}, bar: color.RGBA{0x84, 0xcc, 0x16, 0xff}, barTop: color.RGBA{0x4d, 0x7c, 0x0f, 0xff}},
-				{bg: color.RGBA{0xfd, 0xe6, 0x8a, 0xff}, fg: color.RGBA{0x78, 0x35, 0x0f, 0xff}, bar: color.RGBA{0xf5, 0x9e, 0x0b, 0xff}, barTop: color.RGBA{0xb4, 0x53, 0x09, 0xff}},
-				{bg: color.RGBA{0xfd, 0xba, 0x74, 0xff}, fg: color.RGBA{0x7c, 0x2d, 0x12, 0xff}, bar: color.RGBA{0xf9, 0x73, 0x16, 0xff}, barTop: color.RGBA{0xc2, 0x41, 0x0c, 0xff}},
-				{bg: color.RGBA{0xfd, 0xa4, 0xaf, 0xff}, fg: color.RGBA{0x88, 0x13, 0x37, 0xff}, bar: color.RGBA{0xf4, 0x3f, 0x5e, 0xff}, barTop: color.RGBA{0xbe, 0x12, 0x3c, 0xff}},
-			}
-			spd = []heatCell{
-				{bg: color.RGBA{0xe2, 0xe8, 0xf0, 0xff}, fg: color.RGBA{0x1e, 0x29, 0x3b, 0xff}, bar: color.RGBA{0x64, 0x74, 0x8b, 0xff}, barTop: color.RGBA{0x47, 0x55, 0x69, 0xff}},
-				{bg: color.RGBA{0xd6, 0xee, 0xfe, 0xff}, fg: color.RGBA{0x0c, 0x4a, 0x6e, 0xff}, bar: color.RGBA{0x0e, 0xa5, 0xe9, 0xff}, barTop: color.RGBA{0x03, 0x69, 0xa1, 0xff}},
-				{bg: color.RGBA{0xc3, 0xf7, 0xdf, 0xff}, fg: color.RGBA{0x06, 0x4e, 0x3b, 0xff}, bar: color.RGBA{0x10, 0xb9, 0x81, 0xff}, barTop: color.RGBA{0x04, 0x78, 0x57, 0xff}},
-				{bg: color.RGBA{0xfd, 0xe6, 0x8a, 0xff}, fg: color.RGBA{0x78, 0x35, 0x0f, 0xff}, bar: color.RGBA{0xf5, 0x9e, 0x0b, 0xff}, barTop: color.RGBA{0xb4, 0x53, 0x09, 0xff}},
-				{bg: color.RGBA{0xfd, 0xba, 0x74, 0xff}, fg: color.RGBA{0x7c, 0x2d, 0x12, 0xff}, bar: color.RGBA{0xf9, 0x73, 0x16, 0xff}, barTop: color.RGBA{0xc2, 0x41, 0x0c, 0xff}},
-				{bg: color.RGBA{0xf5, 0xd0, 0xfe, 0xff}, fg: color.RGBA{0x70, 0x1a, 0x75, 0xff}, bar: color.RGBA{0xc0, 0x26, 0xd3, 0xff}, barTop: color.RGBA{0x86, 0x19, 0x8f, 0xff}},
-			}
-		}
-		return applyStyleToHeatCells(p, style, lat, spd)
-	}
-
-	// Default preset: iconic Shione heatmap palette (icy mint-emerald latency;
-	// cool slate -> sky -> emerald -> warm gold -> coral orange -> ultra-fast rose-magenta speed).
-	if p.dark {
-		lat = []heatCell{
-			{bg: color.RGBA{0x09, 0x2f, 0x2a, 0xff}, fg: color.RGBA{0x6e, 0xe7, 0xb7, 0xff}, bar: color.RGBA{0x34, 0xd3, 0x99, 0xff}, barTop: color.RGBA{0xa7, 0xf3, 0xd0, 0xff}},
-			{bg: color.RGBA{0x0b, 0x2b, 0x3f, 0xff}, fg: color.RGBA{0x7d, 0xd3, 0xfc, 0xff}, bar: color.RGBA{0x38, 0xbd, 0xf8, 0xff}, barTop: color.RGBA{0xba, 0xe6, 0xfd, 0xff}},
-			{bg: color.RGBA{0x1e, 0x33, 0x10, 0xff}, fg: color.RGBA{0xbe, 0xf2, 0x64, 0xff}, bar: color.RGBA{0x84, 0xcc, 0x16, 0xff}, barTop: color.RGBA{0xd9, 0xf9, 0x9d, 0xff}},
-			{bg: color.RGBA{0x33, 0x25, 0x09, 0xff}, fg: color.RGBA{0xfd, 0xe0, 0x47, 0xff}, bar: color.RGBA{0xfb, 0xbf, 0x24, 0xff}, barTop: color.RGBA{0xfe, 0xf0, 0x8a, 0xff}},
-			{bg: color.RGBA{0x3a, 0x1e, 0x0c, 0xff}, fg: color.RGBA{0xfd, 0xba, 0x74, 0xff}, bar: color.RGBA{0xfb, 0x92, 0x3c, 0xff}, barTop: color.RGBA{0xfe, 0xd7, 0xaa, 0xff}},
-			{bg: color.RGBA{0x3c, 0x13, 0x20, 0xff}, fg: color.RGBA{0xfd, 0xa4, 0xaf, 0xff}, bar: color.RGBA{0xfb, 0x71, 0x85, 0xff}, barTop: color.RGBA{0xfe, 0xcd, 0xd3, 0xff}},
-		}
-		spd = []heatCell{
-			{bg: color.RGBA{0x16, 0x21, 0x32, 0xff}, fg: color.RGBA{0xcb, 0xd5, 0xe1, 0xff}, bar: color.RGBA{0x64, 0x74, 0x8b, 0xff}, barTop: color.RGBA{0x94, 0xa3, 0xb8, 0xff}},
-			{bg: color.RGBA{0x0c, 0x2d, 0x44, 0xff}, fg: color.RGBA{0x7d, 0xd3, 0xfc, 0xff}, bar: color.RGBA{0x38, 0xbd, 0xf8, 0xff}, barTop: color.RGBA{0xba, 0xe6, 0xfd, 0xff}},
-			{bg: color.RGBA{0x08, 0x34, 0x29, 0xff}, fg: color.RGBA{0x6e, 0xe7, 0xb7, 0xff}, bar: color.RGBA{0x34, 0xd3, 0x99, 0xff}, barTop: color.RGBA{0xa7, 0xf3, 0xd0, 0xff}},
-			{bg: color.RGBA{0x36, 0x26, 0x09, 0xff}, fg: color.RGBA{0xfd, 0xe0, 0x47, 0xff}, bar: color.RGBA{0xfb, 0xbf, 0x24, 0xff}, barTop: color.RGBA{0xfe, 0xf0, 0x8a, 0xff}},
-			{bg: color.RGBA{0x3d, 0x20, 0x0c, 0xff}, fg: color.RGBA{0xfd, 0xba, 0x74, 0xff}, bar: color.RGBA{0xfb, 0x92, 0x3c, 0xff}, barTop: color.RGBA{0xfe, 0xd7, 0xaa, 0xff}},
-			{bg: color.RGBA{0x44, 0x13, 0x2a, 0xff}, fg: color.RGBA{0xf9, 0xa8, 0xd4, 0xff}, bar: color.RGBA{0xf4, 0x72, 0xb6, 0xff}, barTop: color.RGBA{0xfb, 0xcf, 0xe8, 0xff}},
-		}
-	} else {
-		lat = []heatCell{
-			{bg: color.RGBA{0xde, 0xf7, 0xf0, 0xff}, fg: color.RGBA{0x06, 0x5f, 0x46, 0xff}, bar: color.RGBA{0x10, 0xb9, 0x81, 0xff}, barTop: color.RGBA{0x04, 0x78, 0x57, 0xff}},
-			{bg: color.RGBA{0xe0, 0xf2, 0xfe, 0xff}, fg: color.RGBA{0x07, 0x59, 0x85, 0xff}, bar: color.RGBA{0x0e, 0xa5, 0xe9, 0xff}, barTop: color.RGBA{0x03, 0x69, 0xa1, 0xff}},
-			{bg: color.RGBA{0xec, 0xfc, 0xcb, 0xff}, fg: color.RGBA{0x3f, 0x62, 0x12, 0xff}, bar: color.RGBA{0x84, 0xcc, 0x16, 0xff}, barTop: color.RGBA{0x4d, 0x7c, 0x0f, 0xff}},
-			{bg: color.RGBA{0xfe, 0xf3, 0xc7, 0xff}, fg: color.RGBA{0x85, 0x4d, 0x0e, 0xff}, bar: color.RGBA{0xf5, 0x9e, 0x0b, 0xff}, barTop: color.RGBA{0xb4, 0x53, 0x09, 0xff}},
-			{bg: color.RGBA{0xff, 0xed, 0xd5, 0xff}, fg: color.RGBA{0x9a, 0x34, 0x12, 0xff}, bar: color.RGBA{0xf9, 0x73, 0x16, 0xff}, barTop: color.RGBA{0xc2, 0x41, 0x0c, 0xff}},
-			{bg: color.RGBA{0xff, 0xe4, 0xe6, 0xff}, fg: color.RGBA{0x9f, 0x12, 0x39, 0xff}, bar: color.RGBA{0xf4, 0x3f, 0x5e, 0xff}, barTop: color.RGBA{0xbe, 0x12, 0x3c, 0xff}},
-		}
-		spd = []heatCell{
-			{bg: color.RGBA{0xee, 0xf2, 0xf6, 0xff}, fg: color.RGBA{0x33, 0x41, 0x55, 0xff}, bar: color.RGBA{0x94, 0xa3, 0xb8, 0xff}, barTop: color.RGBA{0x64, 0x74, 0x8b, 0xff}},
-			{bg: color.RGBA{0xdf, 0xf2, 0xfe, 0xff}, fg: color.RGBA{0x07, 0x59, 0x85, 0xff}, bar: color.RGBA{0x38, 0xbd, 0xf8, 0xff}, barTop: color.RGBA{0x02, 0x84, 0xc7, 0xff}},
-			{bg: color.RGBA{0xd1, 0xfa, 0xe5, 0xff}, fg: color.RGBA{0x06, 0x5f, 0x46, 0xff}, bar: color.RGBA{0x34, 0xd3, 0x99, 0xff}, barTop: color.RGBA{0x05, 0x96, 0x69, 0xff}},
-			{bg: color.RGBA{0xfe, 0xf0, 0x8a, 0xff}, fg: color.RGBA{0x71, 0x3f, 0x12, 0xff}, bar: color.RGBA{0xfb, 0xbf, 0x24, 0xff}, barTop: color.RGBA{0xd9, 0x77, 0x06, 0xff}},
-			{bg: color.RGBA{0xfe, 0xd7, 0xaa, 0xff}, fg: color.RGBA{0x7c, 0x2d, 0x12, 0xff}, bar: color.RGBA{0xfb, 0x92, 0x3c, 0xff}, barTop: color.RGBA{0xea, 0x58, 0x0c, 0xff}},
-			{bg: color.RGBA{0xfe, 0xc3, 0xd2, 0xff}, fg: color.RGBA{0x88, 0x13, 0x37, 0xff}, bar: color.RGBA{0xf4, 0x3f, 0x6e, 0xff}, barTop: color.RGBA{0xc8, 0x1e, 0x4b, 0xff}},
-		}
-	}
-	return applyStyleToHeatCells(p, style, lat, spd)
-}
-
-func applyStyleToHeatCells(p reportPalette, style string, lat, spd []heatCell) ([]heatCell, []heatCell) {
-	switch style {
-	case model.ReportStyleClassic:
-		// Classic koipy-inspired bold saturated full-cell fills with high-contrast neutral ink.
-		if p.dark {
-			fg := color.RGBA{0xf8, 0xfa, 0xfc, 0xff}
-			for i := range lat {
-				lat[i].bg = blendRGBA(lat[i].bg, lat[i].bar, 0.28)
-				lat[i].fg = fg
-			}
-			for i := range spd {
-				spd[i].bg = blendRGBA(spd[i].bg, spd[i].bar, 0.30)
-				spd[i].fg = fg
-			}
-		} else {
-			fg := color.RGBA{0x0b, 0x12, 0x20, 0xff}
-			for i := range lat {
-				lat[i].bg = blendRGBA(lat[i].bg, lat[i].bar, 0.24)
-				lat[i].fg = fg
-			}
-			// Classic speed ramp: rich saturation culminating in iconic rose-magenta for ultra-fast.
-			alphas := []float64{0.18, 0.28, 0.34, 0.38, 0.42, 0.56}
-			for i := range spd {
-				a := 0.34
-				if i < len(alphas) {
-					a = alphas[i]
-				}
-				spd[i].bg = blendRGBA(spd[i].bg, spd[i].bar, a)
-				spd[i].fg = fg
-			}
-		}
-	case model.ReportStyleMinimal:
-		// Minimal: ultra-light surface wash so typography carries the color signal cleanly.
-		wash := 0.28
-		if p.dark {
-			wash = 0.35
-		}
-		for i := range lat {
-			lat[i].bg = blendRGBA(p.surface, lat[i].bg, wash)
-		}
-		for i := range spd {
-			spd[i].bg = blendRGBA(p.surface, spd[i].bg, wash)
-		}
-	}
-	return lat, spd
 }
 
 func pickHeatCell(cells []heatCell, bucket, totalBuckets int) heatCell {
@@ -504,7 +345,8 @@ func (p reportPalette) tintedBadgeFor(accent color.RGBA) badgeColors {
 // the Shione precision tidal design system and Linear/Vercel neutral hierarchy.
 func lightPalette() reportPalette {
 	return reportPalette{
-		dark: false,
+		theme: model.ReportThemeLight,
+		dark:  false,
 
 		paper:         color.RGBA{0xf4, 0xf7, 0xfa, 0xff}, // #F4F7FA (Tide Mist canvas)
 		surface:       color.RGBA{0xff, 0xff, 0xff, 0xff}, // #FFFFFF
@@ -617,7 +459,8 @@ func lightPalette() reportPalette {
 // darkPalette implements the "暗夜深蓝 · Abyss" theme aligned with Web dark tokens.
 func darkPalette() reportPalette {
 	return reportPalette{
-		dark: true,
+		theme: model.ReportThemeDark,
+		dark:  true,
 
 		paper:         color.RGBA{0x07, 0x0c, 0x16, 0xff}, // #070C16 (Abyss canvas)
 		surface:       color.RGBA{0x0e, 0x16, 0x24, 0xff}, // #0E1624 (Elevated card)
@@ -730,7 +573,8 @@ func darkPalette() reportPalette {
 // oceanPalette implements the "潮汐青 · Shione Ocean" deep oceanic teal-glass theme.
 func oceanPalette() reportPalette {
 	return reportPalette{
-		dark: true,
+		theme: model.ReportThemeOcean,
+		dark:  true,
 
 		paper:         color.RGBA{0x04, 0x13, 0x1b, 0xff}, // #04131B (Deep Ocean Trench)
 		surface:       color.RGBA{0x08, 0x1f, 0x2b, 0xff}, // #081F2B (Ocean Glass Card)
@@ -843,7 +687,8 @@ func oceanPalette() reportPalette {
 // paperPalette implements the "暖纸白 · Warm Editorial" warm print-magazine theme.
 func paperPalette() reportPalette {
 	return reportPalette{
-		dark: false,
+		theme: model.ReportThemePaper,
+		dark:  false,
 
 		paper:         color.RGBA{0xf5, 0xf1, 0xe8, 0xff}, // #F5F1E8 (Warm Linen)
 		surface:       color.RGBA{0xff, 0xfd, 0xf9, 0xff}, // #FFFDF9 (Warm Ivory Sheet)
@@ -997,10 +842,16 @@ func (p reportPalette) statePill(state model.TaskState) pillColors {
 }
 
 func (p reportPalette) lossTone(pct float64) color.RGBA {
-	switch {
-	case pct >= 50:
+	bucket := LossBucket(pct)
+	if len(p.grading.lossScale) == 4 {
+		return p.grading.lossScale[bucket]
+	}
+	switch bucket {
+	case 3:
 		return p.failure
-	case pct > 0:
+	case 2:
+		return p.restricted
+	case 1:
 		return p.partial
 	default:
 		return p.success
@@ -1008,48 +859,32 @@ func (p reportPalette) lossTone(pct float64) color.RGBA {
 }
 
 func (p reportPalette) lossHeatCell(pct float64) heatCell {
+	bucket := LossBucket(pct)
+	if len(p.grading.lossCells) == 4 {
+		return p.grading.lossCells[bucket]
+	}
 	bc := p.badgeSuccess
 	bar := p.success
-	switch {
-	case pct >= 50:
+	switch bucket {
+	case 3:
 		bc = p.badgeFailure
 		bar = p.failure
-	case pct > 0:
+	case 2:
+		bc = p.badgeRestricted
+		bar = p.restricted
+	case 1:
 		bc = p.badgePartial
 		bar = p.partial
 	}
-	bg := bc.bg
-	fg := bc.fg
-	switch p.style {
-	case model.ReportStyleMinimal:
-		bg = blendRGBA(p.surface, bc.bg, 0.35)
-	case model.ReportStyleClassic:
-		if p.dark {
-			bg = blendRGBA(bc.bg, bar, 0.22)
-			fg = color.RGBA{0xf8, 0xfa, 0xfc, 0xff}
-		} else {
-			bg = blendRGBA(bc.bg, bar, 0.22)
-			fg = color.RGBA{0x0b, 0x12, 0x20, 0xff}
-		}
-	}
-	return heatCell{bg: bg, fg: fg, bar: bar, barTop: bar}
+	return heatCell{bg: bc.bg, fg: bc.fg, bar: bar, barTop: bar}
 }
 
 func (p reportPalette) latencyBucket(ms float64) (bucket, totalBuckets int) {
 	thresholds := p.grading.latencyThresholds
-	if len(thresholds) < 2 {
+	if len(thresholds) < model.MinCustomThresholds {
 		thresholds = defaultBaselineLatencyThresholds
 	}
-	totalBuckets = len(thresholds) + 1
-	if math.IsNaN(ms) || math.IsInf(ms, -1) || ms <= 0 {
-		return 0, totalBuckets
-	}
-	for i, th := range thresholds {
-		if ms < float64(th) {
-			return i, totalBuckets
-		}
-	}
-	return len(thresholds), totalBuckets
+	return LatencyBucket(ms, thresholds), len(thresholds) + 1
 }
 
 func (p reportPalette) latencyHeatCell(ms float64) heatCell {
@@ -1077,24 +912,15 @@ func (p reportPalette) latencyTone(ms float64) color.RGBA {
 }
 
 func (p reportPalette) speedGraded() bool {
-	return p.grading.speedEnabled && len(p.grading.speedThresholds) >= 2 && len(p.grading.speedScale) > 0
+	return p.grading.speedEnabled && len(p.grading.speedThresholds) >= model.MinCustomThresholds && len(p.grading.speedScale) > 0
 }
 
 func (p reportPalette) speedBucket(mbps float64) (bucket, totalBuckets int) {
 	thresholds := p.grading.speedThresholds
-	if len(thresholds) < 2 {
+	if len(thresholds) < model.MinCustomThresholds {
 		thresholds = defaultPresetSpeedThresholds
 	}
-	totalBuckets = len(thresholds) + 1
-	if math.IsNaN(mbps) || math.IsInf(mbps, -1) || mbps <= 0 {
-		return 0, totalBuckets
-	}
-	for i, th := range thresholds {
-		if mbps < th {
-			return i, totalBuckets
-		}
-	}
-	return len(thresholds), totalBuckets
+	return SpeedBucket(mbps, thresholds), len(thresholds) + 1
 }
 
 func (p reportPalette) speedHeatCell(mbps float64) heatCell {
@@ -1118,10 +944,14 @@ func (p reportPalette) speedTone(mbps float64, isUpload bool) color.RGBA {
 }
 
 func (p reportPalette) rateTone(pct float64) color.RGBA {
-	switch {
-	case pct >= 80:
+	bucket := RateBucket(pct)
+	if len(p.grading.rateScale) == 4 {
+		return p.grading.rateScale[bucket]
+	}
+	switch bucket {
+	case 0:
 		return p.badgeSuccess.fg
-	case pct >= 50:
+	case 1, 2:
 		return p.badgePartial.fg
 	default:
 		return p.badgeFailure.fg
@@ -1214,10 +1044,12 @@ func (p reportPalette) metricBadge(m model.MetricView) (bg, border, fg color.RGB
 			}
 		}
 		if m.ItemID == "latency.loss" && m.HasValue {
-			switch p.lossTone(m.Value) {
-			case p.failure:
+			switch LossBucket(m.Value) {
+			case 3:
 				return p.badgeFailure.bg, p.badgeFailure.border, p.badgeFailure.fg
-			case p.partial:
+			case 2:
+				return p.badgeRestricted.bg, p.badgeRestricted.border, p.badgeRestricted.fg
+			case 1:
 				return p.badgePartial.bg, p.badgePartial.border, p.badgePartial.fg
 			default:
 				return p.badgeSuccess.bg, p.badgeSuccess.border, p.badgeSuccess.fg

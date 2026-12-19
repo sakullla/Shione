@@ -77,7 +77,7 @@ func TestAllThemesStylesPresetsChromeAndHeatmapWCAG(t *testing.T) {
 				pal := paletteForOptions(Options{Theme: theme, Style: style, ColorPreset: preset})
 				minHeat := 4.5
 				if preset == model.ColorPresetHighContrast {
-					minHeat = 6.5
+					minHeat = 7.0
 				}
 
 				// 1. Chrome text inks against all chrome surfaces (including headerBg and footerBg).

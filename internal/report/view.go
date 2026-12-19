@@ -86,11 +86,22 @@ type Options struct {
 	// ColorPreset selects the latency/speed color grading preset ("default",
 	// "vivid", "high_contrast", or "ocean_grad"). Empty defaults to "default".
 	ColorPreset string
+	// LatencyColor optionally overrides the latency scale with a single-hue
+	// monochrome ramp ("", "follow", "emerald", "teal", "sky", "amber",
+	// "orange", "rose"). Empty or "follow" inherits ColorPreset.
+	LatencyColor string
+	// SpeedColor optionally overrides the speed scale with a single-hue
+	// monochrome ramp ("", "follow", "emerald", "teal", "sky", "violet",
+	// "orange", "rose"). Empty or "follow" inherits ColorPreset.
+	SpeedColor string
+	// ScaleTiers selects the built-in default threshold granularity (7 standard
+	// or 9 fine) when custom thresholds are unset. Zero defaults to 7.
+	ScaleTiers int
 	// LatencyThresholds overrides latency grading thresholds in milliseconds
-	// (2..5 strictly increasing positive integers). Empty uses built-in defaults.
+	// (2..8 strictly increasing positive integers). Empty uses built-in defaults.
 	LatencyThresholds []int
 	// SpeedThresholds overrides bandwidth grading thresholds in Mbps
-	// (2..5 strictly increasing positive floats). Empty uses built-in defaults.
+	// (2..8 strictly increasing positive floats). Empty uses built-in defaults.
 	SpeedThresholds []float64
 	// Now overrides the generated timestamp. Zero uses time.Now.
 	Now time.Time
@@ -114,6 +125,9 @@ func OptionsFromPreferences(prefs model.ReportPreferences) Options {
 		WatermarkText:    p.WatermarkText,
 		WatermarkOpacity: p.WatermarkOpacity,
 		ColorPreset:      p.ColorPreset,
+		LatencyColor:     p.LatencyColor,
+		SpeedColor:       p.SpeedColor,
+		ScaleTiers:       p.ScaleTiers,
 	}
 	if p.HideColumns != nil {
 		opts.HideColumns = make([]string, len(p.HideColumns))
@@ -526,38 +540,24 @@ func (o Options) effectiveColorPreset() string {
 	return model.NormalizeReportColorPreset(o.ColorPreset)
 }
 
+func (o Options) effectiveLatencyColor() string {
+	return model.NormalizeReportLatencyColor(o.LatencyColor)
+}
+
+func (o Options) effectiveSpeedColor() string {
+	return model.NormalizeReportSpeedColor(o.SpeedColor)
+}
+
+func (o Options) effectiveScaleTiers() int {
+	return model.NormalizeScaleTiers(o.ScaleTiers)
+}
+
 func (o Options) effectiveLatencyThresholds() []int {
-	if len(o.LatencyThresholds) < 2 || len(o.LatencyThresholds) > 5 {
-		return nil
-	}
-	for i, v := range o.LatencyThresholds {
-		if v <= 0 || v > 60000 {
-			return nil
-		}
-		if i > 0 && v <= o.LatencyThresholds[i-1] {
-			return nil
-		}
-	}
-	out := make([]int, len(o.LatencyThresholds))
-	copy(out, o.LatencyThresholds)
-	return out
+	return sanitizeCustomLatencyThresholds(o.LatencyThresholds)
 }
 
 func (o Options) effectiveSpeedThresholds() []float64 {
-	if len(o.SpeedThresholds) < 2 || len(o.SpeedThresholds) > 5 {
-		return nil
-	}
-	for i, v := range o.SpeedThresholds {
-		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v > 100000 {
-			return nil
-		}
-		if i > 0 && v <= o.SpeedThresholds[i-1] {
-			return nil
-		}
-	}
-	out := make([]float64, len(o.SpeedThresholds))
-	copy(out, o.SpeedThresholds)
-	return out
+	return sanitizeCustomSpeedThresholds(o.SpeedThresholds)
 }
 
 func (o Options) hasCustomTitle() bool {
@@ -604,6 +604,9 @@ func normalized(opts Options) Options {
 	opts.ViewMode = opts.effectiveViewMode()
 	opts.WatermarkText = strings.TrimSpace(opts.WatermarkText)
 	opts.ColorPreset = opts.effectiveColorPreset()
+	opts.LatencyColor = opts.effectiveLatencyColor()
+	opts.SpeedColor = opts.effectiveSpeedColor()
+	opts.ScaleTiers = opts.effectiveScaleTiers()
 	opts.LatencyThresholds = opts.effectiveLatencyThresholds()
 	opts.SpeedThresholds = opts.effectiveSpeedThresholds()
 	if strings.TrimSpace(opts.Title) == "" {

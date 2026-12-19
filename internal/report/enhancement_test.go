@@ -23,8 +23,11 @@ func TestOptionsFromPreferencesWatermarkAndColorGrading(t *testing.T) {
 		WatermarkText:     "  Confidential  ",
 		WatermarkOpacity:  22,
 		ColorPreset:       "VIVID",
-		LatencyThresholds: []int{80, 180, 350},
-		SpeedThresholds:   []float64{25, 100, 250},
+		LatencyColor:      " EMERALD ",
+		SpeedColor:        " VIOLET ",
+		ScaleTiers:        model.ScaleTiersFine,
+		LatencyThresholds: []int{20, 40, 70, 110, 160, 240, 350, 500},
+		SpeedThresholds:   []float64{8, 16, 40, 80, 200, 400, 800, 1600},
 	}
 	opts := OptionsFromPreferences(prefs)
 	if !opts.watermarkEnabled() {
@@ -39,10 +42,19 @@ func TestOptionsFromPreferencesWatermarkAndColorGrading(t *testing.T) {
 	if opts.effectiveColorPreset() != model.ColorPresetVivid {
 		t.Fatalf("effectiveColorPreset = %q, want vivid", opts.effectiveColorPreset())
 	}
-	if len(opts.LatencyThresholds) != 3 || opts.LatencyThresholds[0] != 80 || opts.LatencyThresholds[2] != 350 {
+	if opts.effectiveLatencyColor() != model.MonoColorEmerald {
+		t.Fatalf("effectiveLatencyColor = %q, want emerald", opts.effectiveLatencyColor())
+	}
+	if opts.effectiveSpeedColor() != model.MonoColorViolet {
+		t.Fatalf("effectiveSpeedColor = %q, want violet", opts.effectiveSpeedColor())
+	}
+	if opts.effectiveScaleTiers() != model.ScaleTiersFine {
+		t.Fatalf("effectiveScaleTiers = %d, want 9", opts.effectiveScaleTiers())
+	}
+	if len(opts.LatencyThresholds) != 8 || opts.LatencyThresholds[0] != 20 || opts.LatencyThresholds[7] != 500 {
 		t.Fatalf("LatencyThresholds mismatch: %v", opts.LatencyThresholds)
 	}
-	if len(opts.SpeedThresholds) != 3 || opts.SpeedThresholds[0] != 25 || opts.SpeedThresholds[2] != 250 {
+	if len(opts.SpeedThresholds) != 8 || opts.SpeedThresholds[0] != 8 || opts.SpeedThresholds[7] != 1600 {
 		t.Fatalf("SpeedThresholds mismatch: %v", opts.SpeedThresholds)
 	}
 
@@ -50,7 +62,7 @@ func TestOptionsFromPreferencesWatermarkAndColorGrading(t *testing.T) {
 	wmEnabled = false
 	prefs.LatencyThresholds[0] = 999
 	prefs.SpeedThresholds[0] = 999
-	if !opts.watermarkEnabled() || opts.LatencyThresholds[0] != 80 || opts.SpeedThresholds[0] != 25 {
+	if !opts.watermarkEnabled() || opts.LatencyThresholds[0] != 20 || opts.SpeedThresholds[0] != 8 {
 		t.Fatalf("OptionsFromPreferences did not deep copy new fields")
 	}
 
@@ -71,11 +83,12 @@ func TestOptionsFromPreferencesWatermarkAndColorGrading(t *testing.T) {
 		{LatencyThresholds: []int{100}},
 		{LatencyThresholds: []int{200, 100}},
 		{LatencyThresholds: []int{0, 100}},
-		{LatencyThresholds: []int{10, 20, 30, 40, 50, 60}},
+		{LatencyThresholds: []int{10, 20, 30, 40, 50, 60, 70, 80, 90}},
 		{SpeedThresholds: []float64{10}},
 		{SpeedThresholds: []float64{100, 50}},
 		{SpeedThresholds: []float64{-5, 100}},
 		{SpeedThresholds: []float64{math.NaN(), 100}},
+		{SpeedThresholds: []float64{1, 2, 3, 4, 5, 6, 7, 8, 9}},
 	}
 	for i, tc := range invalidCases {
 		if tc.effectiveLatencyThresholds() != nil {
@@ -369,22 +382,25 @@ func TestWatermarkBandSafetyAcrossThemesAndScales(t *testing.T) {
 }
 
 func TestColorPresetsWCAGContrastAndThresholdBoundaries(t *testing.T) {
-	// 1. Default preset enables full latency [100,200,350,600] and speed [10,50,150,300,600] heatmap grading.
+	// 1. Default preset enables 7-tier latency [30,60,100,180,300,500] and speed [8,40,80,200,400,800] heatmap grading.
 	for _, theme := range model.ReportThemes() {
 		optPal := paletteForOptions(Options{Theme: theme, ColorPreset: model.ColorPresetDefault})
-		if b0, _ := optPal.latencyBucket(99.9); b0 != 0 {
-			t.Fatalf("theme=%s default latency 99.9ms bucket = %d, want 0", theme, b0)
+		if b0, _ := optPal.latencyBucket(29.9); b0 != 0 {
+			t.Fatalf("theme=%s default latency 29.9ms bucket = %d, want 0", theme, b0)
 		}
-		if b1, _ := optPal.latencyBucket(100.0); b1 != 1 {
-			t.Fatalf("theme=%s default latency 100ms bucket = %d, want 1", theme, b1)
+		if b1, _ := optPal.latencyBucket(30.0); b1 != 1 {
+			t.Fatalf("theme=%s default latency 30ms bucket = %d, want 1", theme, b1)
 		}
-		if b4, _ := optPal.latencyBucket(600.0); b4 != 4 {
-			t.Fatalf("theme=%s default latency 600ms bucket = %d, want 4", theme, b4)
+		if b3, _ := optPal.latencyBucket(100.0); b3 != 3 {
+			t.Fatalf("theme=%s default latency 100ms bucket = %d, want 3", theme, b3)
+		}
+		if b6, _ := optPal.latencyBucket(500.0); b6 != 6 {
+			t.Fatalf("theme=%s default latency 500ms bucket = %d, want 6", theme, b6)
 		}
 		if !optPal.speedGraded() {
 			t.Fatalf("theme=%s default preset should enable heatmap speed grading by default", theme)
 		}
-		if optPal.speedHeatCell(5).bg == optPal.speedHeatCell(700).bg {
+		if optPal.speedHeatCell(5).bg == optPal.speedHeatCell(900).bg {
 			t.Fatalf("theme=%s default speed heatmap did not differentiate slow vs ultra-fast cells", theme)
 		}
 	}
@@ -397,7 +413,7 @@ func TestColorPresetsWCAGContrastAndThresholdBoundaries(t *testing.T) {
 				pal := paletteForOptions(Options{Theme: theme, Style: style, ColorPreset: preset})
 				minRatio := 4.5
 				if preset == model.ColorPresetHighContrast {
-					minRatio = 6.5
+					minRatio = 7.0
 				}
 				for i, cell := range pal.grading.latencyCells {
 					if ratio := wcagContrastRatio(cell.fg, cell.bg); ratio < minRatio {
