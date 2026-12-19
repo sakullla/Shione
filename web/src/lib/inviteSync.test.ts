@@ -9,6 +9,8 @@ import {
   canSelectInviteBackends,
   describeDiagnosticOfferDiff,
   extractPreviewFromSubmitError,
+  isDiagnosticEntryForbiddenError,
+  isFatalInviteActionError,
   reconcileInviteSelection,
   reconcileSelectedNodeIds,
   resolvePreviewSubsetSelection,
@@ -653,5 +655,59 @@ describe("resolvePreviewSubsetSelection", () => {
       selectedNodeIds: undefined,
       shouldReplaceCandidates: true,
     });
+  });
+});
+
+describe("invite action error classification", () => {
+  it("does not treat controller-level forbidden errors on preview/submit as fatal invite denials", () => {
+    assert.equal(isFatalInviteActionError("forbidden"), false);
+    assert.equal(isFatalInviteActionError("invalid_request"), false);
+    assert.equal(isFatalInviteActionError("conflict"), false);
+    for (const code of [
+      "expired",
+      "canceled",
+      "used",
+      "claimed_by_other",
+      "not_group_member",
+      "group_disabled",
+      "wrong_recipient",
+      "sponsor_changed",
+      "not_found",
+      "telegram_unlinked",
+    ]) {
+      assert.equal(isFatalInviteActionError(code), true, `expected ${code} to be fatal`);
+    }
+  });
+
+  it("identifies diagnostic entry allowlist forbidden payloads", () => {
+    assert.equal(
+      isDiagnosticEntryForbiddenError({
+        code: "forbidden",
+        error: "entry not authorized for diagnostics",
+      }),
+      true
+    );
+    assert.equal(
+      isDiagnosticEntryForbiddenError({
+        code: "forbidden",
+        error: "no authorized entry",
+      }),
+      true
+    );
+    assert.equal(
+      isDiagnosticEntryForbiddenError({
+        code: "forbidden",
+        error: "entry could not be confirmed",
+      }),
+      true
+    );
+    assert.equal(
+      isDiagnosticEntryForbiddenError({
+        code: "forbidden",
+        error: "backend is outside group allocation",
+      }),
+      false
+    );
+    assert.equal(isDiagnosticEntryForbiddenError(null), false);
   });
 });

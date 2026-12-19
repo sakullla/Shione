@@ -372,6 +372,51 @@ export function shouldResyncInviteOnError(
   return status === 400 || status === 409;
 }
 
+const FATAL_INVITE_ACTION_ERROR_CODES = new Set([
+  "expired",
+  "canceled",
+  "used",
+  "claimed_by_other",
+  "not_group_member",
+  "group_disabled",
+  "wrong_recipient",
+  "sponsor_changed",
+  "not_found",
+  "telegram_unlinked",
+]);
+
+/**
+ * isFatalInviteActionError reports whether an error returned by
+ * POST /v1/telegram/invites/{id}/preview or /submit means the invitation itself
+ * is no longer usable and InvitePage must switch to the full-screen error view.
+ *
+ * "forbidden" is intentionally excluded here: on preview/submit, HTTP 403
+ * code="forbidden" is emitted by controller-level policy checks (such as
+ * diagnostic entry IP allowlist checks) while the invite itself remains valid.
+ */
+export function isFatalInviteActionError(code?: string): boolean {
+  return FATAL_INVITE_ACTION_ERROR_CODES.has(String(code || ""));
+}
+
+const DIAGNOSTIC_ENTRY_FORBIDDEN_MESSAGES = new Set([
+  "no authorized entry",
+  "entry not authorized for diagnostics",
+  "entry could not be confirmed",
+]);
+
+/**
+ * isDiagnosticEntryForbiddenError identifies HTTP 403 controller rejections
+ * caused by route-diagnostic entry IP allowlist checks so InvitePage can keep
+ * the current invite form intact and surface the actionable inline error.
+ */
+export function isDiagnosticEntryForbiddenError(
+  data?: Record<string, unknown> | null
+): boolean {
+  if (!data || typeof data !== "object") return false;
+  const raw = typeof data.error === "string" ? data.error.trim().toLowerCase() : "";
+  return DIAGNOSTIC_ENTRY_FORBIDDEN_MESSAGES.has(raw);
+}
+
 // A restored preview is a server-owned snapshot. Do not reconstruct the
 // source or resubmit current form defaults when continuing on another device.
 export function restoredInviteDraft(invite: InviteContext | null, id: string): PreviewResponse | null {

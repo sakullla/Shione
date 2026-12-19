@@ -47,6 +47,8 @@ import {
   extractPreviewFromSubmitError,
   reconcileInviteSelection,
   canRetryRestoredDraft,
+  isDiagnosticEntryForbiddenError,
+  isFatalInviteActionError,
   restoredDraftKey,
   restoredDraftBlock,
   restoredDraftBody,
@@ -1139,7 +1141,7 @@ function InviteSession({
         haptic("error");
         if (
           err instanceof ApiError &&
-          FATAL_INVITE_ERROR_CODES.has(err.code || "")
+          isFatalInviteActionError(err.code)
         ) {
           const claimExp =
             typeof err.data?.claim_expires_at === "string"
@@ -1151,6 +1153,15 @@ function InviteSession({
             claimExpiresAt: claimExp,
           });
           setInvite(null);
+          return null;
+        }
+        if (err instanceof ApiError && err.code === "forbidden") {
+          setPreview(null);
+          setPreviewConfigKey("");
+          if (!isDiagnosticEntryForbiddenError(err.data)) {
+            void loadInvite({ silent: true });
+          }
+          setPreviewError(err.message);
           return null;
         }
         if (
@@ -1401,7 +1412,7 @@ function InviteSession({
       haptic("error");
       if (
         err instanceof ApiError &&
-        FATAL_INVITE_ERROR_CODES.has(err.code || "")
+        isFatalInviteActionError(err.code)
       ) {
         const claimExp =
           typeof err.data?.claim_expires_at === "string"
@@ -1413,6 +1424,13 @@ function InviteSession({
           claimExpiresAt: claimExp,
         });
         setInvite(null);
+      } else if (err instanceof ApiError && err.code === "forbidden") {
+        setPreview(null);
+        setPreviewConfigKey("");
+        if (!isDiagnosticEntryForbiddenError(err.data)) {
+          void loadInvite({ silent: true });
+        }
+        setPreviewError(err.message);
       } else if (restored) {
         const uncertain = err instanceof ApiError && (err.status === 0 || err.status >= 500 || err.status === 429);
         setRejectedDraft({ key: restoredKey, uncertain });

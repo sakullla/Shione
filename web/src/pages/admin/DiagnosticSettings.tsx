@@ -1025,6 +1025,31 @@ export function DiagnosticSettings({
                     )}
                   </div>
 
+                  {probes.length === 0 && (
+                    <div className="diag-card-subtle space-y-2 rounded-xl px-3.5 py-3 text-[11.5px] leading-relaxed text-[var(--ink-2)]">
+                      <p className="font-medium text-[var(--ink)]">
+                        {t("当前测速后端尚未发现可用的出口探针")}
+                      </p>
+                      <p className="text-[var(--muted)]">
+                        {t(
+                          "出口探针密钥仅保留在执行端（不经过控制面）。若仅使用入口 MTR / Traceroute 或应用诊断，保持「不绑定」即可；如需开启出口段探测，请按以下两步接入："
+                        )}
+                      </p>
+                      <ol className="list-decimal space-y-1 pl-4 text-[11px] text-[var(--muted)]">
+                        <li>
+                          {t(
+                            "在目标出口机部署独立的 shione-probe（HTTPS 服务），配置 SHIONE_PROBE_CERT、SHIONE_PROBE_KEY、SHIONE_PROBE_TOKEN（至少 24 位）与 SHIONE_PROBE_TARGETS。"
+                          )}
+                        </li>
+                        <li>
+                          {t(
+                            "在该测速后端（shione 或 shione-agent 容器/进程）设置环境变量 SHIONE_DIAGNOSTIC_PROBES（JSON 映射：探针别名 → url / token / 可选 ca_file），重启后端后刷新本页即可选择。"
+                          )}
+                        </li>
+                      </ol>
+                    </div>
+                  )}
+
                   {/* Probe Target Details & Consistency Check */}
                   {policy.probe && policy.target && (
                     <div role="status" className="space-y-2.5">

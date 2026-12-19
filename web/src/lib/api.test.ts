@@ -160,4 +160,50 @@ describe("koipy and compat validation error translations", () => {
     assert.match(friendlyMessage("style: must be modern, classic, or minimal"), /Report style must be modern, classic, or minimal/);
     assert.match(friendlyMessage("single_node_view: must be card or table"), /Single-node view must be card or table/);
   });
+
+  it("translates diagnostic authorization and validation errors clearly in zh and en", () => {
+    setLang("zh");
+    assert.match(
+      friendlyMessage("no authorized entry", { code: "forbidden" }),
+      /尚未配置授权入口 IP 白名单/
+    );
+    assert.match(
+      friendlyMessage("entry not authorized for diagnostics", { code: "forbidden" }),
+      /授权入口 IP 白名单/
+    );
+    assert.match(
+      friendlyMessage("entry could not be confirmed", { code: "forbidden" }),
+      /无法确认所选节点的入口 IP/
+    );
+    assert.match(
+      friendlyMessage("diagnostic unavailable or node limit exceeded", { code: "invalid_request" }),
+      /诊断上限/
+    );
+    assert.match(
+      friendlyMessage("entry MTR unavailable", { code: "invalid_request" }),
+      /入口段 MTR 不可用/
+    );
+    assert.match(
+      friendlyMessage("exit probe unavailable", { code: "invalid_request" }),
+      /出口探针/
+    );
+
+    setLang("en");
+    assert.match(
+      friendlyMessage("no authorized entry", { code: "forbidden" }),
+      /authorized entry IPs/i
+    );
+    assert.match(
+      friendlyMessage("entry not authorized for diagnostics", { code: "forbidden" }),
+      /authorized entry IP allowlist/i
+    );
+    assert.match(
+      friendlyMessage("entry could not be confirmed", { code: "forbidden" }),
+      /Could not confirm the selected node's entry IP/i
+    );
+    assert.match(
+      friendlyMessage("diagnostic settings changed; refresh and confirm again", { code: "conflict" }),
+      /Backend diagnostic settings changed/i
+    );
+  });
 });

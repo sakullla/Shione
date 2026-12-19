@@ -1901,6 +1901,24 @@ func localizeControlError(l lang, reqErr *control.RequestError) string {
 		out = tr(l, "ℹ️ 原任务没有需要复测的失败节点")
 	case lower == "group report details are restricted":
 		out = tr(l, "🚫 本群策略限制查看详细报告")
+	case lower == "no authorized entry":
+		out = tr(l, "🚫 当前测速后端尚未配置授权入口 IP 白名单，无法执行路由诊断（MTR / Traceroute）。请联系管理员在测速后端设置中添加入口 IP。")
+	case lower == "entry not authorized for diagnostics":
+		out = tr(l, "🚫 所选节点的入口地址未在当前后端的授权入口 IP 白名单中，无法执行路由诊断。请筛选已授权节点，或联系管理员在测速后端设置中添加对应入口 IP。")
+	case lower == "entry could not be confirmed":
+		out = tr(l, "🚫 无法确认所选节点的入口 IP（域名解析失败或无法校验），无法执行路由诊断。")
+	case lower == "diagnostic unavailable or node limit exceeded":
+		out = tr(l, "⚠️ 当前诊断不可用，或所选节点数超过了后端诊断上限，请减少节点后重试")
+	case lower == "diagnostics unavailable on selected backend":
+		out = tr(l, "⚠️ 所选测速后端未开启或不支持高级诊断")
+	case lower == "select download or upload for loaded latency":
+		out = tr(l, "⚠️ 负载延迟测试需要同时选择下载或上传测速")
+	case lower == "exit probe unavailable":
+		out = tr(l, "⚠️ 当前测速后端未配置可用的出口探针或目标，无法执行出口段诊断")
+	case lower == "entry mtr unavailable":
+		out = tr(l, "⚠️ 当前测速后端的入口段 MTR 不可用，请检查运行环境或探测协议设置")
+	case lower == "diagnostic settings changed; refresh and confirm again":
+		out = tr(l, "🔄 后端诊断配置已变更，请刷新后重新预览并确认")
 	case reqErr.Code == control.CodeItemDisabled:
 		if _, ok := reqErr.Details.(exclusivePresetUnavailable); ok && reqErr.Message != "" {
 			return esc(tr(l, reqErr.Message))

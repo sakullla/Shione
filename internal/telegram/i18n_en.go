@@ -1387,4 +1387,13 @@ Compatible commands: <code>/preview</code> <code>/preset</code> <code>/config</c
 	"用法：/style unit MB/s|Mbps":               "Usage: /style unit MB/s|Mbps",
 	"用法：/style single card|table":            "Usage: /style single card|table",
 	"用法：/style light|dark|ocean|paper|modern|classic|minimal|MB/s|Mbps|card|table|2x|1x|sort [方式]|mask on|off|page [数]|hide [列]|brand [名]|title [文本]|footer [文本]|reset": "Usage: /style light|dark|ocean|paper|modern|classic|minimal|MB/s|Mbps|card|table|2x|1x|sort [order]|mask on|off|page [n]|hide [cols]|brand [name]|title [text]|footer [text]|reset",
+	"🚫 当前测速后端尚未配置授权入口 IP 白名单，无法执行路由诊断（MTR / Traceroute）。请联系管理员在测速后端设置中添加入口 IP。":     "🚫 No authorized entry IPs are configured on this backend for route diagnostics (MTR / Traceroute). Ask an admin to add allowed entry IPs in Backend Settings.",
+	"🚫 所选节点的入口地址未在当前后端的授权入口 IP 白名单中，无法执行路由诊断。请筛选已授权节点，或联系管理员在测速后端设置中添加对应入口 IP。": "🚫 The selected node's entry address is not in this backend's authorized entry IP allowlist for route diagnostics. Filter to an authorized node or ask an admin to add it in Backend Settings.",
+	"🚫 无法确认所选节点的入口 IP（域名解析失败或无法校验），无法执行路由诊断。":                                   "🚫 Could not confirm the selected node's entry IP (DNS lookup failed or could not be verified) for route diagnostics.",
+	"⚠️ 当前诊断不可用，或所选节点数超过了后端诊断上限，请减少节点后重试":                                           "⚠️ Diagnostics are unavailable or the selected node count exceeds the backend limit. Reduce nodes and try again.",
+	"⚠️ 所选测速后端未开启或不支持高级诊断":                                                            "⚠️ Advanced diagnostics are not enabled or supported on the selected backend.",
+	"⚠️ 负载延迟测试需要同时选择下载或上传测速":                                                          "⚠️ Loaded latency requires download or upload speed testing to be selected.",
+	"⚠️ 当前测速后端未配置可用的出口探针或目标，无法执行出口段诊断":                                            "⚠️ No available exit probe or target is configured on this backend for exit route diagnostics.",
+	"⚠️ 当前测速后端的入口段 MTR 不可用，请检查运行环境或探测协议设置":                                         "⚠️ Entry MTR is unavailable on this backend. Check its MTR runtime or probe protocol settings.",
+	"🔄 后端诊断配置已变更，请刷新后重新预览并确认":                                                        "🔄 Backend diagnostic settings changed. Refresh, preview again, and confirm.",
 }

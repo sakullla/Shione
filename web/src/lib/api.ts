@@ -267,6 +267,65 @@ export function friendlyMessage(
   if (message === "review diagnostic settings in node details before retesting") {
     return t("请在节点详情中核对当前分段、目标和开销，再开始诊断。");
   }
+  if (message === "no authorized entry") {
+    return t(
+      "当前测速后端尚未配置授权入口 IP 白名单，无法执行路由诊断（MTR / Traceroute）。请联系管理员在测速后端设置中添加允许的入口 IP。"
+    );
+  }
+  if (message === "entry not authorized for diagnostics") {
+    return t(
+      "所选节点的入口地址未在当前测速后端的授权入口 IP 白名单中，无法执行路由诊断。请筛选已授权节点，或联系管理员在测速后端设置中添加对应入口 IP。"
+    );
+  }
+  if (message === "entry could not be confirmed") {
+    return t(
+      "无法确认所选节点的入口 IP（域名解析失败或无法校验），无法执行路由诊断。请检查节点地址后重试。"
+    );
+  }
+  if (message === "diagnostic unavailable or node limit exceeded") {
+    return t(
+      "当前诊断不可用，或所选节点数超过了后端允许的诊断上限。请减少节点数量后重试。"
+    );
+  }
+  if (message === "diagnostics unavailable on selected backend") {
+    return t("所选测速后端未开启或不支持高级诊断，请切换后端或先在管理后台开启。");
+  }
+  if (message === "select download or upload for loaded latency") {
+    return t("负载延迟测试需要同时包含下载测速或上传测速项目，请勾选后重试。");
+  }
+  if (message === "required diagnostic item unavailable") {
+    return t("所选诊断所需的底层检测项在当前测速后端上不可用，请切换后端或诊断模式。");
+  }
+  if (message === "exit probe unavailable") {
+    return t("当前测速后端未配置可用的出口探针或出口目标，无法执行出口段诊断。");
+  }
+  if (message === "entry MTR unavailable") {
+    return t("当前测速后端的入口段 MTR 不可用，请检查后端运行环境或探测协议设置。");
+  }
+  if (message === "diagnostic settings changed; refresh and confirm again") {
+    return t("后端诊断配置已变更，请刷新后重新预览并确认。");
+  }
+  if (message === "diagnostic needs a retained node snapshot") {
+    return t("该任务未留存节点快照（零存留或已过期），无法直接发起诊断复测。");
+  }
+  if (message === "choose diagnostics explicitly for each task") {
+    return t("高级诊断不支持保存为默认规则，请在每次测试时单独选择。");
+  }
+  if (message === "diagnostic entry must be a canonical authorized public address of the selected family") {
+    return t("授权入口 IP 必须是与所选地址族一致的标准公网 IP 地址。");
+  }
+  if (message === "invalid diagnostic address family, protocol or port") {
+    return t("诊断地址族、协议或端口无效（TCP/UDP 协议需填写 1–65535 端口）。");
+  }
+  if (message === "diagnostic limits out of range") {
+    return t("诊断参数超出允许范围，请检查轮数、跳数、超时、节点上限与并发设置。");
+  }
+  if (message === "too many diagnostic entries") {
+    return t("授权入口 IP 数量不能超过 256 个。");
+  }
+  if (message === "invalid probe or target alias") {
+    return t("探针或目标别名格式无效，需以字母开头，仅含字母、数字、下划线或连字符。");
+  }
   if (message === "no failed nodes to retest") {
     return t("本次任务没有可复测的失败节点。");
   }
