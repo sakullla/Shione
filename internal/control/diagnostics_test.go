@@ -22,7 +22,19 @@ import (
 type diagExecutor struct{ multiThreadAwareExecutor }
 
 func (e *diagExecutor) Capabilities(context.Context) (worker.Capabilities, error) {
-	return worker.Capabilities{Diagnostics: &diagnostics.Capability{Available: true, MTR: true, Features: []string{"ip-4", "icmp"}, Versions: map[string]string{"west": "v1"}, Services: map[string]map[string]diagnostics.Service{"west": {"test": {Version: "v1", Family: 4, Protocol: "icmp"}}}, Probes: map[string][]string{"west": {"test"}}}}, nil
+	return worker.Capabilities{Diagnostics: &diagnostics.Capability{Available: true, MTR: true, Features: []string{"ip-4", "icmp"}}}, nil
+}
+
+func (e *diagExecutor) RunProbe(_ context.Context, req diagnostics.ProbeRequest) (diagnostics.Segment, error) {
+	got := req.Rounds
+	ms := 22.5
+	loss := 0.0
+	dst := diagnostics.Hop{Number: 1, Sent: req.Rounds, Received: &got, Loss: &loss, Avg: &ms, Responders: []string{"H1"}}
+	return diagnostics.Segment{
+		Side: "exit", Origin: "probe", Target: req.Target, Family: req.Family, Protocol: req.Protocol,
+		Port: req.Port, Requested: req.Rounds, Rounds: req.Rounds, State: "reached",
+		Started: time.Now().Unix(), Hops: []diagnostics.Hop{dst}, Destination: &dst,
+	}, nil
 }
 
 func TestDiagnosticOptInAndRevocation(t *testing.T) {
@@ -36,7 +48,7 @@ func TestDiagnosticOptInAndRevocation(t *testing.T) {
 	if _, e := env.ctrl.DirectSubmit(ctx, "alice", req); e == nil {
 		t.Fatal("disabled accepted")
 	}
-	p := diagnostics.Policy{Enabled: true, Entries: []string{"192.0.2.7"}, Probe: "west", Target: "test", Family: 4, Protocol: "icmp", Rounds: 4, Hops: 8, MaxNodes: 5, Parallel: 1, Timeout: 6}
+	p := diagnostics.Policy{Enabled: true, Entries: []string{"192.0.2.7"}, Probe: "b1", Target: "test", ExitAddress: "203.0.113.11", Family: 4, Protocol: "icmp", Rounds: 4, Hops: 8, MaxNodes: 5, Parallel: 1, Timeout: 6}
 	set := func() {
 		if e := env.ctrl.saveSettingJSON(ctx, "root", "diagnostic:b1", "settings.diagnostics", p); e != nil {
 			t.Fatal(e)
@@ -90,6 +102,7 @@ func TestDiagnosticOptInAndRevocation(t *testing.T) {
 	wire, _ := json.Marshal(worker.ExecRequest{TaskID: ret.TaskID, BackendID: "b1", Attempt: 1, Nodes: pending.Nodes, Params: pending.Params, Deadline: time.Now().Add(time.Minute)})
 	p.Probe = ""
 	p.Target = ""
+	p.ExitAddress = ""
 	set()
 	trap := &replayTrap{}
 	_ = env.ctrl.replayDispatch(ctx, trap, pending, BackendRun{Attempt: 1}, durableDispatch{request: wire}, diagnostics.Capability{Available: true}, frozen)
@@ -226,7 +239,7 @@ func TestDiagnosticPinChanged(t *testing.T) {
 	p := diagnostics.Policy{Enabled: true, Entries: []string{"192.0.2.7", "192.0.2.8"}, Family: 4, Protocol: "icmp", Rounds: 2, Hops: 8, Timeout: 3, MaxNodes: 1, Parallel: 1}
 	nodes := []model.ProxyNode{{InstanceID: "a", Server: "a.fixture.test"}}
 	profile := &model.ResolverProfile{Hosts: map[string][]string{"a.fixture.test": {"192.0.2.7"}}}
-	pin, err := freezeDiagnostic(context.Background(), p, diagnostics.Capability{}, diagnostics.Entry, nodes, profile)
+	pin, err := freezeDiagnostic(context.Background(), p, diagnostics.Entry, nodes, profile)
 	if err != nil || pin.Entries["a"] != "192.0.2.7" {
 		t.Fatal(err, pin)
 	}
@@ -289,17 +302,14 @@ func TestDiagnosticRetestBindsOnce(t *testing.T) {
 
 type changingDiagnosticExecutor struct {
 	diagExecutor
-	probeVersion, targetVersion string
+	features []string
 }
 
 func (e *changingDiagnosticExecutor) Capabilities(ctx context.Context) (worker.Capabilities, error) {
 	caps, err := e.diagExecutor.Capabilities(ctx)
-	d := caps.Diagnostics
-	d.Versions["west"] = e.probeVersion
-	for _, alias := range []string{"test", "other"} {
-		d.Services["west"][alias] = diagnostics.Service{Version: e.targetVersion, Family: 4, Protocol: "icmp"}
+	if len(e.features) > 0 {
+		caps.Diagnostics.Features = e.features
 	}
-	d.Probes["west"] = []string{"test", "other"}
 	return caps, err
 }
 
@@ -307,11 +317,11 @@ func TestDiagnosticOfferBoundThroughAdmission(t *testing.T) {
 	env := newTestEnv(t, false)
 	env.setupUsers("alice")
 	ctx := context.Background()
-	exec := &changingDiagnosticExecutor{probeVersion: "v1", targetVersion: "v1"}
+	exec := &changingDiagnosticExecutor{features: []string{"ip-4", "icmp"}}
 	env.executors["b1"] = exec
 	env.registerBackend("b1", model.BackendOnline)
 	c := env.ctrl
-	policy := diagnostics.Policy{Enabled: true, Entries: []string{"192.0.2.7"}, Probe: "west", Target: "test", Family: 4, Protocol: "icmp", Rounds: 4, Hops: 8, MaxNodes: 5, Parallel: 1, Timeout: 6}
+	policy := diagnostics.Policy{Enabled: true, Entries: []string{"192.0.2.7"}, Probe: "b1", Target: "test", ExitAddress: "203.0.113.11", Family: 4, Protocol: "icmp", Rounds: 4, Hops: 8, MaxNodes: 5, Parallel: 1, Timeout: 6}
 	save := func() {
 		t.Helper()
 		if err := c.saveSettingJSON(ctx, "root", "diagnostic:b1", "settings.diagnostics", policy); err != nil {
@@ -381,12 +391,16 @@ func TestDiagnosticOfferBoundThroughAdmission(t *testing.T) {
 	save()
 	reject()
 	policy.Target = "test"
+	policy.ExitAddress = "203.0.113.12"
 	save()
-	exec.targetVersion = "v2"
 	reject()
-	exec.targetVersion, exec.probeVersion = "v1", "v2"
+	policy.ExitAddress = "203.0.113.11"
+	save()
+	exec.features = []string{"ip-4", "icmp", "tcp"}
+	c.invalidateCapabilities("b1")
 	reject()
-	exec.probeVersion = "v1"
+	exec.features = []string{"ip-4", "icmp"}
+	c.invalidateCapabilities("b1")
 	if _, err := c.Submit(ctx, "alice", commit); err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +416,7 @@ func TestDiagnosticPartialRouteReceipt(t *testing.T) {
 	env.executors["b1"] = &diagExecutor{}
 	env.registerBackend("b1", model.BackendOnline)
 	c := env.ctrl
-	policy := diagnostics.Policy{Enabled: true, Entries: []string{"192.0.2.7"}, Probe: "west", Target: "test", Family: 4, Protocol: "icmp", Rounds: 4, Hops: 8, MaxNodes: 5, Parallel: 1, Timeout: 6}
+	policy := diagnostics.Policy{Enabled: true, Entries: []string{"192.0.2.7"}, Probe: "b1", Target: "test", ExitAddress: "203.0.113.11", Family: 4, Protocol: "icmp", Rounds: 4, Hops: 8, MaxNodes: 5, Parallel: 1, Timeout: 6}
 	if err := c.saveSettingJSON(ctx, "root", "diagnostic:b1", "settings.diagnostics", policy); err != nil {
 		t.Fatal(err)
 	}
@@ -446,11 +460,11 @@ func TestDiagnosticRetestRequiresSnapshotReview(t *testing.T) {
 	env := newTestEnv(t, false)
 	env.setupUsers("alice")
 	ctx := context.Background()
-	exec := &changingDiagnosticExecutor{probeVersion: "v1", targetVersion: "v1"}
+	exec := &changingDiagnosticExecutor{features: []string{"ip-4", "icmp"}}
 	env.executors["b1"] = exec
 	env.registerBackend("b1", model.BackendOnline)
 	c := env.ctrl
-	policy := diagnostics.Policy{Enabled: true, Entries: []string{"192.0.2.7"}, Probe: "west", Target: "test", Family: 4, Protocol: "icmp", Rounds: 4, Hops: 8, MaxNodes: 5, Parallel: 1, Timeout: 6}
+	policy := diagnostics.Policy{Enabled: true, Entries: []string{"192.0.2.7"}, Probe: "b1", Target: "test", ExitAddress: "203.0.113.11", Family: 4, Protocol: "icmp", Rounds: 4, Hops: 8, MaxNodes: 5, Parallel: 1, Timeout: 6}
 	save := func() {
 		t.Helper()
 		if err := c.saveSettingJSON(ctx, "root", "diagnostic:b1", "settings.diagnostics", policy); err != nil {
@@ -561,17 +575,18 @@ func TestSelectedNodeIDsPreviewAndSubmit(t *testing.T) {
 
 	c := env.ctrl
 	policy := diagnostics.Policy{
-		Enabled:  true,
-		Entries:  []string{"192.0.2.7", "192.0.2.8"},
-		Probe:    "west",
-		Target:   "test",
-		Family:   4,
-		Protocol: "icmp",
-		Rounds:   4,
-		Hops:     8,
-		MaxNodes: 2,
-		Parallel: 1,
-		Timeout:  6,
+		Enabled:     true,
+		Entries:     []string{"192.0.2.7", "192.0.2.8"},
+		Probe:       "b1",
+		Target:      "test",
+		ExitAddress: "203.0.113.11",
+		Family:      4,
+		Protocol:    "icmp",
+		Rounds:      4,
+		Hops:        8,
+		MaxNodes:    2,
+		Parallel:    1,
+		Timeout:     6,
 	}
 	savePolicy := func() {
 		t.Helper()
@@ -788,5 +803,73 @@ func TestSelectedNodeIDsPreviewAndSubmit(t *testing.T) {
 		DiagnosticVersions: versions,
 	}); !IsCode(err, CodeInvalid) {
 		t.Fatalf("submit over max_nodes: got %v, want CodeInvalid", err)
+	}
+}
+
+func TestDiagnosticAgentNativeExitProbe(t *testing.T) {
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	ctx := context.Background()
+	entryExec := &diagExecutor{}
+	exitExec := &diagExecutor{}
+	env.executors["b1"] = entryExec
+	env.executors["b2"] = exitExec
+	env.registerBackend("b1", model.BackendOnline)
+	env.registerBackend("b2", model.BackendOnline)
+
+	// 1. Admin probe options list both native agents without any env vars.
+	opts := env.ctrl.probeBackendOptions(ctx)
+	if len(opts) != 2 || !opts[0].MTR || !opts[1].MTR {
+		t.Fatalf("probeBackendOptions = %+v", opts)
+	}
+
+	// 2. Exit-only MTR works WITHOUT any authorized entry whitelist.
+	policy := diagnostics.Policy{
+		Enabled:     true,
+		Probe:       "b2",
+		Target:      "cf_dns",
+		ExitAddress: "1.1.1.1",
+		Family:      4,
+		Protocol:    "icmp",
+		Rounds:      4,
+		Hops:        8,
+		MaxNodes:    4,
+		Parallel:    1,
+		Timeout:     6,
+	}
+	if err := env.ctrl.saveSettingJSON(ctx, "root", "diagnostic:b1", "settings.diagnostics", policy); err != nil {
+		t.Fatal(err)
+	}
+	cat, err := env.ctrl.Catalog(ctx, "alice", "", []string{"b1"})
+	if err != nil || len(cat.Backends) < 1 || cat.Backends[0].Diagnostics == nil {
+		t.Fatalf("catalog: %+v %v", cat.Backends, err)
+	}
+	offer := cat.Backends[0].Diagnostics
+	if offer.Entry || !offer.Exit || offer.Target != "cf_dns" {
+		t.Fatalf("expected exit-only offer without entries, got %+v", offer)
+	}
+	task, err := env.ctrl.DirectSubmit(ctx, "alice", SubmitRequest{
+		Backends:           []string{"b1"},
+		Input:              yamlInput(),
+		Params:             &Params{Diagnostic: diagnostics.Exit},
+		DiagnosticVersions: map[string]string{"b1": offer.Version},
+	})
+	if err != nil {
+		t.Fatalf("exit-only DirectSubmit: %v", err)
+	}
+	if err := env.ctrl.DispatchTask(ctx, task.TaskID); err != nil {
+		t.Fatalf("exit-only DispatchTask: %v", err)
+	}
+	res, err := env.ctrl.Result(ctx, "alice", task.TaskID)
+	if err != nil || len(res.Measurements) == 0 {
+		t.Fatalf("exit-only Result: %+v %v", res, err)
+	}
+	seg := res.Measurements[0].Diagnostic.Segments[0]
+	if seg.Side != "exit" || seg.State != "reached" || seg.Target != "cf_dns" || seg.Address != "" {
+		t.Fatalf("unexpected exit segment: %+v", seg)
+	}
+	// Entry executor was NOT called for exit-only MTR.
+	if entryExec.calls() != 0 {
+		t.Fatalf("entry executor called %d times for exit-only MTR", entryExec.calls())
 	}
 }

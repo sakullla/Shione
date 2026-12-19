@@ -38,23 +38,34 @@ type Policy struct {
 	// In-process only. Remote workers use their own local databases.
 	Geo *netinfo.Manager `json:"-"`
 	// Frozen is filled only by the controller at admission. It never comes from the administrator.
-	Frozen   *Snapshot `json:"frozen,omitempty"`
-	Revision string    `json:"revision,omitempty"`
-	Enabled  bool      `json:"enabled"`
-	Entries  []string  `json:"entries,omitempty"`
-	Probe    string    `json:"probe,omitempty"`
-	Target   string    `json:"target,omitempty"`
-	Family   int       `json:"family"`
-	Protocol string    `json:"protocol"`
-	Port     int       `json:"port,omitempty"`
-	Rounds   int       `json:"rounds"`
-	Hops     int       `json:"hops"`
-	Timeout  int       `json:"timeout_seconds"`
-	MaxNodes int       `json:"max_nodes"`
-	Parallel int       `json:"parallel"`
+	Frozen      *Snapshot `json:"frozen,omitempty"`
+	Revision    string    `json:"revision,omitempty"`
+	Enabled     bool      `json:"enabled"`
+	Entries     []string  `json:"entries,omitempty"`
+	Probe       string    `json:"probe,omitempty"`
+	Target      string    `json:"target,omitempty"`
+	ExitAddress string    `json:"exit_address,omitempty"`
+	Family      int       `json:"family"`
+	Protocol    string    `json:"protocol"`
+	Port        int       `json:"port,omitempty"`
+	Rounds      int       `json:"rounds"`
+	Hops        int       `json:"hops"`
+	Timeout     int       `json:"timeout_seconds"`
+	MaxNodes    int       `json:"max_nodes"`
+	Parallel    int       `json:"parallel"`
 }
 
-var alias = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,47}$`)
+var (
+	alias          = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,47}$`)
+	probeBackendID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+)
+
+func (p Policy) ExitTargetLabel() string {
+	if p.Target != "" {
+		return p.Target
+	}
+	return "exit_target"
+}
 
 func allowed(ip netip.Addr, family int) bool {
 	return ip.IsValid() && ip.Zone() == "" && ip.Is4() == (family == 4) && !ip.Is4In6() && ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !specialUse(ip)
@@ -92,32 +103,46 @@ func (p Policy) Validate() error {
 			return errors.New("diagnostic entry must be a canonical authorized public address of the selected family")
 		}
 	}
-	if (p.Probe != "" || p.Target != "") && (!alias.MatchString(p.Probe) || !alias.MatchString(p.Target)) {
-		return errors.New("invalid probe or target alias")
+	if p.Probe != "" || p.ExitAddress != "" || p.Target != "" {
+		if !probeBackendID.MatchString(p.Probe) {
+			return errors.New("select an exit probe backend for the exit destination")
+		}
+		ip, e := netip.ParseAddr(p.ExitAddress)
+		if e != nil || !allowed(ip, p.Family) || ip.String() != p.ExitAddress {
+			return errors.New("exit destination must be a canonical public address of the selected family")
+		}
+		if p.Target != "" && !alias.MatchString(p.Target) {
+			return errors.New("invalid probe or target alias")
+		}
 	}
 	return nil
 }
 
 type Snapshot struct {
-	Entries       map[string]string `json:"entries"`
-	ProbeVersion  string            `json:"probe_version,omitempty"`
-	TargetVersion string            `json:"target_version,omitempty"`
+	Entries      map[string]string `json:"entries,omitempty"`
+	ProbeBackend string            `json:"probe_backend,omitempty"`
+	ExitAddress  string            `json:"exit_address,omitempty"`
 }
-type Service struct {
+
+// ProbeRequest is sent from the control plane to a bound Shione backend/agent
+// over its authenticated worker tunnel to measure the exit route segment.
+type ProbeRequest struct {
+	Address  string `json:"address"`
+	Target   string `json:"target"`
+	Revision string `json:"revision,omitempty"`
 	Family   int    `json:"family"`
 	Protocol string `json:"protocol"`
-	Port     int    `json:"port"`
-	Version  string `json:"version"`
-	Reason   string `json:"reason,omitempty"`
+	Port     int    `json:"port,omitempty"`
+	Rounds   int    `json:"rounds"`
+	Hops     int    `json:"hops"`
+	Timeout  int    `json:"timeout_seconds"`
 }
+
 type Capability struct {
-	Reason    string                        `json:"reason,omitempty"`
-	Features  []string                      `json:"features,omitempty"`
-	Services  map[string]map[string]Service `json:"services,omitempty"`
-	Versions  map[string]string             `json:"versions,omitempty"`
-	Available bool                          `json:"available"`
-	MTR       bool                          `json:"mtr"`
-	Probes    map[string][]string           `json:"probes,omitempty"`
+	Reason    string   `json:"reason,omitempty"`
+	Features  []string `json:"features,omitempty"`
+	Available bool     `json:"available"`
+	MTR       bool     `json:"mtr"`
 }
 
 // ApplicationBudget is limited to user-visible sampling and duration settings.
@@ -149,40 +174,50 @@ type Offer struct {
 }
 
 func (p Policy) Offer(c Capability) Offer {
-	o := Offer{Target: p.Target, Family: p.Family, Protocol: p.Protocol, Port: p.Port, Rounds: p.Rounds, Hops: p.Hops, Timeout: p.Timeout, MaxNodes: p.MaxNodes}
+	return p.OfferWithExit(c, nil, false)
+}
+
+func (p Policy) OfferWithExit(c Capability, exitCap *Capability, exitOnline bool) Offer {
+	targetLabel := ""
+	if p.Probe != "" && p.ExitAddress != "" {
+		targetLabel = p.ExitTargetLabel()
+	}
+	o := Offer{Target: targetLabel, Family: p.Family, Protocol: p.Protocol, Port: p.Port, Rounds: p.Rounds, Hops: p.Hops, Timeout: p.Timeout, MaxNodes: p.MaxNodes}
 	if !c.Available {
 		o.Unavailable = "worker_unsupported"
 		if c.Reason == "worker_unreachable" {
 			o.Unavailable = c.Reason
 		}
-		o.EntryReason, o.ExitReason = o.Unavailable, o.Unavailable
-		return o
-	}
-	switch {
-	case len(p.Entries) == 0:
-		o.EntryReason = "no_authorized_entry"
-	case !c.MTR:
-		o.EntryReason = c.Reason
-		if o.EntryReason == "" {
-			o.EntryReason = "mtr_unavailable"
+		o.EntryReason = o.Unavailable
+	} else {
+		switch {
+		case len(p.Entries) == 0:
+			o.EntryReason = "no_authorized_entry"
+		case !c.MTR:
+			o.EntryReason = c.Reason
+			if o.EntryReason == "" {
+				o.EntryReason = "mtr_unavailable"
+			}
+		case !c.supports(p.Family, p.Protocol):
+			o.EntryReason = "mode_unsupported"
+		default:
+			o.Entry = true
 		}
-	case !c.supports(p.Family, p.Protocol):
-		o.EntryReason = "mode_unsupported"
-	default:
-		o.Entry = true
 	}
-	target := c.Services[p.Probe][p.Target]
 	switch {
-	case len(p.Entries) == 0:
-		o.ExitReason = "no_authorized_entry"
 	case p.Probe == "":
 		o.ExitReason = "no_probe"
-	case target.Reason != "":
-		o.ExitReason = target.Reason
-	case target.Version != "" && (target.Family != p.Family || target.Protocol != p.Protocol || target.Port != p.Port):
-		o.ExitReason = "mode_unsupported"
-	case target.Version == "" || c.Versions[p.Probe] == "" || !slices.Contains(c.Probes[p.Probe], p.Target):
+	case p.ExitAddress == "":
+		o.ExitReason = "unauthorized_target"
+	case !exitOnline || exitCap == nil || !exitCap.Available:
 		o.ExitReason = "probe_unavailable"
+	case !exitCap.MTR:
+		o.ExitReason = exitCap.Reason
+		if o.ExitReason == "" {
+			o.ExitReason = "mtr_unavailable"
+		}
+	case !exitCap.supports(p.Family, p.Protocol):
+		o.ExitReason = "mode_unsupported"
 	default:
 		o.Exit = true
 	}

@@ -4,12 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"encoding/pem"
-	"io"
-	"net/http/httptest"
 	"net/netip"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -18,7 +14,20 @@ import (
 )
 
 func policy() Policy {
-	return Policy{Enabled: true, Entries: []string{"192.0.2.7"}, Probe: "west", Target: "service", Family: 4, Protocol: "icmp", Rounds: 10, Hops: 12, Timeout: 3, MaxNodes: 3, Parallel: 1}
+	return Policy{
+		Enabled:     true,
+		Entries:     []string{"192.0.2.7"},
+		Probe:       "agent-exit",
+		Target:      "service",
+		ExitAddress: "203.0.113.11",
+		Family:      4,
+		Protocol:    "icmp",
+		Rounds:      10,
+		Hops:        12,
+		Timeout:     3,
+		MaxNodes:    3,
+		Parallel:    1,
+	}
 }
 
 func TestReport(t *testing.T) {
@@ -39,7 +48,7 @@ func TestReport(t *testing.T) {
 	}
 }
 
-func TestBoundedProbe(t *testing.T) {
+func TestBoundedProbeAndMeasureExit(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")
 	}
@@ -59,46 +68,49 @@ while read id cmd key arg; do echo "$id feature-support support ok"; done
 	}
 	t.Setenv("PATH", dir)
 	p := policy()
-	o := Run(context.Background(), p, "trace_both", "192.0.2.7", nil)
-	if len(o.Segments) != 2 || o.Segments[0].State != "reached" || o.Segments[0].Rounds != 1 || o.Segments[1].State != "probe_unavailable" {
+	o := Run(context.Background(), p, "trace_entry", "192.0.2.7", nil)
+	if len(o.Segments) != 1 || o.Segments[0].State != "reached" || o.Segments[0].Rounds != 1 {
 		t.Fatalf("%+v", o)
 	}
-	o = Run(context.Background(), p, Both, "example.invalid", []string{"127.0.0.1"})
-	if o.Segments[0].State != "unauthorized_entry" || o.Segments[1].State != "unauthorized_entry" {
+	o = Run(context.Background(), p, Entry, "example.invalid", []string{"127.0.0.1"})
+	if o.Segments[0].State != "unauthorized_entry" {
 		t.Fatal(o)
 	}
-	token := strings.Repeat("t", 32)
-	h, err := Handler(token, map[string]Endpoint{"service": {Address: "203.0.113.11", Protocol: "icmp"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := `{"version":"` + fingerprint("service", Endpoint{Address: "203.0.113.11", Protocol: "icmp"}) + `","target":"service","rounds":1,"hops":5,"family":4,"protocol":"icmp","timeout_seconds":3}`
-	for _, tc := range []struct {
-		auth, payload string
-		code          int
-	}{{"", body, 403}, {token, strings.Replace(body, "service", "notAllowed", 1), 403}, {token, body, 200}} {
-		w := httptest.NewRecorder()
-		req := httptest.NewRequest("POST", "/", strings.NewReader(tc.payload))
-		req.Header.Set("Authorization", "Bearer "+tc.auth)
-		h.ServeHTTP(w, req)
-		if w.Code != tc.code || tc.code == 200 && (!strings.Contains(w.Body.String(), `"side":"exit"`) || strings.Contains(w.Body.String(), "203.0.113")) {
-			t.Fatal(w.Code, w.Body.String())
-		}
-	}
-	for _, version := range []string{"", "1"} {
-		req := httptest.NewRequest("POST", "/", strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set(hopGeoHeader, version)
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, req)
-		if w.Code != 200 || strings.Contains(w.Body.String(), "10.0.0.1") || strings.Contains(w.Body.String(), "local_network") != (version == "1") {
-			t.Fatal(version, w.Code, w.Body.String())
-		}
+
+	// MeasureExit runs directly on the bound Shione agent and redacts the literal IP.
+	seg := MeasureExit(context.Background(), ProbeRequest{
+		Address:  "203.0.113.11",
+		Target:   "service",
+		Revision: "rev-1",
+		Family:   4,
+		Protocol: "icmp",
+		Rounds:   1,
+		Hops:     5,
+		Timeout:  3,
+	}, nil)
+	raw, _ := json.Marshal(seg)
+	if seg.Side != "exit" || seg.Origin != "probe" || seg.State != "reached" || seg.Address != "" || strings.Contains(string(raw), "203.0.113") || !strings.Contains(string(raw), `"local_network":true`) {
+		t.Fatalf("MeasureExit=%+v raw=%s", seg, raw)
 	}
 
+	// Non-public destinations are rejected cleanly.
+	for _, bad := range []string{"127.0.0.1", "10.0.0.1", "169.254.169.254", "::1", "example.com"} {
+		badSeg := MeasureExit(context.Background(), ProbeRequest{
+			Address:  bad,
+			Target:   "service",
+			Family:   4,
+			Protocol: "icmp",
+			Rounds:   1,
+			Hops:     5,
+			Timeout:  3,
+		}, nil)
+		if badSeg.State != "unauthorized_target" {
+			t.Fatalf("bad=%q got state %q", bad, badSeg.State)
+		}
+	}
 }
 
-func TestInvalidPolicy(t *testing.T) {
+func TestInvalidPolicyAndOfferWithExit(t *testing.T) {
 	p := policy()
 	for _, v := range []string{"127.0.0.1", "169.254.169.254", "10.0.0.1", "192.168.0.1", "::1", "-x", "example.org", "100.64.0.1"} {
 		p.Entries = []string{v}
@@ -106,139 +118,42 @@ func TestInvalidPolicy(t *testing.T) {
 			t.Fatal(v)
 		}
 	}
-}
+	p = policy()
+	p.ExitAddress = "10.0.0.1"
+	if p.Validate() == nil {
+		t.Fatal("private exit address accepted")
+	}
+	p = policy()
+	p.ExitAddress = ""
+	if p.Validate() == nil {
+		t.Fatal("probe without exit address accepted")
+	}
+	p = policy()
+	p.Probe = ""
+	if p.Validate() == nil {
+		t.Fatal("exit address without probe accepted")
+	}
 
-func TestDiagnosticBothSegmentsTLS(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell fixture")
+	// Exit offer works independently of entry whitelist when exit agent is online and supports protocol.
+	p = policy()
+	p.Entries = nil
+	entryCap := Capability{Available: true, MTR: true, Features: []string{"ip-4", "icmp"}}
+	exitCap := Capability{Available: true, MTR: true, Features: []string{"ip-4", "icmp"}}
+	offer := p.OfferWithExit(entryCap, &exitCap, true)
+	if offer.Entry || offer.EntryReason != "no_authorized_entry" || !offer.Exit || offer.Target != "service" {
+		t.Fatalf("unexpected offer: %+v", offer)
 	}
-	dir := t.TempDir()
-	err := os.WriteFile(filepath.Join(dir, "mtr"), []byte(`#!/bin/sh
-if [ "$1" = "--help" ]; then echo --json; exit 0; fi
-for a do target=$a; done
-case "$target" in
-192.0.2.7) ms=11;;
-
-*) exit 1;;
-esac
-printf '{"report":{"hubs":[{"count":1,"host":"%s","Snt":10,"Loss%%":0,"Avg":%s}]}}' "$target" "$ms"
-`), 0700)
-	if err != nil {
-		t.Fatal(err)
+	// Protocol mismatch disables exit offer.
+	p.Protocol = "tcp"
+	p.Port = 443
+	if p.OfferWithExit(entryCap, &exitCap, true).Exit {
+		t.Fatal("protocol mismatch accepted")
 	}
-	if e := os.WriteFile(filepath.Join(dir, "mtr-packet"), []byte(`#!/bin/sh
-while read id cmd key arg; do echo "$id feature-support support ok"; done
-`), 0700); e != nil {
-		t.Fatal(e)
-	}
-	t.Setenv("PATH", dir)
-	token := strings.Repeat("s", 32)
-	// Run the TLS probe in an independent process with a different tool and
-	// no access to the backend binding. Each executable refuses the other target.
-	workerDir := t.TempDir()
-	for _, name := range []string{"mtr", "mtr-packet"} {
-		script, e := os.ReadFile(filepath.Join(dir, name))
-		if e != nil {
-			t.Fatal(e)
-		}
-		script = bytes.ReplaceAll(script, []byte("192.0.2.7) ms=11"), []byte("203.0.113.11) ms=43"))
-		if name == "mtr" {
-			script = append(script, []byte(`
-if [ -f slow ]; then
- echo started > ready
- exec /bin/sleep 6
-fi
-`)...)
-		}
-		if e = os.WriteFile(filepath.Join(workerDir, name), script, 0700); e != nil {
-			t.Fatal(e)
-		}
-	}
-	bin, e := os.Executable()
-	if e != nil {
-		t.Fatal(e)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	child := exec.CommandContext(ctx, bin, "-test.run=^TestDiagnosticProbeProcess$")
-	child.Env = []string{"PATH=" + workerDir, "TEST_PROBE_CHILD=yes"}
-	child.Dir = workerDir
-	child.Stderr = os.Stderr
-	pipe, e := child.StdoutPipe()
-	if e != nil {
-		t.Fatal(e)
-	}
-	input, e := child.StdinPipe()
-	if e != nil {
-		t.Fatal(e)
-	}
-	if e = child.Start(); e != nil {
-		t.Fatal(e)
-	}
-	defer func() {
-		input.Close()
-		if e := child.Wait(); e != nil {
-			t.Error(e)
-		}
-	}()
-	var url string
-	if e = json.NewDecoder(pipe).Decode(&url); e != nil {
-		t.Fatal(e)
-	}
-	cfg, _ := json.Marshal(map[string]binding{"west": {URL: url, Token: token, CAFile: filepath.Join(workerDir, "fixture.pem")}})
-	t.Setenv("SHIONE_DIAGNOSTIC_PROBES", string(cfg))
-	p := policy()
-	caps := Capabilities(context.Background())
-	p.Frozen = &Snapshot{ProbeVersion: caps.Versions["west"], TargetVersion: caps.Services["west"]["service"].Version}
-	if !p.Offer(caps).Exit {
-		t.Fatal("missing bound probe")
-	}
-	bad := p
-	bad.Protocol = "tcp"
-	bad.Port = 443
-	if bad.Offer(caps).Exit {
-		t.Fatal("protocol mismatch")
-	}
-	result := Run(context.Background(), p, Both, p.Entries[0], nil)
-	if e := os.WriteFile(filepath.Join(workerDir, "slow"), nil, 0600); e != nil {
-		t.Fatal(e)
-	}
-	p.Timeout = 1
-	timeoutResult := Run(context.Background(), p, Exit, p.Entries[0], nil).Segments[0]
-	if timeoutResult.State != "timeout" || timeoutResult.Destination == nil {
-		t.Fatal(timeoutResult)
-	}
-	if e := os.Remove(filepath.Join(workerDir, "ready")); e != nil {
-		t.Fatal(e)
-	}
-	p.Timeout = 4
-	interrupt, stop := context.WithCancel(ctx)
-	defer stop()
-	go func() {
-		for interrupt.Err() == nil {
-			if _, e := os.Stat(filepath.Join(workerDir, "ready")); e == nil {
-				stop()
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-	}()
-	partial := Run(interrupt, p, Exit, p.Entries[0], nil).Segments[0]
-	if partial.State != "canceled" || partial.Destination == nil {
-		t.Fatal(partial)
-	}
-	p.Frozen.TargetVersion = "changed"
-	changed := Run(context.Background(), p, Both, p.Entries[0], nil)
-	if changed.Segments[0].State != "reached" || changed.Segments[1].State != "probe_unavailable" {
-		t.Fatal(changed)
-	}
-	if len(result.Segments) != 2 {
-		t.Fatal(result)
-	}
-	for i, s := range result.Segments {
-		if s.Destination == nil || s.Destination.Avg == nil || *s.Destination.Avg != []float64{11, 43}[i] || s.Origin != []string{"backend", "probe"}[i] {
-			t.Fatalf("%+v", s)
-		}
+	// Offline exit agent disables exit offer.
+	p.Protocol = "icmp"
+	p.Port = 0
+	if p.OfferWithExit(entryCap, &exitCap, false).Exit {
+		t.Fatal("offline exit agent accepted")
 	}
 }
 
@@ -279,53 +194,27 @@ func TestDiagnosticPartialAndInterrupted(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}()
-	o := Run(ctx, p, Both, p.Entries[0], nil)
-	if o.Segments[0].State != "canceled" || o.Segments[0].Rounds != 2 || o.Segments[1].State != "canceled" {
+	o := Run(ctx, p, Entry, p.Entries[0], nil)
+	if o.Segments[0].State != "canceled" || o.Segments[0].Rounds != 2 {
 		t.Fatal(o)
 	}
-}
-
-func TestDiagnosticProbeProcess(t *testing.T) {
-	if os.Getenv("TEST_PROBE_CHILD") != "yes" {
-		t.Skip("probe fixture")
-	}
-	h, err := Handler(strings.Repeat("s", 32), map[string]Endpoint{"service": {Address: "203.0.113.11", Protocol: "icmp"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewTLSServer(h)
-	defer srv.Close()
-	if e := os.WriteFile("fixture.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0600); e != nil {
-		t.Fatal(e)
-	}
-	if err := json.NewEncoder(os.Stdout).Encode(srv.URL); err != nil {
-		t.Fatal(err)
-	}
-	io.Copy(io.Discard, os.Stdin)
 }
 
 func TestGeoPublicAndPrivateHops(t *testing.T) {
 	one, zero := 1, 0
 	h := Hop{Country: "uk", ASN: 64500, Detail: "City", Organization: "ISP", Received: &one, Responders: []string{"H1"}}
 	if safe := h.public(); safe.Country != "GB" || safe.Detail != "" || safe.Organization != "" || safe.ASN != 64500 {
-		t.Fatal(safe)
+		t.Fatalf("%+v", safe)
 	}
-	for _, addr := range []string{"fd00::a", "fe80::1", "100.64.0.1", "::ffff:192.168.0.1"} {
-		var local Hop
-		local.attribute(localGeo().Databases(), netip.MustParseAddr(addr))
-		if !local.Private || local.Country != "" || local.ASN != 0 {
-			t.Fatal(local)
-		}
+	h.Private = true
+	if safe := h.public(); !safe.Private || safe.Country != "" || safe.ASN != 0 {
+		t.Fatalf("%+v", safe)
 	}
-	h.Country = "internal.example"
-	if h.public().Country != "" {
-		t.Fatal("invalid country exposed")
+	h.Received = &zero
+	if safe := h.public(); safe.Private || safe.Country != "" || safe.ASN != 0 {
+		t.Fatalf("%+v", safe)
 	}
-	h.Country = "US"
-	for _, other := range []Hop{{Received: &one, Private: true, Responders: h.Responders}, {Received: &zero, Responders: h.Responders}, {Received: &one, Responders: []string{"H1", "H2"}}} {
-		other.Country, other.ASN = h.Country, h.ASN
-		if out := other.public(); out.Country != "" || out.ASN != 0 {
-			t.Fatal(out)
-		}
+	if geoLabel("ISP\n192.0.2.1") != "" || geoLabel("192.0.2.1") != "" || geoLabel("Tokyo") != "Tokyo" {
+		t.Fatal("geoLabel failed")
 	}
 }

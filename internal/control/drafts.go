@@ -444,7 +444,8 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 					}
 					return requestError(CodeInvalid, "diagnostics unavailable on selected backend")
 				}
-				offer := diagnosticOffer(id, policy, *caps.Diagnostics, p.BackendSpeed[id], p.BackendItems[id])
+				exitCap, exitOnline := c.diagnosticExitCap(ctx, policy.Probe)
+				offer := c.diagnosticOffer(ctx, id, policy, *caps.Diagnostics, p.BackendSpeed[id], p.BackendItems[id])
 				if r.DiagnosticVersions != nil && r.DiagnosticVersions[id] != offer.Version {
 					return diagnosticChanged()
 				}
@@ -458,11 +459,11 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 						return requestError(CodeItemDisabled, "required diagnostic item unavailable")
 					}
 				}
-				if err := validateDiagnostic(policy, *caps.Diagnostics, mode, d.Nodes, p.Selection.Selected); err != nil {
+				if err := validateDiagnostic(policy, *caps.Diagnostics, exitCap, exitOnline, mode, d.Nodes, p.Selection.Selected); err != nil {
 					return err
 				}
 				budget := d.Caps[id]
-				budget.Diagnostic, err = freezeDiagnostic(ctx, policy, *caps.Diagnostics, mode, d.Nodes, d.Resolver)
+				budget.Diagnostic, err = freezeDiagnostic(ctx, policy, mode, d.Nodes, d.Resolver)
 				if err != nil {
 					return err
 				}

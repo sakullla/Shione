@@ -33,17 +33,18 @@ func TestAdminBackendsDiagnosticSummary(t *testing.T) {
 	}
 
 	p1 := diagnostics.Policy{
-		Enabled:  true,
-		Entries:  []string{"192.0.2.7", "192.0.2.8"},
-		Probe:    "west",
-		Target:   "test",
-		Family:   4,
-		Protocol: "icmp",
-		Rounds:   4,
-		Hops:     16,
-		Timeout:  8,
-		MaxNodes: 5,
-		Parallel: 2,
+		Enabled:     true,
+		Entries:     []string{"192.0.2.7", "192.0.2.8"},
+		Probe:       "west",
+		Target:      "test",
+		ExitAddress: "203.0.113.11",
+		Family:      4,
+		Protocol:    "icmp",
+		Rounds:      4,
+		Hops:        16,
+		Timeout:     8,
+		MaxNodes:    5,
+		Parallel:    2,
 	}
 	if err := env.ctrl.saveSettingJSON(ctx, "root", "diagnostic:b1", "settings.diagnostics", p1); err != nil {
 		t.Fatal(err)
@@ -53,18 +54,19 @@ func TestAdminBackendsDiagnosticSummary(t *testing.T) {
 		t.Fatal(err)
 	}
 	p4 := diagnostics.Policy{
-		Enabled:  true,
-		Entries:  []string{"2001:db8::1"},
-		Probe:    "east",
-		Target:   "https-target",
-		Family:   6,
-		Protocol: "tcp",
-		Port:     443,
-		Rounds:   6,
-		Hops:     24,
-		Timeout:  10,
-		MaxNodes: 12,
-		Parallel: 2,
+		Enabled:     true,
+		Entries:     []string{"2001:db8::1"},
+		Probe:       "east",
+		Target:      "https-target",
+		ExitAddress: "2001:db8::2",
+		Family:      6,
+		Protocol:    "tcp",
+		Port:        443,
+		Rounds:      6,
+		Hops:        24,
+		Timeout:     10,
+		MaxNodes:    12,
+		Parallel:    2,
 	}
 	if err := env.ctrl.saveSettingJSON(ctx, "root", "diagnostic:b4", "settings.diagnostics", p4); err != nil {
 		t.Fatal(err)

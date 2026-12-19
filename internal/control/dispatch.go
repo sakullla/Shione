@@ -860,6 +860,72 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 			return err
 		}
 	}
+
+	// Agent-native exit probe orchestration:
+	// - Exit-only (mtr_exit / trace_exit): run directly on the bound exit agent.
+	// - Dual-segment (mtr_both / trace_both): run entry on this backend and exit
+	//   in parallel on the bound exit agent, merging both segments into the receipt.
+	diagMode := req.Params.Diagnostic
+	if diagnostics.WantsExit(diagMode) && req.DiagnosticPolicy != nil {
+		if !diagnostics.WantsEntry(diagMode) {
+			exitSeg := c.runExitProbeSegment(ctx, *req.DiagnosticPolicy, diagMode)
+			result := worker.ExecResult{TaskID: id, BackendID: bid, Attempt: attempt}
+			mergeExitSegmentIntoResult(&result, diagMode, req.Nodes, bid, exitSeg)
+			receipt := receiptFromResult(result, id, bid, attempt)
+			receipt.Final = true
+			_, err = c.ApplyReceipt(ctx, receipt)
+			return err
+		}
+		exitCtx, cancelExit := context.WithCancel(ctx)
+		defer cancelExit()
+		exitCh := make(chan diagnostics.Segment, 1)
+		exitPolicy := *req.DiagnosticPolicy
+		go func() {
+			exitCh <- c.runExitProbeSegment(exitCtx, exitPolicy, diagMode)
+		}()
+		mergeResult := func(result *worker.ExecResult) {
+			exitSeg := <-exitCh
+			mergeExitSegmentIntoResult(result, diagMode, req.Nodes, bid, exitSeg)
+		}
+		if canManage {
+			first, e := m.Start(ctx, req)
+			if e != nil {
+				cancelExit()
+				<-exitCh
+				if !isDurable && !isMetered && (limit == nil || (limit.UploadBytes == 0 && limit.DownloadBytes == 0)) {
+					result := worker.ExecResult{
+						Failure: &model.Failure{
+							Code:    "executor_error",
+							Owner:   model.OwnerBackend,
+							Message: importer.Redact(e.Error()),
+						},
+					}
+					_, err = c.ApplyReceipt(ctx, receiptFromResult(result, id, bid, attempt))
+					return err
+				}
+				return c.markUncertain(ctx, id, bid)
+			}
+			return c.monitorWithFinalize(ctx, m, id, bid, attempt, first, isDurable, cancelExit, mergeResult)
+		}
+		runCtx, cancel := context.WithTimeout(ctx, c.cfg.TaskTimeout)
+		defer cancel()
+		result, e := exec.Run(runCtx, req)
+		if e != nil {
+			cancelExit()
+			<-exitCh
+			if limit != nil && (limit.UploadBytes > 0 || limit.DownloadBytes > 0) {
+				return c.markUncertain(ctx, id, bid)
+			}
+			result.Failure = &model.Failure{Code: "executor_error", Owner: model.OwnerBackend, Message: importer.Redact(e.Error())}
+		} else {
+			mergeResult(&result)
+		}
+		if len(result.Measurements) == 0 && result.Failure == nil {
+			result.Failure = &model.Failure{Code: "backend_no_results", Owner: model.OwnerBackend, Message: "backend returned neither measurements nor a failure"}
+		}
+		_, err = c.ApplyReceipt(ctx, receiptFromResult(result, id, bid, attempt))
+		return err
+	}
 	if canManage {
 		first, e := m.Start(ctx, req)
 		if e != nil {
@@ -952,13 +1018,20 @@ func (c *Controller) settleNonDurableAttempt(ctx context.Context, id, bid string
 }
 
 func (c *Controller) monitor(ctx context.Context, m worker.ManagedExecutor, id, bid string, attempt int, st worker.ExecStatus, durable bool) error {
+	return c.monitorWithFinalize(ctx, m, id, bid, attempt, st, durable, nil, nil)
+}
+
+func (c *Controller) monitorWithFinalize(ctx context.Context, m worker.ManagedExecutor, id, bid string, attempt int, st worker.ExecStatus, durable bool, onCancel func(), finalize func(*worker.ExecResult)) error {
 	for {
-		stop, err := c.observe(ctx, id, bid, attempt, st, durable)
+		stop, err := c.observeWithFinalize(ctx, id, bid, attempt, st, durable, finalize)
 		if err != nil || stop {
 			return err
 		}
 		select {
 		case <-ctx.Done():
+			if onCancel != nil {
+				onCancel()
+			}
 			return ctx.Err()
 		case <-time.After(150 * time.Millisecond):
 		}
@@ -967,14 +1040,23 @@ func (c *Controller) monitor(ctx context.Context, m worker.ManagedExecutor, id, 
 			return err
 		}
 		if state.Terminal() {
+			if onCancel != nil {
+				onCancel()
+			}
 			return nil
 		}
 		if state == model.TaskCanceling {
+			if onCancel != nil {
+				onCancel()
+			}
 			st, err = m.Cancel(ctx, id, bid, attempt)
 		} else {
 			st, err = m.Status(ctx, id, bid, attempt)
 		}
 		if err != nil {
+			if onCancel != nil {
+				onCancel()
+			}
 			if !durable {
 				return c.settleNonDurableAttempt(ctx, id, bid, attempt, worker.ExecStatus{}, "executor_error", importer.Redact(err.Error()))
 			}
@@ -984,6 +1066,10 @@ func (c *Controller) monitor(ctx context.Context, m worker.ManagedExecutor, id, 
 }
 
 func (c *Controller) observe(ctx context.Context, id, bid string, attempt int, st worker.ExecStatus, durable bool) (bool, error) {
+	return c.observeWithFinalize(ctx, id, bid, attempt, st, durable, nil)
+}
+
+func (c *Controller) observeWithFinalize(ctx context.Context, id, bid string, attempt int, st worker.ExecStatus, durable bool, finalize func(*worker.ExecResult)) (bool, error) {
 	terminal := st.State == worker.ExecCompleted || st.State == worker.ExecCanceled || st.State == worker.ExecFailed
 	interrupted := st.State == worker.ExecInterrupted || st.State == worker.ExecUnknown
 	if interrupted && !durable {
@@ -999,6 +1085,9 @@ func (c *Controller) observe(ctx context.Context, id, bid string, attempt int, s
 		}
 		if result.Failure == nil && (st.State == worker.ExecFailed || st.State == worker.ExecCanceled) {
 			result.Failure = &model.Failure{Code: "executor_" + string(st.State), Owner: model.OwnerBackend, Message: fmt.Sprint("backend ", st.State)}
+		}
+		if terminal && finalize != nil {
+			finalize(&result)
 		}
 		receipt := receiptFromResult(result, id, bid, attempt)
 		receipt.Final = terminal

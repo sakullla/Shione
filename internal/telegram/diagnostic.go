@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -277,7 +278,13 @@ func (src diagnosticSource) block(l lang, mode string) string {
 func diagnosticRange(l lang, src diagnosticSource, public bool, node int) string {
 	lines := []string{quotaLabel(l, src.group)}
 	if node > 0 {
-		lines = append(lines, trf(l, "节点 #%d", node))
+		label := trf(l, "节点 #%d", node)
+		if node <= len(src.result.NodeOrder) {
+			if name := strings.TrimSpace(src.result.NodeNames[src.result.NodeOrder[node-1]]); name != "" {
+				label = fmt.Sprintf("#%d %s", node, esc(truncateRunes(name, 28)))
+			}
+		}
+		lines = append(lines, label)
 	} else if src.count > 0 {
 		lines = append(lines, trf(l, "%d 个有效节点", src.count))
 	}
@@ -530,12 +537,20 @@ func (b *Bot) diagnosticAction(ctx context.Context, q *CallbackQuery, a actionRe
 		return menu("")
 	case "diag-nodes":
 		var rows [][]choice
+		var listLines []string
 		page := max(0, d.Page)
-		for i := page; i < min(page+8, len(src.result.NodeOrder)); i++ {
+		end := min(page+8, len(src.result.NodeOrder))
+		for i := page; i < end; i++ {
 			pick := d
 			pick.Node = i + 1
 			label := fmt.Sprintf("#%d", i+1)
-			if i%2 == 0 {
+			nodeID := src.result.NodeOrder[i]
+			if name := strings.TrimSpace(src.result.NodeNames[nodeID]); name != "" {
+				listLines = append(listLines, fmt.Sprintf("%s %s", hb(label), esc(truncateRunes(name, 36))))
+			} else {
+				listLines = append(listLines, hb(label))
+			}
+			if (i-page)%2 == 0 {
 				rows = append(rows, []choice{})
 			}
 			rows[len(rows)-1] = append(rows[len(rows)-1], pick.button(label, "diag-menu"))
@@ -543,15 +558,21 @@ func (b *Bot) diagnosticAction(ctx context.Context, q *CallbackQuery, a actionRe
 		d.Node = 0
 		nav := []choice{d.button("全部节点", "diag-menu")}
 		if page > 0 {
-			d.Page = page - 8
-			nav = append(nav, d.button(lblPrevPage, "diag-nodes"))
+			prev := d
+			prev.Page = page - 8
+			nav = append(nav, prev.button(lblPrevPage, "diag-nodes"))
 		}
-		if page+8 < len(src.result.NodeOrder) {
-			d.Page = page + 8
-			nav = append(nav, d.button(lblNextPage, "diag-nodes"))
+		if end < len(src.result.NodeOrder) {
+			next := d
+			next.Page = page + 8
+			nav = append(nav, next.button(lblNextPage, "diag-nodes"))
 		}
 		rows = append(rows, nav, []choice{back})
-		return b.diagnosticPanel(ctx, panel, tr(l, "按原报告节点序号选择"), rows...)
+		body := hb(tr(l, "按原报告节点序号选择"))
+		if len(listLines) > 0 {
+			body += "\n" + strings.Join(listLines, "\n")
+		}
+		return b.diagnosticPanel(ctx, panel, body, rows...)
 	}
 	if d.Conditions != string(conditions) {
 		return menu(tr(l, diagChanged))
@@ -566,6 +587,10 @@ func (b *Bot) diagnosticAction(ctx context.Context, q *CallbackQuery, a actionRe
 		if d.Task != "" {
 			st, e := b.startReportDiagnostic(ctx, s, src, d)
 			if e != nil {
+				var reqErr *control.RequestError
+				if errors.As(e, &reqErr) {
+					return menu(localizeControlError(l, reqErr))
+				}
 				return menu(tr(l, diagFailure))
 			}
 			if a.Chat > 0 {
@@ -624,7 +649,14 @@ func (b *Bot) diagnosticAction(ctx context.Context, q *CallbackQuery, a actionRe
 		params := src.preview.Params
 		params.Diagnostic, params.DiagnosticRevision = d.Mode, ""
 		p, e := b.ctrl.Preview(ctx, actor, control.PreviewRequest{DiagnosticVersions: src.versions(), GroupID: s.GroupID, Input: *s.Input, Filter: src.preview.Filter, Items: src.items, Backends: src.ids, Params: &params, PerNodeLimit: src.preview.PerNodeLimit, ContinuationID: s.Launch})
-		if e != nil || p.Filtered != src.count || len(p.Restrictions) > 0 || len(p.Unavailable) > 0 {
+		if e != nil {
+			var reqErr *control.RequestError
+			if errors.As(e, &reqErr) {
+				return menu(localizeControlError(l, reqErr))
+			}
+			return menu(tr(l, diagFailure))
+		}
+		if p.Filtered != src.count || len(p.Restrictions) > 0 || len(p.Unavailable) > 0 {
 			return menu(tr(l, diagFailure))
 		}
 		if blocked, _ := previewQuotaStatus(p); blocked {

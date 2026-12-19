@@ -933,7 +933,7 @@ func (c *Controller) buildCatalog(ctx context.Context, actor, groupID string, ba
 				}
 				speed = single.Backends[b.ID]
 			}
-			o := diagnosticOffer(b.ID, policy, caps, speed, backendItems[b.ID])
+			o := c.diagnosticOffer(ctx, b.ID, policy, caps, speed, backendItems[b.ID])
 			visibleBackends[i].Diagnostics = &o
 		}
 	}

@@ -13,7 +13,6 @@ import {
   ShieldAlert,
   Sparkles,
   Trash2,
-  Wand2,
   X,
 } from "lucide-react";
 import { t } from "@/i18n";
@@ -41,13 +40,18 @@ interface Policy extends Limits {
   entries?: string[];
   probe?: string;
   target?: string;
+  exit_address?: string;
   parallel: number;
 }
 
-interface TargetService {
-  family: number;
-  protocol: string;
-  port?: number;
+interface ProbeBackendOption {
+  id: string;
+  name: string;
+  kind: string;
+  state: string;
+  available: boolean;
+  mtr: boolean;
+  features?: string[];
   reason?: string;
 }
 
@@ -58,10 +62,22 @@ interface Settings {
     reason?: string;
     mtr: boolean;
     features?: string[];
-    services?: Record<string, Record<string, TargetService>>;
-    probes?: Record<string, string[]>;
   };
+  probe_backends?: ProbeBackendOption[];
 }
+
+const EXIT_PRESETS_V4 = [
+  { label: "Cloudflare", alias: "cloudflare_dns", ip: "1.1.1.1" },
+  { label: "Google", alias: "google_dns", ip: "8.8.8.8" },
+  { label: "AliDNS", alias: "alidns", ip: "223.5.5.5" },
+] as const;
+
+const EXIT_PRESETS_V6 = [
+  { label: "Cloudflare v6", alias: "cloudflare_v6", ip: "2606:4700:4700::1111" },
+  { label: "Google v6", alias: "google_v6", ip: "2001:4860:4860::8888" },
+] as const;
+
+const TARGET_ALIAS_RE = /^[a-zA-Z][a-zA-Z0-9_-]{0,47}$/;
 
 const defaults: Policy = {
   enabled: false,
@@ -155,47 +171,31 @@ export function DiagnosticSettings({
   }, [path, retry]);
 
   const cap = settings?.capabilities;
-  const probes = useMemo(
-    () =>
-      [
-        ...new Set(
-          [
-            ...Object.keys(cap?.services ?? {}),
-            ...Object.keys(cap?.probes ?? {}),
-            policy.probe,
-          ].filter(Boolean) as string[]
-        ),
-      ],
-    [cap, policy.probe]
+  const probeBackends = useMemo(
+    () => settings?.probe_backends ?? [],
+    [settings?.probe_backends]
   );
 
-  const targets = useMemo(
-    () => cap?.services?.[policy.probe ?? ""] ?? {},
-    [cap, policy.probe]
+  const selectedProbe = useMemo(
+    () => probeBackends.find((item) => item.id === (policy.probe || "")),
+    [probeBackends, policy.probe]
   );
 
-  const targetNames = useMemo(
-    () =>
-      [
-        ...new Set(
-          [
-            ...Object.keys(targets),
-            ...(cap?.probes?.[policy.probe ?? ""] ?? []),
-            policy.target,
-          ].filter(Boolean) as string[]
-        ),
-      ],
-    [cap, policy.probe, policy.target, targets]
-  );
+  const probeSupportsPolicy = useMemo(() => {
+    if (!selectedProbe || selectedProbe.state === "offline" || !selectedProbe.available || !selectedProbe.mtr) {
+      return false;
+    }
+    const feats = selectedProbe.features ?? [];
+    return feats.includes(`ip-${policy.family}`) && feats.includes(policy.protocol);
+  }, [selectedProbe, policy.family, policy.protocol]);
 
-  const service = targets[policy.target ?? ""];
-  const policyPort = policy.protocol === "icmp" ? 0 : policy.port || 0;
-  const mismatch = Boolean(
-    service &&
-      (service.protocol !== policy.protocol ||
-        service.family !== policy.family ||
-        (service.port || 0) !== policyPort)
-  );
+  const exitAddressParsed = useMemo(() => {
+    const raw = (policy.exit_address || "").trim();
+    if (!raw) return null;
+    return parseDiagnosticEntries(raw, policy.family);
+  }, [policy.exit_address, policy.family]);
+
+  const exitPresets = policy.family === 6 ? EXIT_PRESETS_V6 : EXIT_PRESETS_V4;
 
   const combinedRawEntries = useMemo(
     () => [...entryTokens, entryInput].filter(Boolean).join("\n"),
@@ -230,7 +230,8 @@ export function DiagnosticSettings({
       policy.max_nodes !== init.max_nodes ||
       policy.parallel !== init.parallel ||
       (policy.probe || "") !== (init.probe || "") ||
-      (policy.target || "") !== (init.target || "")
+      (policy.target || "") !== (init.target || "") ||
+      (policy.exit_address || "").trim() !== (init.exit_address || "").trim()
     ) {
       return true;
     }
@@ -241,7 +242,7 @@ export function DiagnosticSettings({
   }, [settings, policy, entryTokens, entryInput]);
 
   const fieldErrors = useMemo(() => {
-    const errs: Partial<Record<BoundKey | "port" | "target", string>> = {};
+    const errs: Partial<Record<BoundKey | "port" | "target" | "exit_address", string>> = {};
     if (!policy.enabled) return errs;
     if (policy.protocol !== "icmp") {
       const p = Number(policy.port);
@@ -255,11 +256,23 @@ export function DiagnosticSettings({
         errs[key] = t("请输入 {0}–{1} 之间的整数", min, max);
       }
     }
-    if (policy.probe && !policy.target) {
-      errs.target = t("请选择该出口探针的预设目标");
+    if (policy.probe) {
+      const rawExit = (policy.exit_address || "").trim();
+      if (!rawExit) {
+        errs.exit_address = t("请填写出口探测目标公网 IP");
+      } else if (!exitAddressParsed || exitAddressParsed.valid.length !== 1 || exitAddressParsed.invalid.length > 0) {
+        const reason = exitAddressParsed?.invalid[0]?.reason;
+        errs.exit_address = reason
+          ? t("目标 IP 无效：{0}", invalidReasonLabel(reason))
+          : t("请输入单个与当前地址族一致的公网 IP");
+      }
+      const rawAlias = (policy.target || "").trim();
+      if (rawAlias && !TARGET_ALIAS_RE.test(rawAlias)) {
+        errs.target = t("目标别名需以字母开头，仅含字母、数字、下划线或连字符");
+      }
     }
     return errs;
-  }, [policy]);
+  }, [policy, exitAddressParsed]);
 
   const update = (next: Partial<Policy>) =>
     setPolicy((prev) => ({ ...prev, ...next }));
@@ -299,16 +312,6 @@ export function DiagnosticSettings({
     }
   }
 
-  function alignWithTarget() {
-    if (!service) return;
-    update({
-      family: service.family,
-      protocol: service.protocol,
-      port: service.protocol === "icmp" ? 0 : service.port || 0,
-    });
-    toast(t("已按预设目标对齐探测策略参数"), "ok");
-  }
-
   async function handleSave(event?: React.FormEvent) {
     event?.preventDefault();
     if (saving || !settings) return;
@@ -340,8 +343,8 @@ export function DiagnosticSettings({
         limitsSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
         return;
       }
-      if (fieldErrors.target) {
-        setError(t("绑定出口探针时必须选择对应的预设目标。"));
+      if (fieldErrors.exit_address || fieldErrors.target) {
+        setError(fieldErrors.exit_address || fieldErrors.target || t("请完善出口探测目标配置。"));
         probeSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
         return;
       }
@@ -365,11 +368,18 @@ export function DiagnosticSettings({
     setSaving(true);
     setError("");
     try {
+      const canonicalExitIP =
+        policy.probe && exitAddressParsed?.valid.length === 1
+          ? exitAddressParsed.valid[0]
+          : "";
       const payload = policy.enabled
         ? {
             ...policy,
             port: policy.protocol === "icmp" ? 0 : policy.port || 0,
             entries: parsedEntries.valid,
+            probe: policy.probe || "",
+            exit_address: canonicalExitIP,
+            target: policy.probe ? (policy.target || "").trim() : "",
           }
         : { enabled: false };
       await apiPut(path, payload);
@@ -611,7 +621,7 @@ export function DiagnosticSettings({
 
                   <p className="text-[11.5px] text-[var(--muted)]">
                     {t(
-                      "仅允许填写公网单 IP（需与下方地址族一致），支持批量粘贴自动拆分与去重，不支持网段（CIDR）。留空时仅提供应用诊断。"
+                      "填写代理节点配置中 server（中转或落地入口机）对应的公网单 IP（与下方地址族一致，不支持网段）。仅入口段 MTR 需要校验；若仅使用出口段 MTR 或应用诊断可留空。"
                     )}
                   </p>
 
@@ -962,7 +972,7 @@ export function DiagnosticSettings({
                   </div>
                 </section>
 
-                {/* Section 04: Exit Probe & Preset Target Binding */}
+                {/* Section 04: Exit Probe Agent & Destination Binding */}
                 <section
                   ref={probeSectionRef}
                   className="diag-card space-y-3.5 rounded-2xl p-4 sm:p-5"
@@ -971,165 +981,218 @@ export function DiagnosticSettings({
                     <div className="flex items-center gap-2">
                       <span className="step-pill">04</span>
                       <h3 className="text-[13.5px] font-semibold text-[var(--ink)]">
-                        {t("出口探针与预设目标绑定")}
+                        {t("出口探测后端与目标配置")}
                       </h3>
                     </div>
-                    <Badge tone={policy.probe ? "brand" : "neutral"}>
+                    <Badge
+                      tone={
+                        !policy.probe
+                          ? "neutral"
+                          : probeSupportsPolicy
+                            ? "ok"
+                            : "warn"
+                      }
+                    >
                       <Network className="h-3 w-3" />
-                      {policy.probe ? t("已选择探针") : t("未绑定")}
+                      {!policy.probe
+                        ? t("未绑定")
+                        : probeSupportsPolicy
+                          ? t("已就绪")
+                          : t("需检查后端")}
                     </Badge>
                   </div>
 
                   <p className="text-[11.5px] text-[var(--muted)]">
                     {t(
-                      "仅绑定已部署并获授权的探针。探针须对应上方授权入口，位置不能由地区或 ASN 推断。"
+                      "直接选择已接入且支持 MTR 的 Shione 测速后端 / Agent 执行出口段探测，无需单独部署探针或配置环境变量。"
                     )}
                   </p>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-3">
                     <div className="space-y-1.5">
                       <div className="text-xs font-medium text-[var(--ink-2)]">
-                        {t("出口探针")}
+                        {t("出口探测后端（Agent）")}
                       </div>
                       <Select
-                        ariaLabel={t("出口探针")}
+                        ariaLabel={t("出口探测后端（Agent）")}
                         value={policy.probe || ""}
-                        onChange={(v) => update({ probe: v, target: "" })}
+                        onChange={(v) => {
+                          if (!v) {
+                            update({ probe: "", exit_address: "", target: "" });
+                            return;
+                          }
+                          const defaultPreset = exitPresets[0];
+                          update({
+                            probe: v,
+                            exit_address:
+                              (policy.exit_address || "").trim() ||
+                              defaultPreset.ip,
+                            target:
+                              (policy.target || "").trim() ||
+                              defaultPreset.alias,
+                          });
+                        }}
                         options={[
                           { value: "", label: t("不绑定") },
-                          ...probes.map((v) => ({ value: v, label: v })),
+                          ...probeBackends.map((b) => {
+                            const statusSuffix =
+                              b.state === "offline"
+                                ? t("离线")
+                                : !b.available || !b.mtr
+                                  ? diagnosticReason(b.reason || "mtr_unavailable")
+                                  : t("在线 · 支持 MTR");
+                            return {
+                              value: b.id,
+                              label: `${b.name} (${b.id}) · ${statusSuffix}`,
+                            };
+                          }),
+                          ...(policy.probe &&
+                          !probeBackends.some((b) => b.id === policy.probe)
+                            ? [
+                                {
+                                  value: policy.probe,
+                                  label: `${policy.probe} · ${t("已移除或不可用")}`,
+                                },
+                              ]
+                            : []),
                         ]}
                       />
                     </div>
 
                     {policy.probe && (
-                      <div className="space-y-1.5">
-                        <div className="text-xs font-medium text-[var(--ink-2)]">
-                          {t("预设目标")}
+                      <>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <label className="space-y-1.5">
+                            <span className="text-xs font-medium text-[var(--ink-2)]">
+                              {t("出口探测目标 IP（IPv{0}）", policy.family)}
+                            </span>
+                            <input
+                              type="text"
+                              value={policy.exit_address || ""}
+                              onChange={(e) =>
+                                update({ exit_address: e.target.value })
+                              }
+                              placeholder={
+                                policy.family === 6
+                                  ? "2606:4700:4700::1111"
+                                  : "1.1.1.1"
+                              }
+                              className="field-input font-mono text-xs"
+                            />
+                            {fieldErrors.exit_address && (
+                              <p className="text-[11px] font-medium text-[var(--bad)]">
+                                {fieldErrors.exit_address}
+                              </p>
+                            )}
+                          </label>
+
+                          <label className="space-y-1.5">
+                            <span className="text-xs font-medium text-[var(--ink-2)]">
+                              {t("目标显示别名（可选）")}
+                            </span>
+                            <input
+                              type="text"
+                              value={policy.target || ""}
+                              onChange={(e) =>
+                                update({ target: e.target.value })
+                              }
+                              placeholder="cloudflare_dns"
+                              className="field-input font-mono text-xs"
+                            />
+                            {fieldErrors.target && (
+                              <p className="text-[11px] font-medium text-[var(--bad)]">
+                                {fieldErrors.target}
+                              </p>
+                            )}
+                          </label>
                         </div>
-                        <Select
-                          ariaLabel={t("预设目标")}
-                          value={policy.target || ""}
-                          onChange={(v) => update({ target: v })}
-                          options={[
-                            { value: "", label: t("请选择") },
-                            ...targetNames.map((v) => ({ value: v, label: v })),
-                          ]}
-                        />
-                        {fieldErrors.target && (
-                          <p className="text-[11px] font-medium text-[var(--bad)]">
-                            {fieldErrors.target}
-                          </p>
-                        )}
-                      </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] text-[var(--muted)]">
+                            {t("快捷填充：")}
+                          </span>
+                          {exitPresets.map((preset) => (
+                            <button
+                              key={preset.ip}
+                              type="button"
+                              onClick={() =>
+                                update({
+                                  exit_address: preset.ip,
+                                  target: preset.alias,
+                                })
+                              }
+                              className="btn-secondary rounded-lg px-2 py-1 font-mono text-[11px]"
+                            >
+                              {preset.label} ({preset.ip})
+                            </button>
+                          ))}
+                        </div>
+
+                        {/* Live Probe Backend Compatibility Check */}
+                        <div role="status" className="space-y-2">
+                          {selectedProbe ? (
+                            probeSupportsPolicy ? (
+                              <div className="diag-card-subtle flex flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-2.5">
+                                <span className="text-[11.5px] text-[var(--ink-2)]">
+                                  {t(
+                                    "由「{0}」执行出口段 {1} 探测（支持：{2}）",
+                                    selectedProbe.name,
+                                    formatSpec(
+                                      policy.family,
+                                      policy.protocol,
+                                      policy.port
+                                    ),
+                                    (selectedProbe.features ?? []).join(", ")
+                                  )}
+                                </span>
+                                <Badge tone="ok">
+                                  <CheckCircle2 className="h-3 w-3" />
+                                  {t("与探测策略一致")}
+                                </Badge>
+                              </div>
+                            ) : selectedProbe.state === "offline" ? (
+                              <AlertBanner tone="warn">
+                                {t(
+                                  "所选出口探测后端「{0}」当前离线，恢复在线后即可执行出口段诊断。",
+                                  selectedProbe.name
+                                )}
+                              </AlertBanner>
+                            ) : !selectedProbe.available || !selectedProbe.mtr ? (
+                              <AlertBanner tone="bad">
+                                {t(
+                                  "所选出口探测后端「{0}」暂不支持 MTR：{1}",
+                                  selectedProbe.name,
+                                  diagnosticReason(
+                                    selectedProbe.reason || "mtr_unavailable"
+                                  )
+                                )}
+                              </AlertBanner>
+                            ) : (
+                              <AlertBanner tone="warn">
+                                {t(
+                                  "所选出口探测后端「{0}」不支持当前探测策略 {1}（当前仅支持：{2}）。",
+                                  selectedProbe.name,
+                                  formatSpec(
+                                    policy.family,
+                                    policy.protocol,
+                                    policy.port
+                                  ),
+                                  (selectedProbe.features ?? []).join(", ") || "—"
+                                )}
+                              </AlertBanner>
+                            )
+                          ) : (
+                            <AlertBanner tone="bad">
+                              <span className="inline-flex items-center gap-1.5">
+                                <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                                <span>{diagnosticReason("probe_unavailable")}</span>
+                              </span>
+                            </AlertBanner>
+                          )}
+                        </div>
+                      </>
                     )}
                   </div>
-
-                  {probes.length === 0 && (
-                    <div className="diag-card-subtle space-y-2 rounded-xl px-3.5 py-3 text-[11.5px] leading-relaxed text-[var(--ink-2)]">
-                      <p className="font-medium text-[var(--ink)]">
-                        {t("当前测速后端尚未发现可用的出口探针")}
-                      </p>
-                      <p className="text-[var(--muted)]">
-                        {t(
-                          "出口探针密钥仅保留在执行端（不经过控制面）。若仅使用入口 MTR / Traceroute 或应用诊断，保持「不绑定」即可；如需开启出口段探测，请按以下两步接入："
-                        )}
-                      </p>
-                      <ol className="list-decimal space-y-1 pl-4 text-[11px] text-[var(--muted)]">
-                        <li>
-                          {t(
-                            "在目标出口机部署独立的 shione-probe（HTTPS 服务），配置 SHIONE_PROBE_CERT、SHIONE_PROBE_KEY、SHIONE_PROBE_TOKEN（至少 24 位）与 SHIONE_PROBE_TARGETS。"
-                          )}
-                        </li>
-                        <li>
-                          {t(
-                            "在该测速后端（shione 或 shione-agent 容器/进程）设置环境变量 SHIONE_DIAGNOSTIC_PROBES（JSON 映射：探针别名 → url / token / 可选 ca_file），重启后端后刷新本页即可选择。"
-                          )}
-                        </li>
-                      </ol>
-                    </div>
-                  )}
-
-                  {/* Probe Target Details & Consistency Check */}
-                  {policy.probe && policy.target && (
-                    <div role="status" className="space-y-2.5">
-                      {service ? (
-                        <>
-                          <div className="diag-card-subtle flex flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-2.5">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-[11.5px] font-medium text-[var(--muted)]">
-                                {t("目标配置详情")}
-                              </span>
-                              <Badge tone="neutral" className="font-mono">
-                                {formatSpec(
-                                  service.family,
-                                  service.protocol,
-                                  service.port
-                                )}
-                              </Badge>
-                            </div>
-                            {!mismatch && !service.reason ? (
-                              <Badge tone="ok">
-                                <CheckCircle2 className="h-3 w-3" />
-                                {t("与探测策略一致")}
-                              </Badge>
-                            ) : (
-                              <Badge tone="warn">
-                                <AlertTriangle className="h-3 w-3" />
-                                {service.reason
-                                  ? diagnosticReason(service.reason)
-                                  : t("参数不一致")}
-                              </Badge>
-                            )}
-                          </div>
-
-                          {service.reason && (
-                            <AlertBanner tone="bad">
-                              {diagnosticReason(service.reason)}
-                            </AlertBanner>
-                          )}
-
-                          {mismatch && (
-                            <AlertBanner
-                              tone="warn"
-                              title={t("预设目标与上方探测策略不一致")}
-                              actions={
-                                <button
-                                  type="button"
-                                  onClick={alignWithTarget}
-                                  className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
-                                >
-                                  <Wand2 className="h-3.5 w-3.5" />
-                                  {t("一键对齐策略参数")}
-                                </button>
-                              }
-                            >
-                              {t(
-                                "目标要求 {0}，当前策略为 {1}。不对齐将导致出口线路探测不可用。",
-                                formatSpec(
-                                  service.family,
-                                  service.protocol,
-                                  service.port
-                                ),
-                                formatSpec(
-                                  policy.family,
-                                  policy.protocol,
-                                  policy.port
-                                )
-                              )}
-                            </AlertBanner>
-                          )}
-                        </>
-                      ) : (
-                        <AlertBanner tone="bad">
-                          <span className="inline-flex items-center gap-1.5">
-                            <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-                            <span>{diagnosticReason("probe_unavailable")}</span>
-                          </span>
-                        </AlertBanner>
-                      )}
-                    </div>
-                  )}
                 </section>
               </>
             )}

@@ -1,46 +1,19 @@
 package diagnostics
 
 import (
-	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"net/netip"
-	"net/url"
 	"os"
 	"os/exec"
-	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/tideecho/tideecho/internal/netinfo"
 )
-
-// Only the execution host knows the credential. The control plane refers to
-// this connection by name. No node credentials cross this boundary.
-type binding struct {
-	URL    string `json:"url"`
-	CAFile string `json:"ca_file,omitempty"`
-	Token  string `json:"token"`
-}
-
-func bindings() map[string]binding {
-	var v map[string]binding
-	if json.Unmarshal([]byte(os.Getenv("SHIONE_DIAGNOSTIC_PROBES")), &v) != nil {
-		return nil
-	}
-	return v
-}
 
 func toolEnv() []string { return []string{"PATH=" + os.Getenv("PATH"), "LC_ALL=C"} }
 
@@ -51,6 +24,12 @@ func fingerprint(values ...any) string {
 
 func (c Capability) supports(family int, protocol string) bool {
 	return c.MTR && slices.Contains(c.Features, fmt.Sprintf("ip-%d", family)) && slices.Contains(c.Features, protocol)
+}
+
+// Supports reports whether the capability supports MTR with the given IP family
+// and transport protocol.
+func (c Capability) Supports(family int, protocol string) bool {
+	return c.supports(family, protocol)
 }
 
 // Ask the packet helper about features without issuing a send-probe command.
@@ -98,258 +77,47 @@ func localCapabilities(ctx context.Context) Capability {
 	return c
 }
 
-// Older workers strictly decode probe JSON, so additions must be opt-in.
-const hopGeoHeader = "Shione-Hop-Geo"
-
-type remoteRequest struct {
-	ID       string `json:"id,omitempty"`
-	Cancel   bool   `json:"cancel,omitempty"`
-	Version  string `json:"version"`
-	Target   string `json:"target"`
-	Rounds   int    `json:"rounds"`
-	Hops     int    `json:"hops"`
-	Timeout  int    `json:"timeout_seconds"`
-	Protocol string `json:"protocol"`
-	Family   int    `json:"family"`
-	Port     int    `json:"port"`
-}
-
-func query(ctx context.Context, b binding, in *remoteRequest, out any) error {
-	u, err := url.Parse(b.URL)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || len(b.Token) < 24 {
-		return errors.New("invalid probe binding")
-	}
-	method := http.MethodGet
-	var buf bytes.Buffer
-	if in != nil {
-		method = http.MethodPost
-		if err := json.NewEncoder(&buf).Encode(in); err != nil {
-			return err
-		}
-	}
-	req, err := http.NewRequestWithContext(ctx, method, b.URL, &buf)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+b.Token)
-	req.Header.Set(hopGeoHeader, "1")
-	transport := &http.Transport{DisableKeepAlives: true}
-	if b.CAFile != "" {
-		data, err := os.ReadFile(b.CAFile)
-		if err != nil {
-			return err
-		}
-		roots := x509.NewCertPool()
-		if !roots.AppendCertsFromPEM(data) {
-			return errors.New("invalid probe CA")
-		}
-		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
-	}
-	client := http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	res, e := client.Do(req)
-	if e != nil {
-		return e
-	}
-	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		return errors.New("probe unavailable")
-	}
-	dec := json.NewDecoder(io.LimitReader(res.Body, maxReport))
-	dec.DisallowUnknownFields()
-	return dec.Decode(out)
-}
-
+// Capabilities probes local MTR availability and supported IP families/protocols.
 func Capabilities(ctx context.Context) Capability {
-
 	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
-	cap := localCapabilities(ctx)
-	cap.Services = map[string]map[string]Service{}
-	cap.Versions = map[string]string{}
-	for name, b := range bindings() {
-		var targets map[string]Service
-		if query(ctx, b, nil, &targets) == nil {
-			if cap.Probes == nil {
-				cap.Probes = map[string][]string{}
-			}
-			cap.Services[name] = targets
-			cap.Versions[name] = fingerprint(name, b.URL, b.CAFile)
-			for k := range targets {
-				cap.Probes[name] = append(cap.Probes[name], k)
-			}
-			slices.Sort(cap.Probes[name])
-		}
-	}
-	return cap
+	return localCapabilities(ctx)
 }
 
-func remote(ctx context.Context, p Policy, s Segment) Segment {
-	// Leave time for TLS setup and for the interrupted tool to flush its report.
-	transport, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Duration(p.Timeout+3)*time.Second)
-	defer cancel()
-	b := bindings()[p.Probe]
-	if p.Frozen == nil || p.Frozen.ProbeVersion != fingerprint(p.Probe, b.URL, b.CAFile) || p.Frozen.TargetVersion == "" {
-		s.State = "probe_unavailable"
-		return s
+// MeasureExit executes an exit-segment MTR observation on the bound Shione
+// worker/agent toward the administrator-configured canonical public IP.
+func MeasureExit(ctx context.Context, req ProbeRequest, geo *netinfo.Manager) Segment {
+	target := strings.TrimSpace(req.Target)
+	if !alias.MatchString(target) {
+		target = "exit_target"
 	}
-	in := remoteRequest{ID: rand.Text(), Version: p.Frozen.TargetVersion, Target: p.Target, Rounds: p.Rounds, Hops: p.Hops, Timeout: p.Timeout, Protocol: p.Protocol, Family: p.Family, Port: p.Port}
-	var result Segment
-	if ctx.Err() != nil {
-		s.State = "canceled"
-		return s
+	p := Policy{
+		Enabled:  true,
+		Family:   req.Family,
+		Protocol: req.Protocol,
+		Port:     req.Port,
+		Rounds:   req.Rounds,
+		Hops:     req.Hops,
+		Timeout:  req.Timeout,
+		MaxNodes: 1,
+		Parallel: 1,
+		Geo:      geo,
 	}
-	done := make(chan error, 1)
-	go func() { done <- query(transport, b, &in, &result) }()
-	var err error
-	var stopped string
-	select {
-	case err = <-done:
-	case <-ctx.Done():
-		// Cancel over the authenticated control channel while the result stream
-		// remains open. Closing the stream is the fallback if no ack arrives.
-		stopped = "canceled"
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			stopped = "timeout"
-		}
-		ack, stop := context.WithTimeout(transport, 500*time.Millisecond)
-		var ok bool
-		if query(ack, b, &remoteRequest{ID: in.ID, Cancel: true}, &ok) != nil || !ok {
-			cancel()
-		}
-		stop()
-		timer := time.AfterFunc(1500*time.Millisecond, cancel)
-		err = <-done
-		timer.Stop()
-		s.State = stopped
+	seg := base(p, "exit", "probe", target)
+	ip, err := netip.ParseAddr(strings.TrimSpace(req.Address))
+	if err != nil || p.Validate() != nil || !allowed(ip, p.Family) || ip.String() != strings.TrimSpace(req.Address) {
+		seg.State = "unauthorized_target"
+		return seg
 	}
-	if err != nil {
-		if stopped == "" {
-			s.State = "probe_unavailable"
-			if transport.Err() != nil {
-				s.State = "timeout"
-			}
-		}
-		return s
+	seg = measure(ctx, p, ip, seg)
+	seg.Address = ""
+	seg.Condition = fingerprint(req.Revision, target, ip.String())
+	if !seg.Safe() {
+		fallback := base(p, "exit", "probe", target)
+		fallback.State = "invalid_report"
+		return fallback
 	}
-	if result.Side != "exit" || result.Family != p.Family || result.Protocol != p.Protocol || result.Target != p.Target || result.Port != p.Port || result.Requested != p.Rounds || !result.consistent(p.Hops) || len(result.Hops) > p.Hops*8 {
-		return s
-	}
-	if stopped != "" {
-		result.State = stopped
-	}
-	result.Address = ""
-	result.Condition = fingerprint(p.Frozen.ProbeVersion, p.Frozen.TargetVersion, p.Revision)
-	result.Origin = "probe"
-	for _, h := range result.Hops {
-		if netinfo.CanonicalCountry(h.Country) != h.Country || geoLabel(h.Organization) != h.Organization || geoLabel(h.Detail) != h.Detail {
-			return s
-		}
-	}
-	if !result.Safe() {
-		return s
-	}
-	return result
-}
-
-// A probe can only measure a deployment-defined literal and service. Even
-// authenticated callers cannot supply a URL, an address or an arbitrary port.
-type Endpoint struct {
-	Address  string `json:"address"`
-	Protocol string `json:"protocol"`
-	Port     int    `json:"port"`
-}
-
-func Handler(token string, targets map[string]Endpoint) (http.Handler, error) {
-	if len(token) < 24 || len(targets) == 0 {
-		return nil, errors.New("missing token or targets")
-	}
-	for k, t := range targets {
-		ip, e := netip.ParseAddr(t.Address)
-		policy := Policy{Enabled: true, Family: familyOf(ip), Protocol: t.Protocol, Port: t.Port, MaxNodes: 1, Parallel: 1, Timeout: 1, Rounds: 1, Hops: 1}
-		if e != nil || !alias.MatchString(k) || !allowed(ip, familyOf(ip)) || policy.Validate() != nil {
-			return nil, errors.New("invalid probe target")
-		}
-	}
-	slots := make(chan struct{}, 2)
-	var running sync.Map
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
-			w.WriteHeader(403)
-			return
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
-		if r.Method == http.MethodGet {
-			names := map[string]Service{}
-			ctx, cancel := context.WithTimeout(r.Context(), time.Second)
-			defer cancel()
-			c := localCapabilities(ctx)
-			for k, t := range targets {
-				family := familyOf(netip.MustParseAddr(t.Address))
-				reason := c.Reason
-				if c.MTR && !c.supports(family, t.Protocol) {
-					reason = "mode_unsupported"
-				}
-				names[k] = Service{family, t.Protocol, t.Port, fingerprint(k, t), reason}
-			}
-			json.NewEncoder(w).Encode(names)
-			return
-		}
-		if r.Method != http.MethodPost {
-			w.WriteHeader(405)
-			return
-		}
-		var q remoteRequest
-		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
-		d.DisallowUnknownFields()
-		if d.Decode(&q) != nil {
-			w.WriteHeader(400)
-			return
-		}
-		if q.Cancel {
-			stop, found := running.Load(q.ID)
-			if found {
-				stop.(context.CancelFunc)()
-			}
-			json.NewEncoder(w).Encode(found)
-			return
-		}
-		p := Policy{Enabled: true, MaxNodes: 1, Parallel: 1, Family: q.Family, Protocol: q.Protocol, Port: q.Port, Timeout: q.Timeout, Rounds: q.Rounds, Hops: q.Hops}
-		t, ok := targets[q.Target]
-		ip, err := netip.ParseAddr(t.Address)
-		if !ok || q.Version != fingerprint(q.Target, t) || err != nil || p.Validate() != nil || t.Protocol != q.Protocol || t.Port != q.Port || !allowed(ip, p.Family) {
-			w.WriteHeader(403)
-			return
-		}
-		select {
-		case slots <- struct{}{}:
-			defer func() { <-slots }()
-		default:
-			w.WriteHeader(429)
-			return
-		}
-		job, stop := context.WithCancel(r.Context())
-		defer stop()
-		if q.ID != "" {
-			if _, loaded := running.LoadOrStore(q.ID, stop); loaded {
-				w.WriteHeader(409)
-				return
-			}
-			defer running.Delete(q.ID)
-		}
-		result := measure(job, p, ip, base(p, "exit", "probe", q.Target))
-		if r.Header.Get(hopGeoHeader) != "1" {
-			omit := func(h *Hop) { h.Country, h.ASN, h.Private, h.Detail, h.Organization = "", 0, false, "", "" }
-			for i := range result.Hops {
-				omit(&result.Hops[i])
-			}
-			if result.Destination != nil {
-				omit(result.Destination)
-			}
-		}
-		json.NewEncoder(w).Encode(result)
-	}), nil
+	return seg
 }
 
 func (s Segment) Safe() bool {
@@ -384,7 +152,7 @@ func (s Segment) consistent(limit int) bool {
 		}
 		last = h.Number
 		peak = max(peak, h.Sent)
-		if s.Destination != nil && reflect.DeepEqual(h, *s.Destination) && *h.Received > 0 {
+		if s.Destination != nil && reflectEqualHop(h, *s.Destination) && *h.Received > 0 {
 			found = true
 		}
 	}
@@ -401,6 +169,22 @@ func (s Segment) consistent(limit int) bool {
 	default:
 		return peak == 0
 	}
+}
+
+func reflectEqualHop(a, b Hop) bool {
+	if a.Number != b.Number || a.Sent != b.Sent || a.Country != b.Country || a.ASN != b.ASN || a.Private != b.Private || a.Detail != b.Detail || a.Organization != b.Organization {
+		return false
+	}
+	if !slices.Equal(a.Responders, b.Responders) {
+		return false
+	}
+	eqInt := func(x, y *int) bool {
+		return (x == nil && y == nil) || (x != nil && y != nil && *x == *y)
+	}
+	eqFloat := func(x, y *float64) bool {
+		return (x == nil && y == nil) || (x != nil && y != nil && *x == *y)
+	}
+	return eqInt(a.Received, b.Received) && eqFloat(a.Loss, b.Loss) && eqFloat(a.Last, b.Last) && eqFloat(a.Avg, b.Avg) && eqFloat(a.Best, b.Best) && eqFloat(a.Worst, b.Worst) && eqFloat(a.StdDev, b.StdDev)
 }
 
 func familyOf(ip netip.Addr) int {

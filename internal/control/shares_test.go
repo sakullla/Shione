@@ -22,17 +22,18 @@ func TestSharedDiagnosticStatusModeAndRedaction(t *testing.T) {
 	env.registerBackend("b1", model.BackendOnline)
 
 	policy := diagnostics.Policy{
-		Enabled:  true,
-		Entries:  []string{"192.0.2.7"},
-		Probe:    "west",
-		Target:   "test",
-		Family:   4,
-		Protocol: "icmp",
-		Rounds:   4,
-		Hops:     8,
-		MaxNodes: 5,
-		Parallel: 1,
-		Timeout:  6,
+		Enabled:     true,
+		Entries:     []string{"192.0.2.7"},
+		Probe:       "b1",
+		Target:      "test",
+		ExitAddress: "203.0.113.11",
+		Family:      4,
+		Protocol:    "icmp",
+		Rounds:      4,
+		Hops:        8,
+		MaxNodes:    5,
+		Parallel:    1,
+		Timeout:     6,
 	}
 	if err := env.ctrl.saveSettingJSON(ctx, "root", "diagnostic:b1", "settings.diagnostics", policy); err != nil {
 		t.Fatal(err)

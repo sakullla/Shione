@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/tideecho/tideecho/internal/diagnostics"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/importer"
 	"github.com/tideecho/tideecho/internal/model"
@@ -68,11 +69,12 @@ type LocalOptions struct {
 type LocalExecutor struct {
 	opts LocalOptions
 
-	mu      sync.Mutex
-	active  map[attemptID]*localAttempt
-	journal *attemptJournal
-	initErr error
-	closed  bool
+	mu         sync.Mutex
+	active     map[attemptID]*localAttempt
+	journal    *attemptJournal
+	probeSlots chan struct{}
+	initErr    error
+	closed     bool
 }
 
 // NewLocalExecutor returns a local executor.
@@ -86,10 +88,28 @@ func NewLocalExecutor(opts LocalOptions) *LocalExecutor {
 	opts.Targets = append([]engine.Target(nil), opts.Targets...)
 	opts.CustomProbes = model.CloneCustomProbes(opts.CustomProbes)
 	journal, err := openJournal(opts.StateDir)
-	return &LocalExecutor{opts: opts, active: make(map[attemptID]*localAttempt), journal: journal, initErr: err}
+	return &LocalExecutor{
+		opts:       opts,
+		active:     make(map[attemptID]*localAttempt),
+		journal:    journal,
+		probeSlots: make(chan struct{}, 4),
+		initErr:    err,
+	}
 }
 
 var _ Executor = (*LocalExecutor)(nil)
+var _ ProbeExecutor = (*LocalExecutor)(nil)
+
+// RunProbe executes an exit-segment MTR observation directly on this worker.
+func (e *LocalExecutor) RunProbe(ctx context.Context, req diagnostics.ProbeRequest) (diagnostics.Segment, error) {
+	select {
+	case e.probeSlots <- struct{}{}:
+		defer func() { <-e.probeSlots }()
+	case <-ctx.Done():
+		return diagnostics.Segment{}, ctx.Err()
+	}
+	return diagnostics.MeasureExit(ctx, req, nil), nil
+}
 
 // SetTargets replaces the detection targets and, when positive, the default
 // node concurrency used by attempts admitted from now on. Attempts already

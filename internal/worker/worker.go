@@ -243,6 +243,11 @@ type ManagedExecutor interface {
 	Capabilities(context.Context) (Capabilities, error)
 }
 
+// ProbeExecutor runs an exit-segment MTR observation on a Shione worker/agent.
+type ProbeExecutor interface {
+	RunProbe(ctx context.Context, req diagnostics.ProbeRequest) (diagnostics.Segment, error)
+}
+
 // Executor runs and reports task attempts on one backend.
 type Executor interface {
 	// Run executes req synchronously. A returned error means the dispatch could

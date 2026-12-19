@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tideecho/tideecho/internal/diagnostics"
 	"github.com/tideecho/tideecho/internal/importer"
 )
 
@@ -47,6 +48,15 @@ func NewRemoteExecutor(opts RemoteOptions) *RemoteExecutor {
 }
 
 var _ ManagedExecutor = (*RemoteExecutor)(nil)
+var _ ProbeExecutor = (*RemoteExecutor)(nil)
+
+func (r *RemoteExecutor) RunProbe(ctx context.Context, req diagnostics.ProbeRequest) (diagnostics.Segment, error) {
+	var seg diagnostics.Segment
+	if err := r.do(ctx, http.MethodPost, "/probe", req, &seg); err != nil {
+		return diagnostics.Segment{}, err
+	}
+	return seg, nil
+}
 
 func (r *RemoteExecutor) BindJournal(id string) (ManagedExecutor, error) {
 	raw, err := hex.DecodeString(id)

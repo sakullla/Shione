@@ -326,6 +326,18 @@ export function friendlyMessage(
   if (message === "invalid probe or target alias") {
     return t("探针或目标别名格式无效，需以字母开头，仅含字母、数字、下划线或连字符。");
   }
+  if (message === "select an exit probe backend for the exit destination") {
+    return t("请先选择一个出口探测后端（Agent）。");
+  }
+  if (message === "exit destination must be a canonical public address of the selected family") {
+    return t("出口探测目标必须是与当前地址族一致的标准公网 IP 地址。");
+  }
+  if (message === "selected exit probe backend does not exist") {
+    return t("所选出口探测后端不存在，请刷新后重新选择。");
+  }
+  if (message === "selected exit probe backend does not support diagnostics") {
+    return t("所选后端不支持原生高级诊断，请选择 Shione 原生后端或 Agent。");
+  }
   if (message === "no failed nodes to retest") {
     return t("本次任务没有可复测的失败节点。");
   }

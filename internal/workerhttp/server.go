@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/tideecho/tideecho/internal/buildinfo"
+	"github.com/tideecho/tideecho/internal/diagnostics"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/importer"
 	"github.com/tideecho/tideecho/internal/model"
@@ -54,6 +55,7 @@ func New(executor worker.Executor, token string) http.Handler {
 	mux.HandleFunc("GET /capabilities", s.capabilities)
 	mux.HandleFunc("POST /start", s.start)
 	mux.HandleFunc("POST /cancel", s.cancel)
+	mux.HandleFunc("POST /probe", s.probe)
 	mux.HandleFunc("/journals/{journal}/{action}", s.boundJournal)
 	return mux
 }
@@ -86,6 +88,8 @@ func (s *workerServer) boundJournal(w http.ResponseWriter, r *http.Request) {
 		scoped.cancel(w, r)
 	case "GET capabilities":
 		scoped.capabilities(w, r)
+	case "POST probe":
+		scoped.probe(w, r)
 	default:
 		http.NotFound(w, r)
 	}
@@ -215,6 +219,29 @@ func (s *workerServer) cancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeWorkerJSON(w, http.StatusOK, status)
+}
+
+func (s *workerServer) probe(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(r) {
+		writeWorkerError(w, http.StatusUnauthorized, "invalid worker token")
+		return
+	}
+	prober, ok := s.executor.(worker.ProbeExecutor)
+	if !ok {
+		writeWorkerError(w, http.StatusNotFound, "worker probe unavailable")
+		return
+	}
+	var req diagnostics.ProbeRequest
+	if err := decodeWorkerJSON(r, &req); err != nil {
+		writeWorkerError(w, http.StatusBadRequest, "invalid probe request")
+		return
+	}
+	seg, err := prober.RunProbe(r.Context(), req)
+	if err != nil {
+		writeWorkerError(w, http.StatusServiceUnavailable, importer.Redact(err.Error()))
+		return
+	}
+	writeWorkerJSON(w, http.StatusOK, seg)
 }
 
 func (s *workerServer) authorized(r *http.Request) bool {

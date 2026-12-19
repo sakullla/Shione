@@ -46,14 +46,8 @@ func Run(ctx context.Context, p Policy, mode, server string, candidates []string
 		out.Segments = append(out.Segments, seg)
 	}
 	if WantsExit(mode) {
-		seg := base(p, "exit", "probe", p.Target)
-		if !authorized {
-			seg.State = "unauthorized_entry"
-		} else if ctx.Err() == nil {
-			seg = remote(ctx, p, seg)
-		} else {
-			seg.State = "canceled"
-		}
+		seg := base(p, "exit", "probe", p.ExitTargetLabel())
+		seg.State = "probe_unavailable"
 		out.Segments = append(out.Segments, seg)
 	}
 	return out

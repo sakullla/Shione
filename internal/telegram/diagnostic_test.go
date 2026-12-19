@@ -20,7 +20,7 @@ import (
 type diagnosticExecutor struct{ fakeExecutor }
 
 func (*diagnosticExecutor) Capabilities(context.Context) (worker.Capabilities, error) {
-	return worker.Capabilities{Diagnostics: &diagnostics.Capability{Available: true, MTR: true, Features: []string{"ip-4", "icmp"}, Versions: map[string]string{"bound": "v1"}, Probes: map[string][]string{"bound": {"office"}}, Services: map[string]map[string]diagnostics.Service{"bound": {"office": {Version: "v2", Family: 4, Protocol: "icmp"}}}}}, nil
+	return worker.Capabilities{Diagnostics: &diagnostics.Capability{Available: true, MTR: true, Features: []string{"ip-4", "icmp"}}}, nil
 }
 func (*diagnosticExecutor) Cancel(context.Context, string, string, int) (worker.ExecStatus, error) {
 	return worker.ExecStatus{}, nil
@@ -30,12 +30,11 @@ func testObservation() *diagnostics.Observation {
 	noReply, loss, last, best, worst, std := 100., 20., 31., 27., 33., 2.2
 	dst := diagnostics.Hop{Country: "JP", ASN: 2497, Number: 2, Sent: 5, Received: &got, Avg: &ms, Loss: &loss, Last: &last, Best: &best, Worst: &worst, StdDev: &std, Responders: []string{"H2"}}
 	entry := diagnostics.Segment{Requested: 5, Side: "entry", Origin: "backend", Target: "secret", Address: "192.0.2.7", Condition: "hidden", Family: 4, Protocol: "icmp", Rounds: 5, Started: time.Now().Unix(), State: "reached", Hops: []diagnostics.Hop{{Number: 1, Sent: 5, Received: &zero, Loss: &noReply}, dst}, Destination: &dst}
-	exit := diagnostics.Segment{Requested: 5, Side: "exit", Origin: "probe", Target: "office", Family: 4, Protocol: "icmp", Started: entry.Started, State: "probe_unavailable"}
-	return &diagnostics.Observation{Mode: diagnostics.Both, Segments: []diagnostics.Segment{entry, exit}}
+	return &diagnostics.Observation{Mode: diagnostics.Entry, Segments: []diagnostics.Segment{entry}}
 }
 func (e *diagnosticExecutor) Run(ctx context.Context, req worker.ExecRequest) (worker.ExecResult, error) {
 	r, err := e.fakeExecutor.Run(ctx, req)
-	if req.Params.Diagnostic == diagnostics.Both {
+	if req.Params.Diagnostic == diagnostics.Both || req.Params.Diagnostic == diagnostics.Entry {
 		for i := range r.Measurements {
 			m := &r.Measurements[i]
 			m.HasValue = false
@@ -55,7 +54,7 @@ func setDiagnosticPolicy(t *testing.T, e *botEnv, exit bool) {
 	t.Helper()
 	p := diagnostics.Policy{Enabled: true, Entries: []string{"192.0.2.7"}, Family: 4, Protocol: "icmp", Rounds: 5, Hops: 8, Timeout: 10, MaxNodes: 8, Parallel: 1}
 	if exit {
-		p.Probe, p.Target = "bound", "office"
+		p.Probe, p.Target, p.ExitAddress = "b1", "office", "203.0.113.11"
 	}
 	raw, _ := json.Marshal(p)
 	if _, err := e.bot.db.Exec("INSERT OR REPLACE INTO system_settings(key,value,updated_at) VALUES('diagnostic:b1',?,1)", string(raw)); err != nil {
@@ -191,6 +190,9 @@ func TestDiagnosticFromReport(t *testing.T) {
 	}
 	click(lblDiagnostic)
 	click("选择节点")
+	if !strings.Contains(card().Text, "#1") || !strings.Contains(card().Text, "US Node") || !strings.Contains(card().Text, "JP Node") {
+		t.Fatalf("diag-nodes missing node names: %s", card().Text)
+	}
 	click("#2")
 	click("两段对照")
 	review := card()
@@ -628,6 +630,9 @@ func TestDiagnosticFallbackGroupReport(t *testing.T) {
 	e.api.mu.Unlock()
 	click(lblDiagnostic)
 	click("选择节点")
+	if !strings.Contains(card().Text, "#1") || !strings.Contains(card().Text, "US Node") || !strings.Contains(card().Text, "JP Node") {
+		t.Fatalf("diag-nodes missing node names: %s", card().Text)
+	}
 	click("#2")
 	click("入口线路")
 	confirm := card()
