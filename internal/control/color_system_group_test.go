@@ -534,3 +534,312 @@ func TestScopedReportPreferencesPrecedenceCatalogAndPNG(t *testing.T) {
 		t.Fatalf("Group A after disabling independent prefs = %+v, want instance defaults", gotAAfterDisable)
 	}
 }
+
+func TestScaleTiersOverridesInheritedCustomThresholdsAcrossLayers(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	env := newTestEnvWith(t, func(cfg *Config) {
+		cfg.AutoDispatch = false
+		cfg.Now = func() time.Time { return now }
+	})
+	c := env.ctrl
+	env.setupUsers("alice", "bob")
+	env.executors["b1"] = &exportTestExecutor{}
+	if _, err := c.RegisterBackend(ctx, "root", BackendInput{
+		ID: "b1", Name: "HK", Kind: model.BackendLocal, State: model.BackendOnline,
+		Targets: []engine.Target{
+			{Purpose: engine.PurposeLatency, URL: "http://127.0.0.1:9"},
+			{Purpose: engine.PurposeDownload, URL: "http://127.0.0.1:9/dl", SizeBytes: 1 << 20},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := c.store.db.ExecContext(ctx, "INSERT INTO telegram_bindings(telegram_id, user_id) VALUES(?, ?)", "200", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	c.SetGroupMemberVerifier(func(_ context.Context, _ string, tg string) (GroupMembership, error) {
+		return GroupMembership{Member: tg == "200", Admin: tg == "200"}, nil
+	})
+
+	const (
+		groupFine   = "-9301" // explicit ScaleTiers=9, no custom thresholds -> clears instance custom thresholds
+		groupStd    = "-9302" // explicit ScaleTiers=7, no custom thresholds -> clears instance custom thresholds
+		groupTheme  = "-9303" // Theme=dark only (ScaleTiers=0) -> preserves instance custom thresholds
+		groupCustom = "-9304" // custom group thresholds -> cleared by ?scale_tiers=7|9, preserved by ?theme=dark
+	)
+	for _, gid := range []string{groupFine, groupStd, groupTheme, groupCustom} {
+		if _, err := c.AllocateGroup(ctx, "root", GroupAllocation{
+			ID: gid, Name: "G" + gid, Enabled: true, Backends: []string{"b1"}, Limits: GroupLimits{-1, -1, -1},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	instLat := []int{50, 150, 300, 600}
+	instSpd := []float64{20, 100, 300, 800}
+	if _, err := c.SaveReportDefaults(ctx, "root", model.ReportPreferences{
+		Theme:             model.ReportThemeLight,
+		Style:             model.ReportStyleModern,
+		ScaleTiers:        model.ScaleTiersStandard,
+		LatencyThresholds: instLat,
+		SpeedThresholds:   instSpd,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	grpCustomLat := []int{40, 120, 250}
+	grpCustomSpd := []float64{15, 75, 250}
+	groupPolicies := map[string]*model.ReportPreferences{
+		groupFine:   {ScaleTiers: model.ScaleTiersFine},
+		groupStd:    {ScaleTiers: model.ScaleTiersStandard},
+		groupTheme:  {Theme: model.ReportThemeDark},
+		groupCustom: {LatencyThresholds: grpCustomLat, SpeedThresholds: grpCustomSpd},
+	}
+	for gid, rp := range groupPolicies {
+		if _, err := c.ConfigureGroup(ctx, "root", gid, GroupPolicy{
+			Enabled:          true,
+			Backends:         []string{"b1"},
+			Limits:           GroupLimits{-1, -1, -1},
+			AllowPublicShare: true,
+			ReportPrefs:      rp,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Alice sets personal ScaleTiers=9 (no custom thresholds); Bob sets personal Theme=dark (ScaleTiers=0).
+	if _, err := c.SaveUserPreferences(ctx, "alice", UserPreferences{
+		ReportPrefs: model.ReportPreferences{ScaleTiers: model.ScaleTiersFine},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.SaveUserPreferences(ctx, "bob", UserPreferences{
+		ReportPrefs: model.ReportPreferences{Theme: model.ReportThemeDark},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Group with explicit ScaleTiers=9 clears inherited Instance custom thresholds.
+	gotGroupFine, err := c.ResolveScopedReportPreferences(ctx, "alice", groupFine, "", model.ReportPreferences{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotGroupFine.ScaleTiers != model.ScaleTiersFine || gotGroupFine.LatencyThresholds != nil || gotGroupFine.SpeedThresholds != nil {
+		t.Fatalf("groupFine resolved = %+v, want ScaleTiers=9 and nil custom thresholds", gotGroupFine)
+	}
+
+	// 2. Group with explicit ScaleTiers=7 also clears inherited Instance custom thresholds.
+	gotGroupStd, err := c.ResolveScopedReportPreferences(ctx, "alice", groupStd, "", model.ReportPreferences{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotGroupStd.ScaleTiers != model.ScaleTiersStandard || gotGroupStd.LatencyThresholds != nil || gotGroupStd.SpeedThresholds != nil {
+		t.Fatalf("groupStd resolved = %+v, want ScaleTiers=7 and nil custom thresholds", gotGroupStd)
+	}
+
+	// 3. Group with Theme=dark only (ScaleTiers=0) preserves inherited Instance custom thresholds.
+	gotGroupTheme, err := c.ResolveScopedReportPreferences(ctx, "alice", groupTheme, "", model.ReportPreferences{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotGroupTheme.Theme != model.ReportThemeDark ||
+		!slices.Equal(gotGroupTheme.LatencyThresholds, instLat) ||
+		!slices.Equal(gotGroupTheme.SpeedThresholds, instSpd) {
+		t.Fatalf("groupTheme resolved = %+v, want Theme=dark and inherited instance custom thresholds", gotGroupTheme)
+	}
+
+	// 4. Personal task: Alice (ScaleTiers=9) clears Instance custom thresholds; Bob (Theme=dark) preserves them.
+	gotAlicePersonal, err := c.ResolveScopedReportPreferences(ctx, "alice", "", "", model.ReportPreferences{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotAlicePersonal.ScaleTiers != model.ScaleTiersFine || gotAlicePersonal.LatencyThresholds != nil || gotAlicePersonal.SpeedThresholds != nil {
+		t.Fatalf("alice personal resolved = %+v, want ScaleTiers=9 and nil custom thresholds", gotAlicePersonal)
+	}
+	gotBobPersonal, err := c.ResolveScopedReportPreferences(ctx, "bob", "", "", model.ReportPreferences{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotBobPersonal.Theme != model.ReportThemeDark ||
+		!slices.Equal(gotBobPersonal.LatencyThresholds, instLat) ||
+		!slices.Equal(gotBobPersonal.SpeedThresholds, instSpd) {
+		t.Fatalf("bob personal resolved = %+v, want Theme=dark and inherited instance custom thresholds", gotBobPersonal)
+	}
+
+	// 5. One-off query ?scale_tiers=7 or ?scale_tiers=9 clears custom thresholds inherited from Instance/Group/User,
+	//    while ?theme=dark (without scale_tiers) preserves inherited custom thresholds.
+	qFine, err := ParseReportQueryPrefs(httptest.NewRequest(http.MethodGet, "/?scale_tiers=9", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	qStd, err := ParseReportQueryPrefs(httptest.NewRequest(http.MethodGet, "/?scale_tiers=7", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	qDark, err := ParseReportQueryPrefs(httptest.NewRequest(http.MethodGet, "/?theme=dark", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := c.ResolveScopedReportPreferences(ctx, "alice", groupCustom, "", qFine); err != nil {
+		t.Fatal(err)
+	} else if got.ScaleTiers != model.ScaleTiersFine || got.LatencyThresholds != nil || got.SpeedThresholds != nil {
+		t.Fatalf("groupCustom + ?scale_tiers=9 = %+v, want ScaleTiers=9 and nil thresholds", got)
+	}
+	if got, err := c.ResolveScopedReportPreferences(ctx, "alice", groupCustom, "", qStd); err != nil {
+		t.Fatal(err)
+	} else if got.ScaleTiers != model.ScaleTiersStandard || got.LatencyThresholds != nil || got.SpeedThresholds != nil {
+		t.Fatalf("groupCustom + ?scale_tiers=7 = %+v, want ScaleTiers=7 and nil thresholds", got)
+	}
+	if got, err := c.ResolveScopedReportPreferences(ctx, "alice", groupCustom, "", qDark); err != nil {
+		t.Fatal(err)
+	} else if got.Theme != model.ReportThemeDark ||
+		!slices.Equal(got.LatencyThresholds, grpCustomLat) ||
+		!slices.Equal(got.SpeedThresholds, grpCustomSpd) {
+		t.Fatalf("groupCustom + ?theme=dark = %+v, want Theme=dark and preserved group custom thresholds", got)
+	}
+	if got, err := c.ResolveScopedReportPreferences(ctx, "bob", "", "", qFine); err != nil {
+		t.Fatal(err)
+	} else if got.ScaleTiers != model.ScaleTiersFine || got.LatencyThresholds != nil || got.SpeedThresholds != nil {
+		t.Fatalf("bob personal + ?scale_tiers=9 = %+v, want ScaleTiers=9 and nil thresholds", got)
+	}
+	if got, err := c.ResolveScopedReportPreferences(ctx, "bob", "", "", qStd); err != nil {
+		t.Fatal(err)
+	} else if got.ScaleTiers != model.ScaleTiersStandard || got.LatencyThresholds != nil || got.SpeedThresholds != nil {
+		t.Fatalf("bob personal + ?scale_tiers=7 = %+v, want ScaleTiers=7 and nil thresholds", got)
+	}
+	if got, err := c.ResolveScopedReportPreferences(ctx, "bob", "", "", qDark); err != nil {
+		t.Fatal(err)
+	} else if !slices.Equal(got.LatencyThresholds, instLat) || !slices.Equal(got.SpeedThresholds, instSpd) {
+		t.Fatalf("bob personal + ?theme=dark = %+v, want preserved instance custom thresholds", got)
+	}
+
+	// 6. Verify SharedTaskView.ReportPrefs and actual PNG rendering for Group tasks & Shares.
+	submitAndFinish := func(actor, gid string) model.TaskStatus {
+		t.Helper()
+		st, err := c.Submit(ctx, actor, SubmitRequest{
+			GroupID:  gid,
+			Input:    yamlInput(),
+			Items:    []string{engine.ItemTCPPing, engine.ItemDownload},
+			Backends: []string{"b1"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec, err := c.store.loadTask(st.TaskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Latency=130ms and Download=50Mbps map to distinct color tiers across custom [50,150,300,600]/[20,100,300,800],
+		// built-in 7-tier, and built-in 9-tier scales.
+		if _, err := c.ApplyReceipt(ctx, Receipt{
+			TaskID: st.TaskID, BackendID: "b1", Attempt: 1, Final: true,
+			Measurements: []model.Measurement{
+				{NodeID: rec.Nodes[0].InstanceID, BackendID: "b1", ItemID: engine.ItemTCPPing, Kind: model.MetricLatency, Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 130},
+				{NodeID: rec.Nodes[0].InstanceID, BackendID: "b1", ItemID: engine.ItemDownload, Kind: model.MetricDownload, Unit: model.UnitMegabit, Status: model.StatusSuccess, HasValue: true, Value: 50},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+
+	stFine := submitAndFinish("alice", groupFine)
+	stCustom := submitAndFinish("alice", groupCustom)
+	stBob := submitAndFinish("bob", "")
+
+	shareFine, err := c.CreateTaskShare(ctx, "alice", stFine.TaskID, CreateShareRequest{TTL: "24h"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svFine, err := c.ShareView(ctx, shareFine.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svFine.ReportPrefs.ScaleTiers != model.ScaleTiersFine ||
+		svFine.ReportPrefs.LatencyThresholds != nil ||
+		svFine.ReportPrefs.SpeedThresholds != nil {
+		t.Fatalf("SharedTaskView(groupFine).ReportPrefs = %+v, want ScaleTiers=9 and nil custom thresholds", svFine.ReportPrefs)
+	}
+
+	shareCustom, err := c.CreateTaskShare(ctx, "alice", stCustom.TaskID, CreateShareRequest{TTL: "24h"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svCustom, err := c.ShareView(ctx, shareCustom.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(svCustom.ReportPrefs.LatencyThresholds, grpCustomLat) ||
+		!slices.Equal(svCustom.ReportPrefs.SpeedThresholds, grpCustomSpd) {
+		t.Fatalf("SharedTaskView(groupCustom).ReportPrefs = %+v, want preserved group custom thresholds", svCustom.ReportPrefs)
+	}
+
+	api := httptest.NewServer(NewServer(c, HeaderAuthenticator()).Handler())
+	defer api.Close()
+
+	fetchPNG := func(actor, path string) []byte {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, api.URL+path, nil)
+		if actor != "" {
+			req.Header.Set(UserHeader, actor)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := readAllAndClose(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status=%d body=%s", path, resp.StatusCode, body)
+		}
+		if _, err := png.Decode(bytes.NewReader(body)); err != nil {
+			t.Fatalf("invalid PNG %s: %v", path, err)
+		}
+		return body
+	}
+
+	// Task PNG: groupCustom (custom thresholds) vs ?scale_tiers=9 vs ?scale_tiers=7 must render differently,
+	// and groupFine default PNG must match groupCustom+?scale_tiers=9? (different TaskID header, so render directly to verify exact match).
+	pngCustomBase := fetchPNG("alice", "/v1/tasks/"+stCustom.TaskID+"/report.png?scale=1")
+	pngCustomQ9 := fetchPNG("alice", "/v1/tasks/"+stCustom.TaskID+"/report.png?scale=1&scale_tiers=9")
+	pngCustomQ7 := fetchPNG("alice", "/v1/tasks/"+stCustom.TaskID+"/report.png?scale=1&scale_tiers=7")
+	if bytes.Equal(pngCustomBase, pngCustomQ9) {
+		t.Fatal("query ?scale_tiers=9 did not override group custom thresholds in task PNG")
+	}
+	if bytes.Equal(pngCustomBase, pngCustomQ7) {
+		t.Fatal("query ?scale_tiers=7 did not override group custom thresholds in task PNG")
+	}
+	if bytes.Equal(pngCustomQ9, pngCustomQ7) {
+		t.Fatal("query ?scale_tiers=9 and ?scale_tiers=7 produced identical PNGs")
+	}
+
+	// Verify groupFine PNG matches explicit ScaleTiers=9 with nil custom thresholds (not Instance custom thresholds).
+	pngFine := fetchPNG("alice", "/v1/tasks/"+stFine.TaskID+"/report.png?scale=1")
+	pngFineWithQ9 := fetchPNG("alice", "/v1/tasks/"+stFine.TaskID+"/report.png?scale=1&scale_tiers=9")
+	if !bytes.Equal(pngFine, pngFineWithQ9) {
+		t.Fatal("groupFine default PNG diverged from explicit ?scale_tiers=9 PNG (inherited custom thresholds were not cleared)")
+	}
+
+	// Personal task PNG (Bob with Theme=dark, inheriting Instance custom thresholds): ?scale_tiers=9 overrides custom thresholds.
+	pngBobBase := fetchPNG("bob", "/v1/tasks/"+stBob.TaskID+"/report.png?scale=1")
+	pngBobQ9 := fetchPNG("bob", "/v1/tasks/"+stBob.TaskID+"/report.png?scale=1&scale_tiers=9")
+	if bytes.Equal(pngBobBase, pngBobQ9) {
+		t.Fatal("query ?scale_tiers=9 did not override instance custom thresholds in personal task PNG")
+	}
+
+	// Shared PNG: ?scale_tiers=9 overrides custom thresholds on groupCustom share, while groupFine share already uses 9-tier.
+	shareCustomBase := fetchPNG("", "/v1/shares/"+shareCustom.Token+"/report.png?scale=1")
+	shareCustomQ9 := fetchPNG("", "/v1/shares/"+shareCustom.Token+"/report.png?scale=1&scale_tiers=9")
+	if bytes.Equal(shareCustomBase, shareCustomQ9) {
+		t.Fatal("query ?scale_tiers=9 did not override group custom thresholds in shared PNG")
+	}
+	shareFineBase := fetchPNG("", "/v1/shares/"+shareFine.Token+"/report.png?scale=1")
+	shareFineQ9 := fetchPNG("", "/v1/shares/"+shareFine.Token+"/report.png?scale=1&scale_tiers=9")
+	if !bytes.Equal(shareFineBase, shareFineQ9) {
+		t.Fatal("groupFine shared PNG diverged from ?scale_tiers=9 (inherited custom thresholds were not cleared)")
+	}
+}

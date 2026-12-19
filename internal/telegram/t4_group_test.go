@@ -1140,3 +1140,97 @@ func TestBotReportOptionsScopedGroupAndPersonalPrecedence(t *testing.T) {
 		t.Fatalf("Group A after clearing report_prefs = %+v, want instance defaults", optsAFallback)
 	}
 }
+
+func TestBotReportOptionsScaleTiersClearsInheritedCustomThresholds(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	setupGroup(t, e)
+
+	if _, err := e.ctrl.AllocateGroup(ctx, "100", control.GroupAllocation{
+		ID: "-10002", Name: "群 B", Enabled: true, Backends: []string{"b1"},
+		Limits: control.GroupLimits{Tasks: 20, UploadBytes: -1, DownloadBytes: -1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	instLat := []int{50, 150, 300, 600}
+	instSpd := []float64{20, 100, 300, 800}
+	if _, err := e.ctrl.SaveReportDefaults(ctx, "100", model.ReportPreferences{
+		Theme:             model.ReportThemeLight,
+		ScaleTiers:        model.ScaleTiersStandard,
+		LatencyThresholds: instLat,
+		SpeedThresholds:   instSpd,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Group A (-10001): explicit ScaleTiers=9 (no custom thresholds) clears inherited instance custom thresholds.
+	gA, err := e.ctrl.Group(ctx, "-10001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	polA := gA.Policy
+	polA.ReportPrefs = &model.ReportPreferences{ScaleTiers: model.ScaleTiersFine}
+	if _, err := e.ctrl.ConfigureGroup(ctx, "100", "-10001", polA); err != nil {
+		t.Fatal(err)
+	}
+
+	// Group B (-10002): Theme=dark only (ScaleTiers=0) preserves inherited instance custom thresholds.
+	gB, err := e.ctrl.Group(ctx, "-10002")
+	if err != nil {
+		t.Fatal(err)
+	}
+	polB := gB.Policy
+	polB.ReportPrefs = &model.ReportPreferences{Theme: model.ReportThemeDark}
+	if _, err := e.ctrl.ConfigureGroup(ctx, "100", "-10002", polB); err != nil {
+		t.Fatal(err)
+	}
+
+	optsA, _, _, err := e.bot.reportOptions(ctx, "200", control.TaskResult{GroupID: "-10001"}, langZH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if optsA.ScaleTiers != model.ScaleTiersFine || optsA.LatencyThresholds != nil || optsA.SpeedThresholds != nil {
+		t.Fatalf("Group A reportOptions = %+v, want ScaleTiers=9 and nil custom thresholds", optsA)
+	}
+
+	optsB, _, _, err := e.bot.reportOptions(ctx, "200", control.TaskResult{GroupID: "-10002"}, langZH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if optsB.Theme != model.ReportThemeDark ||
+		!slices.Equal(optsB.LatencyThresholds, instLat) ||
+		!slices.Equal(optsB.SpeedThresholds, instSpd) {
+		t.Fatalf("Group B reportOptions = %+v, want Theme=dark and preserved instance custom thresholds", optsB)
+	}
+
+	// Personal DM task: user 200 with ScaleTiers=9 clears inherited instance custom thresholds.
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
+		ReportPrefs: model.ReportPreferences{ScaleTiers: model.ScaleTiersFine},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	optsDMFine, _, _, err := e.bot.reportOptions(ctx, "200", control.TaskResult{GroupID: ""}, langZH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if optsDMFine.ScaleTiers != model.ScaleTiersFine || optsDMFine.LatencyThresholds != nil || optsDMFine.SpeedThresholds != nil {
+		t.Fatalf("DM (ScaleTiers=9) reportOptions = %+v, want ScaleTiers=9 and nil custom thresholds", optsDMFine)
+	}
+
+	// Personal DM task: user 200 with Theme=ocean only (ScaleTiers=0) preserves inherited instance custom thresholds.
+	if _, err := e.ctrl.SaveUserPreferences(ctx, "200", control.UserPreferences{
+		ReportPrefs: model.ReportPreferences{Theme: model.ReportThemeOcean},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	optsDMTheme, _, _, err := e.bot.reportOptions(ctx, "200", control.TaskResult{GroupID: ""}, langZH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if optsDMTheme.Theme != model.ReportThemeOcean ||
+		!slices.Equal(optsDMTheme.LatencyThresholds, instLat) ||
+		!slices.Equal(optsDMTheme.SpeedThresholds, instSpd) {
+		t.Fatalf("DM (Theme=ocean) reportOptions = %+v, want Theme=ocean and preserved instance custom thresholds", optsDMTheme)
+	}
+}

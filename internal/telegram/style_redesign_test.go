@@ -379,3 +379,117 @@ func TestInviteContextAndReportPNGUseScopedGroupReportPrefs(t *testing.T) {
 		t.Fatal("invite report.png did not change when group report_prefs was disabled")
 	}
 }
+
+func TestInviteContextAndReportPNGScaleTiersClearsInheritedCustomThresholds(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	setupGroup(t, e)
+
+	// fakeExecutor emits TCP latencies of 0, 11, 12, 13 ms, so [5, 10, 15, 25] places
+	// nodes 1..3 in mid/high custom tiers whereas built-in 7/9 tiers place all of them in tier 0.
+	instLat := []int{5, 10, 15, 25}
+	instSpd := []float64{20, 100, 300, 800}
+	if _, err := e.ctrl.SaveReportDefaults(ctx, "100", model.ReportPreferences{
+		Theme:             model.ReportThemeLight,
+		ScaleTiers:        model.ScaleTiersStandard,
+		LatencyThresholds: instLat,
+		SpeedThresholds:   instSpd,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Group sets explicit ScaleTiers=9 (no custom thresholds) -> clears instance custom thresholds in InviteContext.
+	g, err := e.ctrl.Group(ctx, "-10001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol := g.Policy
+	pol.ReportPrefs = &model.ReportPreferences{ScaleTiers: model.ScaleTiersFine}
+	if _, err := e.ctrl.ConfigureGroup(ctx, "100", "-10001", pol); err != nil {
+		t.Fatal(err)
+	}
+
+	msg := &Message{
+		MessageID: 97, ThreadID: 50,
+		From: &User{ID: 200, FirstName: "Sponsor"},
+		Chat: Chat{ID: -10001, Type: "supergroup"},
+		Text: "/invite #fast",
+	}
+	if err := e.bot.HandleUpdate(ctx, Update{Message: msg}); err != nil {
+		t.Fatal(err)
+	}
+	_, invID, _ := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 50), "💬 私聊提交").URL, "?start=invite_")
+	e.send(200, "/start invite_"+invID)
+	e.send(200, nativeYAML)
+	jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("invite tasks = %v err=%v", jobs, err)
+	}
+	e.dispatch(jobs[0].TaskID)
+
+	sess200, err := e.ctrl.TelegramSession(ctx, "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := e.bot.InviteHandler(e.ctrl.HTTPAuthenticator(nil))
+
+	fetchContext := func() inviteContextResponse {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "http://localhost/v1/telegram/invites/"+invID, nil)
+		req.AddCookie(&http.Cookie{Name: control.SessionCookie, Value: sess200.Token})
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET invite context status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var ic inviteContextResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &ic); err != nil {
+			t.Fatal(err)
+		}
+		return ic
+	}
+
+	icFine := fetchContext()
+	if icFine.ReportPrefs.ScaleTiers != model.ScaleTiersFine ||
+		icFine.ReportPrefs.LatencyThresholds != nil ||
+		icFine.ReportPrefs.SpeedThresholds != nil {
+		t.Fatalf("InviteContext(group ScaleTiers=9).ReportPrefs = %+v, want ScaleTiers=9 and nil thresholds", icFine.ReportPrefs)
+	}
+
+	// Clearing group ReportPrefs restores inherited Instance custom thresholds in InviteContext,
+	// while ?scale_tiers=9 on invite /report.png overrides them cleanly.
+	pol.ReportPrefs = nil
+	if _, err := e.ctrl.ConfigureGroup(ctx, "100", "-10001", pol); err != nil {
+		t.Fatal(err)
+	}
+	icInherited := fetchContext()
+	if !slices.Equal(icInherited.ReportPrefs.LatencyThresholds, instLat) ||
+		!slices.Equal(icInherited.ReportPrefs.SpeedThresholds, instSpd) {
+		t.Fatalf("InviteContext(inherited).ReportPrefs = %+v, want preserved instance custom thresholds", icInherited.ReportPrefs)
+	}
+
+	fetchInvitePNG := func(query string) []byte {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "http://localhost/v1/telegram/invites/"+invID+"/report.png"+query, nil)
+		req.AddCookie(&http.Cookie{Name: control.SessionCookie, Value: sess200.Token})
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("invite report.png%s status=%d body=%s", query, rec.Code, rec.Body.String())
+		}
+		return rec.Body.Bytes()
+	}
+	pngInherited := fetchInvitePNG("?scale=1")
+	pngThemeSameNoTier := fetchInvitePNG("?scale=1&theme=light")
+	pngQueryFine := fetchInvitePNG("?scale=1&scale_tiers=9")
+	pngQueryStd := fetchInvitePNG("?scale=1&scale_tiers=7")
+	if !bytes.Equal(pngInherited, pngThemeSameNoTier) {
+		t.Fatal("invite report.png?theme=light unexpectedly changed inherited custom thresholds")
+	}
+	if bytes.Equal(pngInherited, pngQueryFine) {
+		t.Fatal("invite report.png?scale_tiers=9 did not override inherited instance custom thresholds")
+	}
+	if bytes.Equal(pngInherited, pngQueryStd) {
+		t.Fatal("invite report.png?scale_tiers=7 did not override inherited instance custom thresholds")
+	}
+}
