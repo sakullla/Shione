@@ -404,7 +404,7 @@ export function friendlyMessage(
     return t("请填写 API Token 名称。");
   }
   if (
-    /^(?:probe\[\d+\][^:]*:|id:|name:|url:|method:|headers:|timeout_seconds:|single_timeout_seconds:|script_timeout_seconds:|concurrency:|(?:restricted|full|partial)(?:\.[a-z_]+|_url_regex)?:|partial_label:|region_regex:|region_source:|match:|scale:|theme:|sort_by:|page_size:|title:|brand:|footer:|watermark_text:|watermark_opacity:|color_preset:|latency_color:|speed_color:|scale_tiers:|latency_thresholds|speed_thresholds|invalid (?:report defaults|report preferences|report query):)/i.test(
+    /^(?:probe\[\d+\][^:]*:|id:|name:|url:|method:|headers:|timeout_seconds:|single_timeout_seconds:|script_timeout_seconds:|concurrency:|(?:restricted|full|partial)(?:\.[a-z_]+|_url_regex)?:|partial_label:|region_regex:|region_source:|match:|scale:|theme:|sort_by:|page_size:|title:|brand:|footer:|watermark_text:|watermark_opacity:|color_preset:|latency_color:|speed_color:|scale_tiers:|latency_thresholds|speed_thresholds|invalid (?:report defaults|report preferences|group report preferences|report query):)/i.test(
       message
     )
   ) {

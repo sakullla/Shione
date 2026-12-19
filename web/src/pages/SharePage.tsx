@@ -216,37 +216,35 @@ export function SharePage({ token }: { token: string }) {
         setStatus(data.status);
         setResult(data.result);
         setError("");
-        if (!opts?.silent && data.report_prefs) {
+        if (!opts?.silent) {
           const rp = data.report_prefs;
-          if (rp.theme) {
+          if (rp?.theme) {
             setPngTheme(rp.theme);
             setPngOverrides((prev) => ({ ...prev, theme: true }));
           }
-          if (rp.style) setPngStyle(normalizeReportStyle(rp.style));
-          if (rp.speed_unit) setSpeedUnit(normalizeSpeedUnit(rp.speed_unit));
-          if (rp.single_node_view === "card" || rp.single_node_view === "table") {
-            setPngSingleNodeView(rp.single_node_view);
-          }
-          if (rp.color_preset) {
-            setPngColorPreset(normalizeReportColorPreset(rp.color_preset));
-          }
-          if (rp.latency_color) {
-            setPngLatencyColor(normalizeReportLatencyColor(rp.latency_color));
-          }
-          if (rp.speed_color) {
-            setPngSpeedColor(normalizeReportSpeedColor(rp.speed_color));
-          }
-          if (rp.scale_tiers) {
-            setPngScaleTiers(normalizeScaleTiers(rp.scale_tiers));
-          }
+          setPngStyle(normalizeReportStyle(rp?.style));
+          setSpeedUnit(
+            rp?.speed_unit
+              ? normalizeSpeedUnit(rp.speed_unit)
+              : DEFAULT_SPEED_UNIT
+          );
+          setPngSingleNodeView(
+            rp?.single_node_view === "card" || rp?.single_node_view === "table"
+              ? rp.single_node_view
+              : "card"
+          );
+          setPngColorPreset(normalizeReportColorPreset(rp?.color_preset));
+          setPngLatencyColor(normalizeReportLatencyColor(rp?.latency_color));
+          setPngSpeedColor(normalizeReportSpeedColor(rp?.speed_color));
+          setPngScaleTiers(normalizeScaleTiers(rp?.scale_tiers));
           setEffectiveThresholds({
             latency:
-              Array.isArray(rp.latency_thresholds) &&
+              Array.isArray(rp?.latency_thresholds) &&
               rp.latency_thresholds.length >= 2
                 ? rp.latency_thresholds
                 : undefined,
             speed:
-              Array.isArray(rp.speed_thresholds) &&
+              Array.isArray(rp?.speed_thresholds) &&
               rp.speed_thresholds.length >= 2
                 ? rp.speed_thresholds
                 : undefined,
@@ -299,6 +297,10 @@ export function SharePage({ token }: { token: string }) {
       speedColor: false,
       scaleTiers: false,
     });
+    setPngStyle("modern");
+    setSpeedUnit(DEFAULT_SPEED_UNIT);
+    setPngSingleNodeView("card");
+    setPngColorPreset("default");
     setPngLatencyColor("follow");
     setPngSpeedColor("follow");
     setPngScaleTiers(7);

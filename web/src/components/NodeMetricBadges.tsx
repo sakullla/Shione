@@ -2,7 +2,12 @@ import React from "react";
 import { Crown } from "lucide-react";
 import { getLang, t } from "@/i18n";
 import { FlagSprite, FlagText } from "@/components/FlagText";
-import { formatMetricCell, readableReason, type Tone } from "@/lib/format";
+import {
+  formatMetricCell,
+  isPacketLossMeasurement,
+  readableReason,
+  type Tone,
+} from "@/lib/format";
 import { parseFlagCode } from "@/lib/flags";
 import {
   DEFAULT_DARK_COLOR_SCALES,
@@ -490,12 +495,7 @@ export function MetricCellView({
     );
   }
 
-  if (
-    measurement &&
-    measurement.has_value &&
-    measurement.unit === "%" &&
-    measurement.status === "success"
-  ) {
+  if (measurement && isPacketLossMeasurement(measurement)) {
     return (
       <div title={titleText} className="inline-flex items-center">
         <LossBadge

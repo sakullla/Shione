@@ -26,6 +26,7 @@ import {
   formatBytes,
   formatIPType,
   formatMetricCell,
+  isPacketLossMeasurement,
   readableReason,
 } from "@/lib/format";
 import { parseFlagCode } from "@/lib/flags";
@@ -549,10 +550,7 @@ export function NodeDiagnosticDrawer({
                           compact
                           colorScales={colorScales}
                         />
-                      ) : m &&
-                        m.has_value &&
-                        m.status === "success" &&
-                        m.unit === "%" ? (
+                      ) : m && isPacketLossMeasurement(m) ? (
                         <LossBadge
                           pct={m.value}
                           compact

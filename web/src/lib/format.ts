@@ -208,6 +208,20 @@ export function formatNATType(natType?: string): {
   }
 }
 
+export function isPacketLossMeasurement(m?: Measurement | null): boolean {
+  if (!m || !m.has_value || m.status !== "success" || m.unit !== "%") {
+    return false;
+  }
+  if (m.ip_quality || m.item_id === "network.ip_risk") {
+    return false;
+  }
+  return (
+    m.item_id === "latency.loss" ||
+    m.kind === "packet_loss" ||
+    m.kind === "loss"
+  );
+}
+
 export function formatMetricCell(
   m?: Measurement | null,
   opts?: {

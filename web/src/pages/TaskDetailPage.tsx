@@ -96,6 +96,7 @@ import {
 } from "@/components/ui";
 import type {
   CatalogView,
+  GroupManageView,
   Measurement,
   ReportColorPreset,
   ReportLatencyColor,
@@ -280,6 +281,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       scaleTiers: false,
       watermark: false,
     });
+    setPngColorPreset("default");
     setPngLatencyColor("follow");
     setPngSpeedColor("follow");
     setPngScaleTiers(7);
@@ -305,21 +307,36 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           api<CatalogView>(catalogPath),
         ]);
         if (reqId !== loadReqRef.current) return;
+        let resolvedCatalog: CatalogView | null =
+          catalogRes.status === "fulfilled" ? catalogRes.value : null;
+        let groupRp: ReportPreferences | null =
+          st.group_id && resolvedCatalog
+            ? resolvedCatalog.group_report_prefs || null
+            : null;
+        // Fallback for non-member instance admins when /v1/catalog?group_id=<gid>
+        // fails (e.g. HTTP 403): read instance defaults from /v1/catalog and group
+        // report_prefs from /v1/groups/<gid>/policy so group colors stay consistent.
+        if (st.group_id && !resolvedCatalog) {
+          const [fallbackCatalogRes, groupPolicyRes] = await Promise.allSettled([
+            api<CatalogView>("/v1/catalog"),
+            api<GroupManageView>(
+              `/v1/groups/${encodeURIComponent(st.group_id)}/policy`
+            ),
+          ]);
+          if (reqId !== loadReqRef.current) return;
+          if (fallbackCatalogRes.status === "fulfilled") {
+            resolvedCatalog = fallbackCatalogRes.value;
+          }
+          if (groupPolicyRes.status === "fulfilled") {
+            groupRp = groupPolicyRes.value.policy?.report_prefs || null;
+          }
+        }
         const prefs =
           prefsRes.status === "fulfilled"
             ? prefsRes.value
-            : catalogRes.status === "fulfilled"
-              ? catalogRes.value.preferences
-              : null;
+            : resolvedCatalog?.preferences || null;
         if (prefs) setUserPrefs(prefs);
-        const instDefaults =
-          catalogRes.status === "fulfilled"
-            ? catalogRes.value.report_defaults || {}
-            : {};
-        const groupRp =
-          st.group_id && catalogRes.status === "fulfilled"
-            ? catalogRes.value.group_report_prefs || null
-            : null;
+        const instDefaults = resolvedCatalog?.report_defaults || {};
         const userRp = prefs?.report_prefs || {};
         // Effective cascade matching ADR-2:
         // Group task: Group > Instance > Built-in
@@ -329,12 +346,16 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           : mergeEffectiveReportPrefs(instDefaults, userRp);
         if (rp.theme) setPngTheme(rp.theme);
         setPngStyle(normalizeReportStyle(rp.style));
-        if (rp.speed_unit) {
-          setSpeedUnit(normalizeSpeedUnit(rp.speed_unit));
-        }
-        if (rp.single_node_view === "card" || rp.single_node_view === "table") {
-          setPngSingleNodeView(rp.single_node_view);
-        }
+        setSpeedUnit(
+          rp.speed_unit
+            ? normalizeSpeedUnit(rp.speed_unit)
+            : DEFAULT_SPEED_UNIT
+        );
+        setPngSingleNodeView(
+          rp.single_node_view === "card" || rp.single_node_view === "table"
+            ? rp.single_node_view
+            : "card"
+        );
         setPngColorPreset(normalizeReportColorPreset(rp.color_preset));
         setPngLatencyColor(normalizeReportLatencyColor(rp.latency_color));
         setPngSpeedColor(normalizeReportSpeedColor(rp.speed_color));

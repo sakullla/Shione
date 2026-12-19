@@ -4,6 +4,7 @@ import {
   buildCSV,
   detectInputSummary,
   formatMetricCell,
+  isPacketLossMeasurement,
   SUPPORTED_SHARE_SCHEME_RE,
 } from "./format.ts";
 import type { Measurement, TaskResult } from "../types/api.ts";
@@ -151,6 +152,59 @@ describe("formatMetricCell & buildCSV speedUnit support", () => {
     assert.equal(formatMetricCell(mkLoss(0.5)).tone, "warn");
     assert.equal(formatMetricCell(mkLoss(3)).tone, "warn");
     assert.equal(formatMetricCell(mkLoss(8)).tone, "bad");
+  });
+
+  it("distinguishes packet loss from network.ip_risk percent measurements", () => {
+    const lossBackend: Measurement = {
+      task_id: "t1",
+      node_id: "n1",
+      backend_id: "b1",
+      item_id: "latency.loss",
+      kind: "packet_loss",
+      unit: "%",
+      status: "success",
+      has_value: true,
+      value: 8,
+    };
+    const ipRiskStructured: Measurement = {
+      task_id: "t1",
+      node_id: "n1",
+      backend_id: "b1",
+      item_id: "network.ip_risk",
+      kind: "topology",
+      unit: "%",
+      status: "success",
+      has_value: true,
+      value: 12,
+      ip_quality: {
+        score: 12,
+        risk_level: "low",
+        ip_type: "residential",
+      },
+    };
+    const ipRiskLegacyNumeric: Measurement = {
+      task_id: "t1",
+      node_id: "n1",
+      backend_id: "b1",
+      item_id: "network.ip_risk",
+      kind: "topology",
+      unit: "%",
+      status: "success",
+      has_value: true,
+      value: 10,
+    };
+
+    assert.equal(isPacketLossMeasurement(lossBackend), true);
+    assert.equal(isPacketLossMeasurement(ipRiskStructured), false);
+    assert.equal(isPacketLossMeasurement(ipRiskLegacyNumeric), false);
+
+    const riskCell = formatMetricCell(ipRiskStructured);
+    assert.equal(riskCell.tone, "ok");
+    assert.match(riskCell.text, /^12/);
+
+    const legacyRiskCell = formatMetricCell(ipRiskLegacyNumeric);
+    assert.equal(legacyRiskCell.tone, "ok");
+    assert.equal(legacyRiskCell.text, "10");
   });
 
   it("exports avg and max bandwidth columns in buildCSV using selected speedUnit", () => {

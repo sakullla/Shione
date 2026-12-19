@@ -142,24 +142,52 @@ export function InviteReportView({
   const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
 
   // Global report display speed unit (synced across table, KPI, SpeedChart, CSV & PNG Studio)
-  const [speedUnit, setSpeedUnit] = useState<SpeedUnit>(DEFAULT_SPEED_UNIT);
+  const [speedUnit, setSpeedUnit] = useState<SpeedUnit>(() =>
+    invite.report_prefs?.speed_unit
+      ? normalizeSpeedUnit(invite.report_prefs.speed_unit)
+      : DEFAULT_SPEED_UNIT
+  );
 
   // PNG Studio state
-  const [pngTheme, setPngTheme] = useState<string>(theme);
-  const [pngStyle, setPngStyle] = useState<ReportStyle>("modern");
-  const [pngSingleNodeView, setPngSingleNodeView] =
-    useState<SingleNodeView>("card");
-  const [pngColorPreset, setPngColorPreset] =
-    useState<ReportColorPreset>("default");
-  const [pngLatencyColor, setPngLatencyColor] =
-    useState<ReportLatencyColor>("follow");
-  const [pngSpeedColor, setPngSpeedColor] =
-    useState<ReportSpeedColor>("follow");
-  const [pngScaleTiers, setPngScaleTiers] = useState<ReportScaleTiers>(7);
-  const [pngWatermarkEnabled, setPngWatermarkEnabled] =
-    useState<boolean>(false);
-  const [pngWatermarkText, setPngWatermarkText] = useState<string>("");
-  const [pngWatermarkOpacity, setPngWatermarkOpacity] = useState<number>(10);
+  const [pngTheme, setPngTheme] = useState<string>(
+    () => invite.report_prefs?.theme || theme
+  );
+  const [pngStyle, setPngStyle] = useState<ReportStyle>(() =>
+    normalizeReportStyle(invite.report_prefs?.style)
+  );
+  const [pngSingleNodeView, setPngSingleNodeView] = useState<SingleNodeView>(
+    () =>
+      invite.report_prefs?.single_node_view === "card" ||
+      invite.report_prefs?.single_node_view === "table"
+        ? invite.report_prefs.single_node_view
+        : "card"
+  );
+  const [pngColorPreset, setPngColorPreset] = useState<ReportColorPreset>(() =>
+    normalizeReportColorPreset(invite.report_prefs?.color_preset)
+  );
+  const [pngLatencyColor, setPngLatencyColor] = useState<ReportLatencyColor>(
+    () => normalizeReportLatencyColor(invite.report_prefs?.latency_color)
+  );
+  const [pngSpeedColor, setPngSpeedColor] = useState<ReportSpeedColor>(() =>
+    normalizeReportSpeedColor(invite.report_prefs?.speed_color)
+  );
+  const [pngScaleTiers, setPngScaleTiers] = useState<ReportScaleTiers>(() =>
+    normalizeScaleTiers(invite.report_prefs?.scale_tiers)
+  );
+  const [pngWatermarkEnabled, setPngWatermarkEnabled] = useState<boolean>(() =>
+    typeof invite.report_prefs?.watermark_enabled === "boolean"
+      ? invite.report_prefs.watermark_enabled
+      : false
+  );
+  const [pngWatermarkText, setPngWatermarkText] = useState<string>(
+    () => invite.report_prefs?.watermark_text || ""
+  );
+  const [pngWatermarkOpacity, setPngWatermarkOpacity] = useState<number>(() =>
+    typeof invite.report_prefs?.watermark_opacity === "number" &&
+    invite.report_prefs.watermark_opacity > 0
+      ? invite.report_prefs.watermark_opacity
+      : 10
+  );
   // Only forward appearance overrides to the server once the user explicitly
   // modifies them so default Mini App PNGs honor group/user/instance preferences
   // and admin-configured watermarks.
@@ -195,35 +223,68 @@ export function InviteReportView({
   const [copyingPng, setCopyingPng] = useState<boolean>(false);
   const [lightboxOpen, setLightboxOpen] = useState<boolean>(false);
 
+  // Reset per-invite presentation state on invite change (declared BEFORE
+  // hydration so hydrated invite.report_prefs values are never overwritten).
+  useEffect(() => {
+    setViewTab("png");
+    setSearch("");
+    setRowFilter("all");
+    setSortCol("original");
+    setActiveBackendTab("");
+    setDrawerNodeId(null);
+    setPngPageSize(0);
+    setPngPage(1);
+    setPngViewMode("matrix");
+    setPngRetryTick(0);
+    setPngOverrides({
+      theme: false,
+      style: false,
+      speedUnit: false,
+      singleNodeView: false,
+      colorPreset: false,
+      latencyColor: false,
+      speedColor: false,
+      scaleTiers: false,
+      watermark: false,
+    });
+    setLightboxOpen(false);
+  }, [cleanId]);
+
+  // Hydrate effective appearance preferences from InviteContext.report_prefs,
+  // always normalizing absent fields back to clean defaults so switching invites
+  // never retains stale color presets or granularities.
+  useEffect(() => {
+    const rp = invite.report_prefs;
+    setPngTheme(rp?.theme || theme);
+    setPngStyle(normalizeReportStyle(rp?.style));
+    setSpeedUnit(
+      rp?.speed_unit ? normalizeSpeedUnit(rp.speed_unit) : DEFAULT_SPEED_UNIT
+    );
+    setPngSingleNodeView(
+      rp?.single_node_view === "card" || rp?.single_node_view === "table"
+        ? rp.single_node_view
+        : "card"
+    );
+    setPngColorPreset(normalizeReportColorPreset(rp?.color_preset));
+    setPngLatencyColor(normalizeReportLatencyColor(rp?.latency_color));
+    setPngSpeedColor(normalizeReportSpeedColor(rp?.speed_color));
+    setPngScaleTiers(normalizeScaleTiers(rp?.scale_tiers));
+    const effWatermarkEnabled =
+      typeof rp?.watermark_enabled === "boolean" ? rp.watermark_enabled : false;
+    setPngWatermarkEnabled(effWatermarkEnabled);
+    setPngWatermarkText(rp?.watermark_text || "");
+    setPngWatermarkOpacity(
+      typeof rp?.watermark_opacity === "number" && rp.watermark_opacity > 0
+        ? rp.watermark_opacity
+        : 10
+    );
+  }, [cleanId, invite.report_prefs]);
+
   useEffect(() => {
     if (!pngOverrides.theme && !invite.report_prefs?.theme) {
       setPngTheme(theme);
     }
   }, [theme, pngOverrides.theme, invite.report_prefs?.theme]);
-
-  // Hydrate effective appearance preferences from InviteContext.report_prefs
-  useEffect(() => {
-    const rp = invite.report_prefs;
-    if (!rp) return;
-    if (rp.theme) setPngTheme(rp.theme);
-    if (rp.style) setPngStyle(normalizeReportStyle(rp.style));
-    if (rp.speed_unit) setSpeedUnit(normalizeSpeedUnit(rp.speed_unit));
-    if (rp.single_node_view === "card" || rp.single_node_view === "table") {
-      setPngSingleNodeView(rp.single_node_view);
-    }
-    if (rp.color_preset) {
-      setPngColorPreset(normalizeReportColorPreset(rp.color_preset));
-    }
-    if (rp.latency_color) {
-      setPngLatencyColor(normalizeReportLatencyColor(rp.latency_color));
-    }
-    if (rp.speed_color) {
-      setPngSpeedColor(normalizeReportSpeedColor(rp.speed_color));
-    }
-    if (rp.scale_tiers) {
-      setPngScaleTiers(normalizeScaleTiers(rp.scale_tiers));
-    }
-  }, [cleanId, invite.report_prefs]);
 
   // Sync Telegram Mini App native BackButton with open overlays (lightbox / diagnostic drawer)
   useEffect(() => {
@@ -248,35 +309,6 @@ export function InviteReportView({
       bridge.BackButton?.hide?.();
     };
   }, [lightboxOpen, drawerNodeId]);
-
-  // Reset per-invite presentation state on invite change
-  useEffect(() => {
-    setViewTab("png");
-    setSearch("");
-    setRowFilter("all");
-    setSortCol("original");
-    setActiveBackendTab("");
-    setDrawerNodeId(null);
-    setPngPageSize(0);
-    setPngPage(1);
-    setPngViewMode("matrix");
-    setPngRetryTick(0);
-    setPngOverrides({
-      theme: false,
-      style: false,
-      speedUnit: false,
-      singleNodeView: false,
-      colorPreset: false,
-      latencyColor: false,
-      speedColor: false,
-      scaleTiers: false,
-      watermark: false,
-    });
-    setPngLatencyColor("follow");
-    setPngSpeedColor("follow");
-    setPngScaleTiers(7);
-    setLightboxOpen(false);
-  }, [cleanId]);
 
   const handleSpeedUnitChange = (next: SpeedUnit) => {
     setSpeedUnit(next);
