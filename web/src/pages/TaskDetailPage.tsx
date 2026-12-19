@@ -810,6 +810,19 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     }
   }
 
+  const drawerRow = drawerNodeId
+    ? rows.find((r) => r.nodeId === drawerNodeId) || null
+    : null;
+  const drawerNavList = useMemo(() => {
+    if (!drawerNodeId) return displayedRows;
+    return displayedRows.some((r) => r.nodeId === drawerNodeId)
+      ? displayedRows
+      : rows;
+  }, [drawerNodeId, displayedRows, rows]);
+  const drawerNodeIdx = drawerNodeId
+    ? drawerNavList.findIndex((r) => r.nodeId === drawerNodeId)
+    : -1;
+
   if (loading) return <Skeleton kind="report" />;
   if (error || !status) {
     return (
@@ -836,18 +849,6 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   const hasMatchingResult = Boolean(result && result.task_id === taskId);
   const awaitingResult = !hasMatchingResult && !resultError;
   const kpiPending = !hasMatchingResult && (awaitingResult || resultLoading);
-  const drawerRow = drawerNodeId
-    ? rows.find((r) => r.nodeId === drawerNodeId) || null
-    : null;
-  const drawerNavList = useMemo(() => {
-    if (!drawerNodeId) return displayedRows;
-    return displayedRows.some((r) => r.nodeId === drawerNodeId)
-      ? displayedRows
-      : rows;
-  }, [drawerNodeId, displayedRows, rows]);
-  const drawerNodeIdx = drawerNodeId
-    ? drawerNavList.findIndex((r) => r.nodeId === drawerNodeId)
-    : -1;
 
   // Build shared DropdownMenu items for secondary header actions
   const moreMenuItems: DropdownMenuItem[] = [
