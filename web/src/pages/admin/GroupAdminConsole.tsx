@@ -144,7 +144,7 @@ function parseAllowUsers(raw: string): { users: string[]; invalid: string[] } {
 
 export function GroupAdminConsole({ groupId }: { groupId: string }) {
   const { account, setActiveGroup } = useApp();
-  const { toast } = useToast();
+  const { toast, confirm } = useToast();
   const [loading, setLoading] = useState(true);
   const [group, setGroup] = useState<GroupManageView | null>(null);
   const [policy, setPolicy] = useState<GroupPolicy | null>(null);
@@ -164,9 +164,13 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
   const [instanceReportDefaults, setInstanceReportDefaults] =
     useState<ReportPreferences>({});
   const [customReportEnabled, setCustomReportEnabled] = useState(false);
-  const [groupReportPrefs, setGroupReportPrefs] = useState<ReportPreferences>(
+  const [reportOverrides, setGroupReportPrefs] = useState<ReportPreferences>(
     {}
   );
+
+  // Keep the stored override separate from the effective preview. An explicit
+  // tier selection clears inherited thresholds in ReportPreferences.Merge.
+  const groupReportPrefs = mergeReportPreferences(instanceReportDefaults, reportOverrides);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -215,9 +219,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
       setInstanceReportDefaults(instDefaults);
       const hasOverride = hasGroupReportOverride(g.policy.report_prefs);
       setCustomReportEnabled(hasOverride);
-      const nextPrefs = hasOverride
-        ? mergeReportPreferences(instDefaults, g.policy.report_prefs)
-        : { ...instDefaults };
+      const nextPrefs = g.policy.report_prefs ?? {};
       setGroupReportPrefs(nextPrefs);
       setSavedDraft(JSON.stringify([nextPolicy, nextUsers, hasOverride && nextPrefs]));
     } catch (e) {
@@ -320,6 +322,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
     }
     if (customReportEnabled) {
       payload.report_prefs = {
+        ...reportOverrides,
         theme: normalizeReportTheme(groupReportPrefs.theme),
         style: normalizeReportStyle(groupReportPrefs.style),
         speed_unit: normalizeSpeedUnit(groupReportPrefs.speed_unit),
@@ -328,7 +331,6 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
           groupReportPrefs.latency_color
         ),
         speed_color: normalizeReportSpeedColor(groupReportPrefs.speed_color),
-        scale_tiers: normalizeScaleTiers(groupReportPrefs.scale_tiers),
         watermark_enabled: Boolean(groupReportPrefs.watermark_enabled),
         watermark_text: (groupReportPrefs.watermark_text || "").trim(),
         watermark_opacity: Math.min(
@@ -371,7 +373,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
   if (loading || !group || !policy) return <Skeleton kind="form" />;
 
   const dirty = savedDraft !== JSON.stringify([
-    policy, allowUsersText, customReportEnabled && groupReportPrefs,
+    policy, allowUsersText, customReportEnabled && reportOverrides,
   ]);
 
   const granted = group.backends ?? [];
@@ -1104,7 +1106,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                   type="button"
                   onClick={() => {
                     setCustomReportEnabled(false);
-                    setGroupReportPrefs({ ...instanceReportDefaults });
+                    setGroupReportPrefs({});
                   }}
                   className="btn-ghost inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
                 >
@@ -1119,24 +1121,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
             <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-4 py-3.5">
               <Toggle
                 checked={customReportEnabled}
-                onChange={(checked) => {
-                  setCustomReportEnabled(checked);
-                  if (checked) {
-                    setGroupReportPrefs((prev) => {
-                      const {
-                        latency_thresholds: _lt,
-                        speed_thresholds: _st,
-                        ...rest
-                      } = prev;
-                      return mergeReportPreferences(instanceReportDefaults, {
-                        ...rest,
-                        scale_tiers: normalizeScaleTiers(
-                          prev.scale_tiers || instanceReportDefaults.scale_tiers
-                        ),
-                      });
-                    });
-                  }
-                }}
+                onChange={setCustomReportEnabled}
                 label={t("启用群独立外观")}
                 description={t(
                   "开启后，本群任务详情、PNG 导出、群分享与 Telegram 群发图优先采用以下外观；关闭并保存即恢复沿用实例默认。"
@@ -1221,7 +1206,15 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                     scaleTiers={normalizeScaleTiers(
                       groupReportPrefs.scale_tiers
                     )}
-                    onScaleTiersChange={(v) =>
+                    onScaleTiersChange={async (v) => {
+                      if (groupReportPrefs.latency_thresholds?.length || groupReportPrefs.speed_thresholds?.length) {
+                        const accepted = await confirm({
+                          title: t("切换到 {0} 档", v),
+                          message: t("将用内置档位覆盖本群当前使用的延迟和速度阈值。保存后生效，实例默认不变。"),
+                          confirmText: t("切换档位"),
+                        });
+                        if (!accepted) return;
+                      }
                       setGroupReportPrefs((p) => {
                         const {
                           latency_thresholds: _lt,
@@ -1229,8 +1222,8 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                           ...rest
                         } = p;
                         return { ...rest, scale_tiers: v };
-                      })
-                    }
+                      });
+                    }}
                   />
 
                   <div className="space-y-3 border-t border-[var(--line)] pt-3.5">
@@ -1289,6 +1282,8 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                   </div>
 
                   <ReportVisualPreview
+                    latencyThresholds={groupReportPrefs.latency_thresholds}
+                    speedThresholds={groupReportPrefs.speed_thresholds}
                     theme={normalizeReportTheme(groupReportPrefs.theme)}
                     style={normalizeReportStyle(groupReportPrefs.style)}
                     speedUnit={normalizeSpeedUnit(groupReportPrefs.speed_unit)}

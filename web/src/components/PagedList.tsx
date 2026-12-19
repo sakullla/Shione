@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { t } from "@/i18n";
 
@@ -6,6 +6,7 @@ type Props<T> = {
   items: readonly T[];
   pageSize: number;
   initialPage?: number;
+  revealIndex?: number;
   onPageChange?: (index: number) => void;
   nameOf?: (item: T) => string;
   searchClassName?: string;
@@ -17,6 +18,7 @@ export function PagedList<T>({
   items,
   pageSize,
   initialPage = 0,
+  revealIndex = -1,
   onPageChange,
   nameOf,
   searchClassName = "",
@@ -37,7 +39,11 @@ export function PagedList<T>({
       : items;
   }, [items, nameOf, search, searchable]);
   const pages = Math.ceil(matches.length / pageSize);
-  const current = Math.min(page, Math.max(0, pages - 1));
+  const revealPage = revealIndex >= 0 ? Math.floor(revealIndex / pageSize) : null;
+  const current = Math.min(revealPage ?? page, Math.max(0, pages - 1));
+  useLayoutEffect(() => {
+    if (revealPage !== null) setPageIndex(revealPage);
+  }, [revealPage]);
   const offset = current * pageSize;
 
   return (

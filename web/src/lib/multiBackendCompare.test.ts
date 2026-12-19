@@ -272,3 +272,24 @@ describe("buildMultiBackendComparison", () => {
     );
   });
 });
+
+it("sorts missing peaks after measured peaks including zero in either direction", () => {
+  for (const direction of ["download", "upload"]) {
+    const order = ["missing", "measured", "zero"];
+    const rows = buildMultiBackendComparison({
+      backends: ["A", "B"],
+      node_order: order,
+      measurements: order.map((node_id, index) => ({
+        node_id, backend_id: "A", item_id: "bandwidth." + direction,
+        kind: "bandwidth", status: "success", unit: "Mbps", has_value: true,
+        value: [300, 80, 0][index],
+        samples: index === 0 ? [] : [{ offset: 1e9, value: index === 1 ? 240 : 0 }],
+      })),
+    }, order, "overview", false);
+    const sorted = (sortDir: "asc" | "desc") => filterAndSortCompareRows(rows, {
+      sortCol: direction + "_peak", sortDir,
+    }).map(r => r.nodeId);
+    assert.deepEqual(sorted("desc"), ["measured", "zero", "missing"]);
+    assert.deepEqual(sorted("asc"), ["zero", "measured", "missing"]);
+  }
+});

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useLayoutEffect, useMemo, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -405,6 +405,7 @@ export interface NodeResultsTableProps {
   sortDir?: ReportSortDir;
   onSortColChange: (val: string) => void;
   onSortDirChange?: (dir: ReportSortDir) => void;
+  drawerOpen: boolean;
   onSelectNode: (nodeId: string) => void;
   onSelectCompareCell?: (nodeId: string, backendId: string) => void;
   counts?: { all: number; healthy: number; issues: number };
@@ -431,6 +432,7 @@ export function NodeResultsTable({
   sortDir,
   onSortColChange,
   onSortDirChange,
+  drawerOpen,
   onSelectNode,
   onSelectCompareCell,
   counts,
@@ -445,6 +447,29 @@ export function NodeResultsTable({
       ? DEFAULT_DARK_COLOR_SCALES
       : DEFAULT_LIGHT_COLOR_SCALES);
   const isCompare = mode === "compare";
+  // A live sort can move the opener to another page while the drawer is open.
+  const [opener, setOpener] = useState<{ node: string; backend?: string } | null>(null);
+  function openDetails(node: string, backend?: string) {
+    setOpener({ node, backend });
+    if (backend && onSelectCompareCell) onSelectCompareCell(node, backend);
+    else onSelectNode(node);
+  }
+
+  const revealIndex = !drawerOpen && opener
+    ? (isCompare ? compareRows : rows).findIndex(row => row.nodeId === opener.node)
+    : -1;
+  useLayoutEffect(() => {
+    if (drawerOpen || !opener) return;
+    const trigger = Array.from(document.querySelectorAll<HTMLButtonElement>(
+      "button[data-report-node]"
+    )).find(el => el.dataset.reportNode === opener.node &&
+      el.dataset.reportBackend === opener.backend && el.getClientRects().length);
+    const target = trigger ?? document.getElementById("node-results");
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    setOpener(null);
+  }, [drawerOpen, opener]);
+
   const [categoryFilter, setCategoryFilter] = useState<ColumnCategory>("all");
   const [hiddenCols, setHiddenCols] = useState<string[]>([]);
 
@@ -918,7 +943,7 @@ export function NodeResultsTable({
 
       {/* Mode 1: Single-backend table & full mobile cards */}
       {!isCompare && (
-        <PagedList key={listKey} items={rows} pageSize={100}>
+        <PagedList key={listKey} items={rows} pageSize={100} revealIndex={revealIndex}>
           {(page) =>
             page.length === 0 ? (
               <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-10 text-center text-xs text-[var(--muted)]">
@@ -973,7 +998,8 @@ export function NodeResultsTable({
                       <button
                         key={row.nodeId}
                         type="button"
-                        onClick={() => onSelectNode(row.nodeId)}
+                        data-report-node={row.nodeId}
+                        onClick={() => openDetails(row.nodeId)}
                         className="flex w-full flex-col gap-2.5 px-3.5 py-3 text-left transition-colors hover:bg-[var(--surface-2)]/50 active:bg-[var(--surface-2)]"
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -1284,11 +1310,19 @@ export function NodeResultsTable({
                       {page.map((row, rowIdx) => (
                         <tr
                           key={row.nodeId}
-                          onClick={() => onSelectNode(row.nodeId)}
+                          onClick={() => openDetails(row.nodeId)}
                           className="group cursor-pointer transition-colors hover:bg-[var(--surface-2)]/65"
                         >
                           <td className="sticky-col-shadow sticky left-0 z-10 max-w-[270px] border-r border-[var(--line)] bg-[var(--surface)] px-4 py-3 font-medium text-[var(--ink)] transition-colors group-hover:bg-[var(--surface-2)]">
-                            <span className="flex w-full items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              data-report-node={row.nodeId}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                openDetails(row.nodeId);
+                              }}
+                              className="flex min-h-8 w-full items-center justify-between gap-2 rounded text-left"
+                            >
                               <span className="inline-flex min-w-0 items-center gap-2">
                                 <span
                                   className={`h-2 w-2 shrink-0 rounded-full ${
@@ -1309,7 +1343,7 @@ export function NodeResultsTable({
                                 aria-hidden="true"
                                 className="h-3.5 w-3.5 shrink-0 text-[var(--muted)] opacity-0 transition-all group-hover:translate-x-0.5 group-hover:opacity-75"
                               />
-                            </span>
+                            </button>
                           </td>
                           {showProtocolCol && (
                             <td className="whitespace-nowrap px-3 py-3 font-mono text-[11px] uppercase text-[var(--muted)]">
@@ -1502,7 +1536,7 @@ export function NodeResultsTable({
 
       {/* Mode 2: Multi-backend comparison (Desktop table + Mobile cards) */}
       {isCompare && (
-        <PagedList key={listKey} items={compareRows} pageSize={100}>
+        <PagedList key={listKey} items={compareRows} pageSize={100} revealIndex={revealIndex}>
           {(page) =>
             page.length === 0 ? (
               <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-10 text-center text-xs text-[var(--muted)]">
@@ -1556,11 +1590,9 @@ export function NodeResultsTable({
                             <button
                               key={bid}
                               type="button"
-                              onClick={() =>
-                                onSelectCompareCell
-                                  ? onSelectCompareCell(row.nodeId, bid)
-                                  : onSelectNode(row.nodeId)
-                              }
+                              data-report-node={row.nodeId}
+                              data-report-backend={bid}
+                              onClick={() => openDetails(row.nodeId, bid)}
                               className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition-colors ${
                                 cell?.isBest
                                   ? "border-[var(--ok-line)] bg-[var(--ok-soft)]/60"
@@ -1665,18 +1697,20 @@ export function NodeResultsTable({
                             return (
                               <td
                                 key={bid}
-                                onClick={() =>
-                                  onSelectCompareCell
-                                    ? onSelectCompareCell(row.nodeId, bid)
-                                    : onSelectNode(row.nodeId)
-                                }
-                                className={`cursor-pointer whitespace-nowrap px-3.5 py-2.5 tabular-nums transition-colors ${
+                                className={`whitespace-nowrap tabular-nums transition-colors ${
                                   cell.isBest
                                     ? "bg-[var(--ok-soft)]/55 ring-1 ring-inset ring-[var(--ok-line)]"
                                     : "hover:bg-[var(--surface-2)]"
                                 }`}
                               >
-                                <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  data-report-node={row.nodeId}
+                                  data-report-backend={bid}
+                                  onClick={() => openDetails(row.nodeId, bid)}
+                                  className="inline-flex w-full items-center gap-1.5 px-3.5 py-2.5 text-left"
+                                >
+                                  <span className="sr-only">{row.name} · {result.backend_names?.[bid] || bid}</span>
                                   {renderCompareValue(
                                     cell,
                                     compareMetric,
@@ -1689,7 +1723,7 @@ export function NodeResultsTable({
                                       className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]"
                                     />
                                   )}
-                                </div>
+                                </button>
                               </td>
                             );
                           })}

@@ -15,6 +15,7 @@ import {
   rawValueToMbps,
   type SpeedUnit,
 } from "./speedUnit.ts";
+import { normalizeReportRows, computeReportKpis } from "./reportMetrics.ts";
 import type { Measurement, TaskResult } from "@/types/api";
 
 export const GiB = 1073741824;
@@ -583,7 +584,7 @@ export function buildCSV(
           const peak = extractPeakSpeedMbps(m);
           itemCols.push(
             avgText,
-            peak !== null ? formatSpeed(peak, unit) : avgText
+            peak !== null ? formatSpeed(peak, unit) : "—"
           );
         } else {
           itemCols.push(avgText);
@@ -601,23 +602,17 @@ export function buildCSV(
   return "\uFEFF" + rows.join("\n");
 }
 
-export function buildTextSummary(result: TaskResult, reportNum?: number): string {
-  const total = result.node_order?.length || 0;
-  let healthy = 0;
-  const byNode = new Map<string, Measurement[]>();
-  for (const m of result.measurements || []) {
-    if (!byNode.has(m.node_id)) byNode.set(m.node_id, []);
-    byNode.get(m.node_id)!.push(m);
-  }
-  for (const nid of result.node_order || []) {
-    const list = byNode.get(nid) || [];
-    if (list.length > 0 && list.every((m) => m.status === "success" || m.status === "partial")) {
-      healthy++;
-    }
-  }
+export function buildTextSummary(
+  result: TaskResult,
+  reportNum?: number,
+  backend = result.backends?.[0] ?? ""
+): string {
+  const rows = normalizeReportRows(result, backend, false);
+  const { total, healthy, issues } = computeReportKpis(rows, false);
   const title = result.title || t("检测报告");
   const header = reportNum ? `${title} #${reportNum}` : title;
-  return `${header}\n${t("节点总数")}: ${total} · ${t("正常")}: ${healthy} · ${t("异常")}: ${Math.max(0, total - healthy)}`;
+  const scope = t("全部节点 · {0}", result.backend_names?.[backend] || backend || t("测速后端"));
+  return `${header}\n${scope}\n${t("节点总数")}: ${total} · ${t("正常")}: ${healthy} · ${t("异常")}: ${issues}`;
 }
 
 export function agentImageTag(version: string): string {

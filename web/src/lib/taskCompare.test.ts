@@ -202,7 +202,14 @@ it("keeps sample peak changes separate from average throughput", () => {
       status: "success", stats: { peak },
     }],
   });
-  const { summary } = buildTaskComparison(run(240), run(200));
+  const { summary, rows } = buildTaskComparison(run(240), run(200));
+  assert.equal(rows[0].diffKind, "changed");
+  assert.equal(rows[0].downPeakDeltaMbps, -40);
+  assert.equal(filterAndSortTaskCompareRows(rows, { onlyDiff: true }).length, 1);
+  assert.equal(buildTaskComparison(run(200), run(240)).rows[0].downPeakDeltaMbps, 40);
+  const noPeak = buildTaskComparison(run(), run(240)).rows[0];
+  assert.equal(noPeak.diffKind, "changed");
+  assert.equal(noPeak.downPeakDeltaMbps, null);
   assert.equal(summary.avgDownDelta, 0);
   assert.equal(summary.peakDownDelta, -40);
   assert.equal(buildTaskComparison(run(), run(200)).summary.peakDownDelta, null);

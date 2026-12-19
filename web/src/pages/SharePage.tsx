@@ -193,6 +193,16 @@ export function SharePage({ token }: { token: string }) {
   }, [pngTitle, pngBrand, pngFooter]);
 
   const shareRequest = useRef(0);
+  const clearShare = useCallback(() => {
+    ++shareRequest.current;
+    setShareMeta(null);
+    setStatus(null);
+    setResult(null);
+    setLightboxOpen(false);
+    setDrawerNodeId(null);
+    setLoading(false);
+    setError(t("该分享链接无效、已撤销或已过期。"));
+  }, []);
   const loadShare = useCallback(
     async (
       opts?: { silent?: boolean }
@@ -333,12 +343,7 @@ export function SharePage({ token }: { token: string }) {
         timer = window.setTimeout(checkExpiry, Math.min(remaining, 2_147_483_647));
         return;
       }
-      ++shareRequest.current;
-      setShareMeta(null);
-      setStatus(null);
-      setResult(null);
-      setLightboxOpen(false);
-      setError(t("分享链接无效或已过期。"));
+      clearShare();
     };
     const refresh = () => {
       if (!document.hidden && isTerminal) void loadShare({ silent: true });
@@ -349,7 +354,7 @@ export function SharePage({ token }: { token: string }) {
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [shareMeta, isTerminal, loadShare]);
+  }, [shareMeta, isTerminal, loadShare, clearShare]);
 
   // SSE incremental stream while shared task is active, with exponential backoff + 1.5s polling fallback
   useEffect(() => {
@@ -580,6 +585,7 @@ export function SharePage({ token }: { token: string }) {
     fallbackTotalPages: fallbackTotalPngPages,
     retryTick: pngRetryTick,
     onClampPage: setPngPage,
+    onAccessLost: clearShare,
   });
 
   const pendingPng = editingPng || (viewMode === "png" && (pngPreview.loading || pngPreview.error));
@@ -601,13 +607,15 @@ export function SharePage({ token }: { token: string }) {
     }
     setCopyingPng(true);
     try {
+      const request = shareRequest.current;
       // Validate share access again before copying, even if the preview is cached.
       const resp = await fetch(pngUrl, { cache: "no-store" });
       if (!resp.ok) {
-        if ([401, 403, 404, 410].includes(resp.status)) void loadShare({ silent: true });
+        if ([401, 403, 404, 410].includes(resp.status)) clearShare();
         throw new Error(t("获取报告图片失败。"));
       }
       const blob = await resp.blob();
+      if (request !== shareRequest.current) return;
       await navigator.clipboard.write([
         new ClipboardItem({ "image/png": blob }),
       ]);
@@ -798,7 +806,7 @@ export function SharePage({ token }: { token: string }) {
                         type="button"
                         onClick={async () => {
                           const ok = await copyText(
-                            buildTextSummary(result, status.report_number)
+                            buildTextSummary(result, status.report_number, activeBackend)
                           );
                           toast(
                             ok ? t("已复制文字摘要。") : t("复制失败"),
@@ -905,6 +913,7 @@ export function SharePage({ token }: { token: string }) {
 
             {viewMode === "table" && result && rows.length > 0 && (
               <NodeResultsTable
+                drawerOpen={Boolean(drawerRow)}
                 mode="table"
                 listKey={JSON.stringify([
                   cleanToken,
@@ -943,6 +952,7 @@ export function SharePage({ token }: { token: string }) {
 
             {viewMode === "compare" && result && hasMultiBackend && rows.length > 0 && (
               <NodeResultsTable
+                drawerOpen={Boolean(drawerRow)}
                 mode="compare"
                 listKey={JSON.stringify([
                   cleanToken,

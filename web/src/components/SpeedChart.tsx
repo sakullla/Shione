@@ -118,7 +118,7 @@ export function SpeedChart({
     for (const p of series.points) {
       if (p.mbps > best.mbps) best = p;
     }
-    return best.mbps > 0 ? best : null;
+    return best;
   };
 
   const dlPeakPt = findPeakPoint(visibleDl);
@@ -126,12 +126,7 @@ export function SpeedChart({
 
   const activeDl = findPointAt(visibleDl, activeSec);
   const activeUl = findPointAt(visibleUl, activeSec);
-  const activeX =
-    activeSec !== null
-      ? sampleSecs.length === 1
-        ? PLOT.x + PLOT.width / 2
-        : xForSec(activeSec)
-      : null;
+  const activeX = activeSec !== null ? xForSec(activeSec) : null;
 
   const handlePointer = (clientX: number, rect: DOMRect) => {
     if (sampleSecs.length === 0 || rect.width <= 0) return;
@@ -163,15 +158,14 @@ export function SpeedChart({
     const n = series.points.length;
     if (n <= 1) return null;
     const baselineY = PLOT.y + PLOT.height;
-    const baseSlotW =
-      n === 1 ? Math.min(48, PLOT.width * 0.25) : PLOT.width / Math.max(n, 2);
+    const baseSlotW = PLOT.width / n;
     const gap = n <= 20 ? 3 : n <= 40 ? 1.5 : 0.5;
     const totalBarW = Math.max(2, Math.min(28, baseSlotW - gap));
     const bw =
       slotOffset === "full" ? totalBarW : Math.max(1.5, totalBarW / 2 - 0.75);
 
     return series.points.map((pt, idx) => {
-      const cx = n === 1 ? PLOT.x + PLOT.width / 2 : xForSec(pt.sec);
+      const cx = xForSec(pt.sec);
       let bx = cx - bw / 2;
       if (slotOffset === "left") {
         bx = cx - bw - 0.5;
@@ -452,11 +446,7 @@ export function SpeedChart({
               )}
               {dlPeakPt && (
                 <circle
-                  cx={
-                    visibleDl.points.length === 1
-                      ? PLOT.x + PLOT.width / 2
-                      : xForSec(dlPeakPt.sec)
-                  }
+                  cx={xForSec(dlPeakPt.sec)}
                   cy={yForMbps(dlPeakPt.mbps)}
                   r="3.2"
                   fill="var(--brand)"
@@ -502,11 +492,7 @@ export function SpeedChart({
               )}
               {ulPeakPt && (
                 <circle
-                  cx={
-                    visibleUl.points.length === 1
-                      ? PLOT.x + PLOT.width / 2
-                      : xForSec(ulPeakPt.sec)
-                  }
+                  cx={xForSec(ulPeakPt.sec)}
                   cy={yForMbps(ulPeakPt.mbps)}
                   r="3.2"
                   fill="var(--ok)"
@@ -531,11 +517,7 @@ export function SpeedChart({
               />
               {activeDl && (
                 <circle
-                  cx={
-                    visibleDl?.points.length === 1
-                      ? PLOT.x + PLOT.width / 2
-                      : xForSec(activeDl.sec)
-                  }
+                  cx={xForSec(activeDl.sec)}
                   cy={yForMbps(activeDl.mbps)}
                   r="4"
                   fill="var(--brand)"
@@ -545,11 +527,7 @@ export function SpeedChart({
               )}
               {activeUl && (
                 <circle
-                  cx={
-                    visibleUl?.points.length === 1
-                      ? PLOT.x + PLOT.width / 2
-                      : xForSec(activeUl.sec)
-                  }
+                  cx={xForSec(activeUl.sec)}
                   cy={yForMbps(activeUl.mbps)}
                   r="4"
                   fill="var(--ok)"

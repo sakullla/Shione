@@ -75,13 +75,7 @@ function buildSmoothPaths(
   pts: PlotPoint[],
   bottomY: number
 ): { linePath: string; areaPath: string } {
-  if (pts.length === 0) return { linePath: "", areaPath: "" };
-  if (pts.length === 1) {
-    const p = pts[0];
-    const line = `M ${p.x.toFixed(2)} ${p.y.toFixed(2)} L ${(p.x + 1).toFixed(2)} ${p.y.toFixed(2)}`;
-    const area = `${line} L ${(p.x + 1).toFixed(2)} ${bottomY.toFixed(2)} L ${p.x.toFixed(2)} ${bottomY.toFixed(2)} Z`;
-    return { linePath: line, areaPath: area };
-  }
+  if (pts.length < 2) return { linePath: "", areaPath: "" };
 
   let line = `M ${pts[0].x.toFixed(2)} ${pts[0].y.toFixed(2)}`;
   for (let i = 0; i < pts.length - 1; i++) {
@@ -213,7 +207,7 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
     ? Math.min(0.32, baseBotOpacity + 0.04)
     : baseBotOpacity;
 
-  // Flat 0- or 1-sample -> proportional smooth horizon waveform.
+  // No line can be inferred from fewer than two samples.
   if (data.kind === "empty") {
     return <span className="text-xs text-[var(--muted)]">{t("无采样")}</span>;
   }
@@ -320,20 +314,20 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
         <defs>
           {hasTierVariance ? (
             <>
-              <linearGradient id={areaGradId} x1="0" y1="0" x2="1" y2="0">
+              <linearGradient id={areaGradId} gradientUnits="userSpaceOnUse" x1="0" y1="0" x2={svgW} y2="0">
                 {plotPts.map((p, i) => (
                   <stop
                     key={i}
-                    offset={`${((i / (n - 1)) * 100).toFixed(1)}%`}
+                    offset={`${((p.x / svgW) * 100).toFixed(1)}%`}
                     stopColor={p.cell.bar}
                   />
                 ))}
               </linearGradient>
-              <linearGradient id={strokeGradId} x1="0" y1="0" x2="1" y2="0">
+              <linearGradient id={strokeGradId} gradientUnits="userSpaceOnUse" x1="0" y1="0" x2={svgW} y2="0">
                 {plotPts.map((p, i) => (
                   <stop
                     key={i}
-                    offset={`${((i / (n - 1)) * 100).toFixed(1)}%`}
+                    offset={`${((p.x / svgW) * 100).toFixed(1)}%`}
                     stopColor={p.cell.barTop}
                   />
                 ))}
@@ -396,6 +390,10 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
           strokeLinejoin="round"
           vectorEffect="non-scaling-stroke"
         />
+
+        {segments.map(([point, next], i) => !next && (
+          <circle key={i} cx={point.x} cy={point.y} r={2} fill={point.cell.barTop} />
+        ))}
 
         {/* Interactive hover vertical crosshair */}
         {activePlot && (

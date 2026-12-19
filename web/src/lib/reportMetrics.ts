@@ -239,6 +239,34 @@ export function resolveActiveBackendRunning(
   return true;
 }
 
+/** Service restrictions establish connectivity. Partial core probes do not. */
+export function nodeHealth(
+  list: readonly Pick<ReportMeasurementLike, "kind" | "item_id" | "status">[]
+) {
+  let observed = false;
+  let hasFailure = false;
+  let hasCoreMissing = false;
+  for (const m of list) {
+    switch (m.status) {
+      case "success":
+        observed = true;
+        break;
+      case "partial":
+      case "restricted":
+        if (isServiceItem(m)) observed = true;
+        else hasFailure = true;
+        break;
+      case "failed":
+      case "timeout":
+        hasFailure = true;
+        break;
+      default:
+        if (isCoreHealthItem(m.item_id)) hasCoreMissing = true;
+    }
+  }
+  return { observed, hasFailure, hasCoreMissing, healthy: observed && !hasFailure && !hasCoreMissing };
+}
+
 /**
  * normalizeReportRows converts raw TaskResult measurements for a backend into
  * uniform per-node rows with consistent queued / inProgress / healthy / metrics
@@ -279,9 +307,7 @@ export function normalizeReportRows<
       list.length > 0 &&
       expectedCount > 0 &&
       list.length < expectedCount;
-    let observed = false;
-    let hasFailure = false;
-    let hasCoreMissing = false;
+    const { healthy, hasFailure } = nodeHealth(list);
     let minLatency = Infinity;
     let maxDownload = 0;
     let maxUpload = 0;
@@ -292,47 +318,6 @@ export function normalizeReportRows<
 
     for (const m of list) {
       const serviceItem = isServiceItem(m);
-      switch (m.status) {
-        case "success":
-          observed = true;
-          break;
-        case "partial":
-          if (serviceItem) {
-            observed = true;
-          } else {
-            hasFailure = true;
-          }
-          break;
-        case "restricted":
-          if (serviceItem) {
-            // Streaming/AI geo-restriction proves the node reached the
-            // service and is not a node connectivity failure (R10).
-            observed = true;
-          } else {
-            hasFailure = true;
-          }
-          break;
-        case "failed":
-        case "timeout":
-          hasFailure = true;
-          break;
-        case "unknown":
-        case "unsupported":
-        case "skipped":
-          // Non-core inconclusive/unsupported probes (e.g. IP risk unknown,
-          // service CAPTCHA unknown, UDP NAT unsupported) do not mark a
-          // connected node unhealthy.
-          if (isCoreHealthItem(m.item_id)) {
-            hasCoreMissing = true;
-          }
-          break;
-        default:
-          if (isCoreHealthItem(m.item_id)) {
-            hasCoreMissing = true;
-          }
-          break;
-      }
-
       if (
         m.has_value &&
         m.unit === "ms" &&
@@ -377,12 +362,7 @@ export function normalizeReportRows<
       measurements: mMap,
       queued,
       inProgress,
-      healthy:
-        !queued &&
-        !inProgress &&
-        observed &&
-        !hasFailure &&
-        !hasCoreMissing,
+      healthy: !queued && !inProgress && healthy,
       hasFailure,
       minLatency,
       maxDownload,

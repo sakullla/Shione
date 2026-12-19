@@ -591,7 +591,7 @@ export function PngStudioPanel({
               type="button"
               aria-label={t("全屏查看")}
               disabled={pngLoading || pngError || (previewSrc !== undefined && !previewSrc)}
-              onClick={onOpenLightbox}
+              onClick={pngLoading || pngError ? undefined : onOpenLightbox}
               className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
             >
               <Maximize2 className="h-3.5 w-3.5" />
@@ -659,7 +659,7 @@ export function PngStudioPanel({
                 className={`max-w-full cursor-zoom-in rounded-lg shadow-[var(--shadow-sm)] transition-opacity duration-200 ${
                   pngLoading ? "opacity-75" : "opacity-100"
                 }`}
-                onClick={onOpenLightbox}
+                onClick={pngLoading || pngError ? undefined : onOpenLightbox}
               />
             ) : null
           ) : (
@@ -671,7 +671,7 @@ export function PngStudioPanel({
               className={`max-w-full cursor-zoom-in rounded-lg shadow-[var(--shadow-sm)] transition-opacity duration-200 ${
                 pngLoading ? "opacity-75" : "opacity-100"
               }`}
-              onClick={onOpenLightbox}
+              onClick={pngLoading || pngError ? undefined : onOpenLightbox}
             />
           )}
         </div>

@@ -1,5 +1,8 @@
 // English translation dictionary. Chinese source strings are the keys.
 export const EN_DICT: Record<string, string> = {
+  "切换到 {0} 档": "Use {0} tiers",
+  "将用内置档位覆盖本群当前使用的延迟和速度阈值。保存后生效，实例默认不变。": "This replaces the group's latency and speed thresholds with built-in tiers when saved. Instance defaults stay unchanged.",
+  "切换档位": "Switch tiers",
   // reports, task actions and group delivery
   "上次提交结果未知": "Previous submission unconfirmed",
   "上次提交结果未知，正在核对邀请状态。": "Previous submission unconfirmed. Checking invitation status…",

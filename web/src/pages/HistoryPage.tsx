@@ -128,6 +128,7 @@ export function HistoryPage({ bookmark }: {
   const initialBookmark = useRef(bookmark.current);
   const page = useRef(initialBookmark.current?.page ?? 0);
   const sequence = useRef(0);
+  const foreground = useRef(false);
   const { activeGroup, lang } = useApp();
   const { toast, confirm } = useToast();
 
@@ -159,8 +160,11 @@ export function HistoryPage({ bookmark }: {
 
   const loadTasks = useCallback(
     async (opts?: { silent?: boolean }) => {
+      // A background poll must never supersede a user-initiated refresh.
+      if (opts?.silent && foreground.current) return;
       const request = ++sequence.current;
       if (!opts?.silent) {
+        foreground.current = true;
         setLoading(true);
         setError("");
       }
@@ -180,6 +184,7 @@ export function HistoryPage({ bookmark }: {
         }
       } finally {
         if (request === sequence.current && !opts?.silent) {
+          foreground.current = false;
           setLoading(false);
         }
       }

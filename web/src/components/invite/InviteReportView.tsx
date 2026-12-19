@@ -572,6 +572,10 @@ export function InviteReportView({
     debouncedPngInputs,
   ]);
 
+  const editingPng = pngTitle.trim() !== debouncedPngInputs.title ||
+    pngBrand.trim() !== debouncedPngInputs.brand || pngFooter.trim() !== debouncedPngInputs.footer ||
+    pngWatermarkText.trim() !== debouncedPngInputs.watermarkText ||
+    pngWatermarkOpacity !== debouncedPngInputs.watermarkOpacity;
   const pngPreview = usePngPreview({
     pngUrl,
     enabled: effectiveView === "png" && isTaskTerminal && Boolean(pngUrl),
@@ -583,6 +587,7 @@ export function InviteReportView({
     onClampPage: setPngPage,
   });
 
+  const pendingPng = editingPng || (effectiveView === "png" && (pngPreview.loading || pngPreview.error));
   const totalPngPages = pngPreview.totalPages;
   const effectivePngPage = Math.max(1, Math.min(pngPage, totalPngPages));
 
@@ -591,7 +596,7 @@ export function InviteReportView({
   }, [totalPngPages]);
 
   async function copyPngImage() {
-    if (!pngUrl || copyingPng) return;
+    if (!pngUrl || copyingPng || pendingPng) return;
     if (
       !navigator.clipboard?.write ||
       typeof ClipboardItem === "undefined"
@@ -745,7 +750,7 @@ export function InviteReportView({
                 <button
                   type="button"
                   onClick={async () => {
-                    const ok = await copyText(buildTextSummary(result));
+                    const ok = await copyText(buildTextSummary(result, undefined, activeBackend));
                     toast(
                       ok ? t("已复制结果摘要。") : t("复制失败。"),
                       ok ? "ok" : "error"
@@ -799,6 +804,17 @@ export function InviteReportView({
 
       {/* Shared Luminous Bento KPI Strip */}
       <ReportKpiStrip
+        scopeLabel={t("全部节点 · {0}", result?.backend_names?.[activeBackend] || activeBackend || t("测速后端"))}
+        onShowIssues={() => {
+          setSearch("");
+          setRowFilter("issues");
+          setViewTab("table");
+          requestAnimationFrame(() => {
+            const table = document.getElementById("node-results");
+            table?.focus({ preventScroll: true });
+            table?.scrollIntoView({ block: "start" });
+          });
+        }}
         kpis={kpis}
         rows={rows}
         isActive={isTaskActive}
@@ -902,7 +918,7 @@ export function InviteReportView({
           previewSrc={pngPreview.previewSrc}
           title={reportTitle}
           downloadName={`shione-invite-${cleanId.slice(0, 8)}${totalPngPages > 1 ? `-p${effectivePngPage}` : ""}.png`}
-          pngLoading={pngPreview.loading}
+          pngLoading={editingPng || pngPreview.loading}
           pngError={pngPreview.error}
           onRetryPng={() => setPngRetryTick((n) => n + 1)}
           copyingPng={copyingPng}
@@ -1035,6 +1051,7 @@ export function InviteReportView({
         result &&
         rows.length > 0 && (
           <NodeResultsTable
+            drawerOpen={Boolean(drawerRow)}
             mode="table"
             listKey={JSON.stringify([
               cleanId,
@@ -1078,6 +1095,7 @@ export function InviteReportView({
         hasMultiBackend &&
         rows.length > 0 && (
           <NodeResultsTable
+            drawerOpen={Boolean(drawerRow)}
             mode="compare"
             listKey={JSON.stringify([
               cleanId,
@@ -1148,7 +1166,7 @@ export function InviteReportView({
 
       {/* Shared Fullscreen PNG Lightbox */}
       <PngLightbox
-        open={lightboxOpen && Boolean(pngPreview.previewSrc || pngUrl)}
+        open={lightboxOpen && !pendingPng && Boolean(pngPreview.previewSrc)}
         src={pngPreview.previewSrc || pngUrl}
         alt={reportTitle}
         title={reportTitle}

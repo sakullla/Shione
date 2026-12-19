@@ -12,6 +12,7 @@ export interface UsePngPreviewOptions {
   viewMode?: "matrix" | "topology";
   fallbackTotalPages: number;
   retryTick: number;
+  onAccessLost?: () => void;
   onClampPage?: (nextPage: number) => void;
 }
 
@@ -39,6 +40,7 @@ export function usePngPreview({
   viewMode = "matrix",
   fallbackTotalPages,
   retryTick,
+  onAccessLost,
   onClampPage,
 }: UsePngPreviewOptions): UsePngPreviewResult {
   const [previewSrc, setPreviewSrc] = useState("");
@@ -50,6 +52,8 @@ export function usePngPreview({
   const [resolvedPageSize, setResolvedPageSize] = useState<number>(pageSize);
 
   const objectUrlRef = useRef<string>("");
+  const onAccessLostRef = useRef(onAccessLost);
+  onAccessLostRef.current = onAccessLost;
   const onClampPageRef = useRef(onClampPage);
   onClampPageRef.current = onClampPage;
 
@@ -111,6 +115,7 @@ export function usePngPreview({
             setLoadedUrl("");
             setPreviewSrc("");
             setBlob(null);
+            onAccessLostRef.current?.();
           }
           const errText = await resp.text().catch(() => "");
           if (cancelled) return;

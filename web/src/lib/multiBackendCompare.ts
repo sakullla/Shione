@@ -1,5 +1,6 @@
 // Pure multi-backend side-by-side comparison logic for TaskDetailPage (R5).
 
+import { nodeHealth } from "./reportMetrics.ts";
 import { extractPeakSpeedMbps } from "./speedUnit.ts";
 
 export type CompareMetric =
@@ -60,9 +61,9 @@ export interface CompareNodeRow {
   allPending: boolean;
   bestLatency: number;
   bestDownload: number;
-  bestPeakDownload: number;
+  bestPeakDownload: number | null;
   bestUpload: number;
-  bestPeakUpload: number;
+  bestPeakUpload: number | null;
   bestUnlocks: number;
 }
 
@@ -132,8 +133,9 @@ function summarizeCell(
     return base;
   }
 
-  let hasSuccess = false;
-  let hasFailure = false;
+  const health = nodeHealth(list);
+  const hasSuccess = health.observed;
+  const hasFailure = health.hasFailure || health.hasCoreMissing;
   let minLatency = Infinity;
   let maxDownload = -1;
   let peakDownload = -1;
@@ -144,12 +146,6 @@ function summarizeCell(
   let unlockCount = 0;
 
   for (const m of list) {
-    if (m.status === "success" || m.status === "partial") {
-      hasSuccess = true;
-    } else if (m.status === "failed" || m.status === "timeout") {
-      hasFailure = true;
-    }
-
     if (m.status === "success" && m.has_value && Number.isFinite(m.value)) {
       if (m.unit === "ms") {
         minLatency = Math.min(minLatency, m.value);
@@ -332,9 +328,9 @@ export function buildMultiBackendComparison(
     let allPending = cellList.length > 0;
     let bestLatency = Infinity;
     let bestDownload = 0;
-    let bestPeakDownload = 0;
+    let bestPeakDownload: number | null = null;
     let bestUpload = 0;
-    let bestPeakUpload = 0;
+    let bestPeakUpload: number | null = null;
     let bestUnlocks = 0;
 
     for (const c of cellList) {
@@ -353,15 +349,15 @@ export function buildMultiBackendComparison(
         if (c.maxDownload !== null && c.maxDownload > bestDownload) {
           bestDownload = c.maxDownload;
         }
-        const dlPeak = c.peakDownload ?? c.maxDownload;
-        if (dlPeak !== null && dlPeak > bestPeakDownload) {
+        const dlPeak = c.peakDownload;
+        if (dlPeak !== null && dlPeak > (bestPeakDownload ?? -1)) {
           bestPeakDownload = dlPeak;
         }
         if (c.maxUpload !== null && c.maxUpload > bestUpload) {
           bestUpload = c.maxUpload;
         }
-        const ulPeak = c.peakUpload ?? c.maxUpload;
-        if (ulPeak !== null && ulPeak > bestPeakUpload) {
+        const ulPeak = c.peakUpload;
+        if (ulPeak !== null && ulPeak > (bestPeakUpload ?? -1)) {
           bestPeakUpload = ulPeak;
         }
         if (c.unlockCount > bestUnlocks) {
@@ -417,6 +413,8 @@ export function filterAndSortCompareRows(
       : "asc";
   const dir = opts.sortDir || defaultDir;
   const mult = dir === "asc" ? 1 : -1;
+  const sortPeak = (a: number | null, b: number | null) =>
+    a === null || b === null ? Number(a === null) - Number(b === null) : (a - b) * mult;
 
   const list = rows.filter((r) => {
     if (rowFilter === "healthy" && !r.anyHealthy) return false;
@@ -439,11 +437,11 @@ export function filterAndSortCompareRows(
   } else if (sortCol === "download") {
     list.sort((a, b) => (a.bestDownload - b.bestDownload) * mult);
   } else if (sortCol === "download_peak") {
-    list.sort((a, b) => (a.bestPeakDownload - b.bestPeakDownload) * mult);
+    list.sort((a, b) => sortPeak(a.bestPeakDownload, b.bestPeakDownload));
   } else if (sortCol === "upload") {
     list.sort((a, b) => (a.bestUpload - b.bestUpload) * mult);
   } else if (sortCol === "upload_peak") {
-    list.sort((a, b) => (a.bestPeakUpload - b.bestPeakUpload) * mult);
+    list.sort((a, b) => sortPeak(a.bestPeakUpload, b.bestPeakUpload));
   } else if (sortCol === "unlocks") {
     list.sort((a, b) => (a.bestUnlocks - b.bestUnlocks) * mult);
   } else if (sortCol === "name") {

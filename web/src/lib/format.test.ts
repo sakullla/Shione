@@ -2,11 +2,15 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildCSV,
+  buildTextSummary,
   detectInputSummary,
   formatMetricCell,
   isPacketLossMeasurement,
   SUPPORTED_SHARE_SCHEME_RE,
 } from "./format.ts";
+import { t } from "../i18n/index.ts";
+import { normalizeReportRows } from "./reportMetrics.ts";
+import { buildTaskComparison } from "./taskCompare.ts";
 import type { Measurement, TaskResult } from "../types/api.ts";
 
 describe("detectInputSummary", () => {
@@ -221,6 +225,11 @@ describe("formatMetricCell & buildCSV speedUnit support", () => {
       selected_items: ["bandwidth.download"],
       measurements: [dlMeas],
     };
+    const averageOnly = buildCSV({
+      ...result, measurements: [{ ...dlMeas, stats: undefined, samples: [] }],
+    }, "Mbps");
+    assert.equal(averageOnly.match(/160\.0 Mbps/g)?.length, 1);
+    assert.ok(averageOnly.includes("—"));
     const csvMBs = buildCSV(result, "MB/s");
     assert.match(csvMBs, /20\.00 MB\/s/);
     assert.match(csvMBs, /30\.00 MB\/s/);
@@ -229,4 +238,26 @@ describe("formatMetricCell & buildCSV speedUnit support", () => {
     assert.match(csvMbps, /160\.0 Mbps/);
     assert.match(csvMbps, /240\.0 Mbps/);
   });
+});
+
+it("uses the selected backend and consistent health in report, summary and comparison", () => {
+  const result = {
+    task_id: "t1", state: "completed", actor_id: "u1", created_at: "",
+    node_order: ["n"], backends: ["a", "b"], backend_names: { a: "Alpha", b: "Beta" },
+    measurements: [
+      { node_id: "n", backend_id: "a", kind: "service", item_id: "service.video",
+        status: "restricted", unit: "", value: 0, has_value: false },
+      { node_id: "n", backend_id: "b", kind: "latency", item_id: "latency.tcp",
+        status: "partial", unit: "ms", value: 0, has_value: true },
+    ],
+  } as TaskResult;
+  for (const backend of ["a", "b"]) {
+    const expected = backend === "a";
+    assert.equal(normalizeReportRows(result, backend, false)[0].healthy, expected);
+    const text = buildTextSummary(result, 7, backend);
+    assert.ok(text.includes(expected ? "Alpha" : "Beta"));
+    assert.ok(text.endsWith(`${t("正常")}: ${Number(expected)} · ${t("异常")}: ${Number(!expected)}`));
+    const scoped = { ...result, backends: [backend] };
+    assert.equal(buildTaskComparison(scoped, scoped).summary.healthyA, Number(expected));
+  }
 });

@@ -995,7 +995,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
             label: t("复制摘要"),
             icon: <Copy className="h-3.5 w-3.5" />,
             onSelect: async () => {
-              const ok = await copyText(buildTextSummary(result, reportNumber));
+              const ok = await copyText(buildTextSummary(result, reportNumber, activeBackend));
               toast(
                 ok ? t("已复制文字摘要。") : t("复制失败"),
                 ok ? "ok" : "error"
@@ -1340,6 +1340,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       {/* Mode 1: Precision Node Details Table (topology decoupled to dedicated tab) */}
       {viewMode === "table" && hasMatchingResult && result && rows.length > 0 && (
         <NodeResultsTable
+          drawerOpen={Boolean(drawerRow)}
           mode="table"
           listKey={JSON.stringify([
             taskKey,
@@ -1383,6 +1384,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         hasMultiBackend &&
         rows.length > 0 && (
           <NodeResultsTable
+            drawerOpen={Boolean(drawerRow)}
             mode="compare"
             listKey={JSON.stringify([
               taskKey,

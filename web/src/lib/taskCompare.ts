@@ -1,4 +1,5 @@
 // Pure dual-task historical comparison engine (Task A baseline vs Task B target).
+import { nodeHealth, isServiceItem } from "./reportMetrics.ts";
 import { extractPeakSpeedMbps } from "./speedUnit.ts";
 
 export interface CompareMeasurementLike {
@@ -75,6 +76,8 @@ export interface TaskCompareRow {
   b: NodeSnapshotMetrics | null;
   delayDeltaMs: number | null;
   downDeltaMbps: number | null;
+  downPeakDeltaMbps: number | null;
+  upPeakDeltaMbps: number | null;
   upDeltaMbps: number | null;
   lossDelta: number | null;
   gainedUnlocks: string[];
@@ -133,18 +136,6 @@ function toMbps(value: number, unit: string): number {
   return value;
 }
 
-function isCoreHealthItem(itemId: string, kind: string): boolean {
-  if (
-    itemId === "latency.tcp" ||
-    itemId === "latency.http" ||
-    itemId === "bandwidth.download" ||
-    itemId === "bandwidth.upload"
-  ) {
-    return true;
-  }
-  return kind === "latency" || kind === "bandwidth";
-}
-
 function extractNodeMetrics<M extends CompareMeasurementLike>(
   res: CompareResultLike<M>,
   backendId: string
@@ -197,20 +188,9 @@ function extractNodeMetrics<M extends CompareMeasurementLike>(
     const unlocks: string[] = [];
     const unlockRegions: Record<string, string> = {};
 
-    let coreCount = 0;
-    let coreOk = 0;
-    let anyOk = false;
-    let anyFail = false;
-
+    const { healthy } = nodeHealth(list);
     for (const m of list) {
       const ok = m.status === "success" || m.status === "partial";
-      if (ok) anyOk = true;
-      if (m.status === "failed" || m.status === "timeout") anyFail = true;
-
-      if (isCoreHealthItem(m.item_id, m.kind)) {
-        coreCount++;
-        if (ok) coreOk++;
-      }
 
       // Extract packet loss even when status is failed/timeout (e.g. 100% loss).
       if (
@@ -261,7 +241,7 @@ function extractNodeMetrics<M extends CompareMeasurementLike>(
         }
       }
 
-      if (m.kind === "service" && ok) {
+      if (isServiceItem(m) && ok) {
         if (!unlocks.includes(m.item_id)) {
           unlocks.push(m.item_id);
         }
@@ -270,9 +250,6 @@ function extractNodeMetrics<M extends CompareMeasurementLike>(
         }
       }
     }
-
-    const healthy =
-      coreCount > 0 ? coreOk > 0 && coreOk === coreCount : anyOk && !anyFail;
 
     ordered.push({
       baseKey,
@@ -402,6 +379,12 @@ export function buildTaskComparison<M extends CompareMeasurementLike>(
       deltaOrNull(a?.uploadMbps ?? null, b?.uploadMbps ?? null),
       2
     );
+    const downPeakDeltaMbps = roundNum(
+      deltaOrNull(a?.downloadPeakMbps ?? null, b?.downloadPeakMbps ?? null), 2
+    );
+    const upPeakDeltaMbps = roundNum(
+      deltaOrNull(a?.uploadPeakMbps ?? null, b?.uploadPeakMbps ?? null), 2
+    );
     const lossDelta = roundNum(
       deltaOrNull(a?.lossPercent ?? null, b?.lossPercent ?? null),
       1
@@ -423,6 +406,8 @@ export function buildTaskComparison<M extends CompareMeasurementLike>(
         (a.latencyMs === null) !== (b.latencyMs === null) ||
         (a.downloadMbps === null) !== (b.downloadMbps === null) ||
         (a.uploadMbps === null) !== (b.uploadMbps === null) ||
+        (a.downloadPeakMbps === null) !== (b.downloadPeakMbps === null) ||
+        (a.uploadPeakMbps === null) !== (b.uploadPeakMbps === null) ||
         (a.lossPercent === null) !== (b.lossPercent === null);
       const changed =
         a.healthy !== b.healthy ||
@@ -430,6 +415,8 @@ export function buildTaskComparison<M extends CompareMeasurementLike>(
         (delayDeltaMs !== null && Math.abs(delayDeltaMs) >= 10) ||
         (downDeltaMbps !== null && Math.abs(downDeltaMbps) >= 1) ||
         (upDeltaMbps !== null && Math.abs(upDeltaMbps) >= 1) ||
+        (downPeakDeltaMbps !== null && downPeakDeltaMbps !== 0) ||
+        (upPeakDeltaMbps !== null && upPeakDeltaMbps !== 0) ||
         (lossDelta !== null && Math.abs(lossDelta) >= 1) ||
         gainedUnlocks.length > 0 ||
         lostUnlocks.length > 0;
@@ -448,6 +435,8 @@ export function buildTaskComparison<M extends CompareMeasurementLike>(
       b,
       delayDeltaMs,
       downDeltaMbps,
+      downPeakDeltaMbps,
+      upPeakDeltaMbps,
       upDeltaMbps,
       lossDelta,
       gainedUnlocks,

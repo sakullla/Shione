@@ -56,6 +56,18 @@ function deltaToneClass(
   return improved ? "text-[var(--ok)] font-semibold" : "text-[var(--bad)] font-semibold";
 }
 
+function peakChange(a: number | null | undefined, b: number | null | undefined, delta: number | null) {
+  if (a == null && b == null) return null;
+  return (
+    <div className="mt-1 text-[11px] tabular-nums text-[var(--muted)]">
+      {t("峰值")} {a?.toFixed(2) ?? "—"} → {b?.toFixed(2) ?? "—"} Mbps
+      {delta !== null && (
+        <span className={deltaToneClass(delta, true)}> ({formatSigned(delta, "", 2)})</span>
+      )}
+    </div>
+  );
+}
+
 function diffBadge(kind: TaskCompareDiffKind) {
   switch (kind) {
     case "changed":
@@ -400,12 +412,8 @@ export function ComparePage({
                 <span className={deltaToneClass(report.summary.avgDownDelta, true)}>
                   {formatSigned(report.summary.avgDownDelta, "Mbps", 1)}
                 </span>
-                {report.summary.peakDownB !== null && (
-                  <span className="text-[var(--muted)]">
-                    {t("峰值")} {report.summary.peakDownB.toFixed(0)}
-                  </span>
-                )}
               </div>
+              {peakChange(report.summary.peakDownA, report.summary.peakDownB, report.summary.peakDownDelta)}
             </div>
 
             <div className="card-surface rounded-2xl p-4">
@@ -427,12 +435,8 @@ export function ComparePage({
                 <span className={deltaToneClass(report.summary.avgUpDelta, true)}>
                   {formatSigned(report.summary.avgUpDelta, "Mbps", 1)}
                 </span>
-                {report.summary.peakUpB !== null && (
-                  <span className="text-[var(--muted)]">
-                    {t("峰值")} {report.summary.peakUpB.toFixed(0)}
-                  </span>
-                )}
               </div>
+              {peakChange(report.summary.peakUpA, report.summary.peakUpB, report.summary.peakUpDelta)}
             </div>
 
             <div className="card-surface rounded-2xl p-4">
@@ -642,6 +646,7 @@ export function ComparePage({
                                   {formatSigned(row.downDeltaMbps, "Mbps", 1)}
                                 </div>
                               )}
+                              {peakChange(row.a?.downloadPeakMbps, row.b?.downloadPeakMbps, row.downPeakDeltaMbps)}
                             </td>
                             <td className="px-3 py-2.5 tabular-nums">
                               <div className="text-[var(--ink-2)]">
@@ -660,6 +665,7 @@ export function ComparePage({
                                   {formatSigned(row.upDeltaMbps, "Mbps", 1)}
                                 </div>
                               )}
+                              {peakChange(row.a?.uploadPeakMbps, row.b?.uploadPeakMbps, row.upPeakDeltaMbps)}
                             </td>
                             <td className="px-3 py-2.5">
                               {row.gainedUnlocks.length === 0 &&
