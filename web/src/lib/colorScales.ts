@@ -317,9 +317,9 @@ export function blendRGBA(bg: RGBA, fg: RGBA, alpha: number): RGBA {
 function surfaceSpecFor(theme: ReportTheme, style: ReportStyle): ThemeSurfaceSpec {
   switch (theme) {
     case "dark": {
-      const surface = rgba(0x0e, 0x16, 0x24);
-      const subtle = rgba(0x13, 0x1c, 0x2c);
-      const borderStrong = rgba(0x2f, 0x42, 0x60);
+      const surface = rgba(0x10, 0x17, 0x24);
+      const subtle = rgba(0x15, 0x1e, 0x2e);
+      const borderStrong = rgba(0x34, 0x45, 0x61);
       const headerBg =
         style === "classic" ? blendRGBA(subtle, borderStrong, 0.22) : subtle;
       return {
@@ -332,9 +332,9 @@ function surfaceSpecFor(theme: ReportTheme, style: ReportStyle): ThemeSurfaceSpe
       };
     }
     case "ocean": {
-      const surface = rgba(0x08, 0x1f, 0x2b);
-      const subtle = rgba(0x0c, 0x28, 0x36);
-      const borderStrong = rgba(0x25, 0x58, 0x70);
+      const surface = rgba(0x0b, 0x1d, 0x27);
+      const subtle = rgba(0x10, 0x26, 0x33);
+      const borderStrong = rgba(0x29, 0x58, 0x70);
       const headerBg =
         style === "classic" ? blendRGBA(subtle, borderStrong, 0.22) : subtle;
       return {
@@ -348,8 +348,8 @@ function surfaceSpecFor(theme: ReportTheme, style: ReportStyle): ThemeSurfaceSpe
     }
     case "paper": {
       const surface = rgba(0xff, 0xfd, 0xf9);
-      const subtle = rgba(0xf2, 0xed, 0xe3);
-      const border = rgba(0xde, 0xd6, 0xc7);
+      const subtle = rgba(0xf6, 0xf2, 0xea);
+      const border = rgba(0xe2, 0xda, 0xcd);
       const headerBg =
         style === "classic" ? blendRGBA(subtle, border, 0.35) : subtle;
       return {
@@ -363,8 +363,8 @@ function surfaceSpecFor(theme: ReportTheme, style: ReportStyle): ThemeSurfaceSpe
     }
     default: {
       const surface = rgba(0xff, 0xff, 0xff);
-      const subtle = rgba(0xf5, 0xf7, 0xfa);
-      const border = rgba(0xdf, 0xe5, 0xec);
+      const subtle = rgba(0xf8, 0xfa, 0xfc);
+      const border = rgba(0xe2, 0xe8, 0xf0);
       const headerBg =
         style === "classic" ? blendRGBA(subtle, border, 0.35) : subtle;
       return {
@@ -391,84 +391,84 @@ export function getThemeChrome(
       return {
         theme,
         dark: true,
-        paper: "#070B14",
+        paper: "#090E17",
         surface: rgbaToHex(surf.surface),
-        surfaceSubtle: "#131C2C",
+        surfaceSubtle: "#151E2E",
         headerBg: rgbaToHex(surf.headerBg),
-        rowStripe: "#111A29",
-        border: "#1E2B42",
-        borderStrong: "#2F4260",
-        ink: "#F1F5F9",
-        inkSecondary: "#CBD5E1",
-        muted: "#94A3B8",
-        okBg: "#0D3328",
+        rowStripe: "#121A29",
+        border: "#243045",
+        borderStrong: "#344561",
+        ink: "#F3F6FA",
+        inkSecondary: "#CFD8E3",
+        muted: "#9FB0C6",
+        okBg: "#0B2922",
         okFg: "#6EE7B7",
-        warnBg: "#36250B",
+        warnBg: "#2A200C",
         warnFg: "#FCD34D",
-        badBg: "#3D1220",
-        badFg: "#FDA4AF",
+        badBg: "#30111B",
+        badFg: "#FB7185",
       };
     case "ocean":
       return {
         theme,
         dark: true,
-        paper: "#05141D",
+        paper: "#06131A",
         surface: rgbaToHex(surf.surface),
-        surfaceSubtle: "#0C2836",
+        surfaceSubtle: "#102633",
         headerBg: rgbaToHex(surf.headerBg),
-        rowStripe: "#0B2431",
-        border: "#184054",
-        borderStrong: "#255870",
-        ink: "#E8F6FA",
-        inkSecondary: "#B4D6E4",
-        muted: "#7FA9BC",
-        okBg: "#0A362F",
-        okFg: "#5EEAD4",
-        warnBg: "#362A0D",
+        rowStripe: "#0D212D",
+        border: "#1B3F52",
+        borderStrong: "#295870",
+        ink: "#F0FDFE",
+        inkSecondary: "#C2EAFB",
+        muted: "#97C6D9",
+        okBg: "#0A2E2A",
+        okFg: "#6EE7B7",
+        warnBg: "#2A220C",
         warnFg: "#FDE047",
-        badBg: "#3D1626",
-        badFg: "#FDA4AF",
+        badBg: "#31121E",
+        badFg: "#FB7185",
       };
     case "paper":
       return {
         theme,
         dark: false,
-        paper: "#F5F1E8",
+        paper: "#F4F0E8",
         surface: rgbaToHex(surf.surface),
-        surfaceSubtle: "#F2EDE3",
+        surfaceSubtle: "#F6F2EA",
         headerBg: rgbaToHex(surf.headerBg),
-        rowStripe: "#FAF6EE",
-        border: "#DED6C7",
-        borderStrong: "#CBC1AE",
-        ink: "#231F1A",
-        inkSecondary: "#4A433A",
-        muted: "#766D61",
-        okBg: "#E6F4EC",
-        okFg: "#0F5E3F",
-        warnBg: "#FBF1D9",
-        warnFg: "#8A5404",
-        badBg: "#FCE8EA",
-        badFg: "#A31538",
+        rowStripe: "#FAF7F1",
+        border: "#E2DACD",
+        borderStrong: "#CBC1B0",
+        ink: "#1C1916",
+        inkSecondary: "#423C34",
+        muted: "#544C42",
+        okBg: "#EEF6F0",
+        okFg: "#146131",
+        warnBg: "#FBF4E5",
+        warnFg: "#8C470A",
+        badBg: "#F9EAEE",
+        badFg: "#9B1237",
       };
     default:
       return {
         theme: "light",
         dark: false,
-        paper: "#F4F7FA",
+        paper: "#F5F7FA",
         surface: rgbaToHex(surf.surface),
-        surfaceSubtle: "#F5F7FA",
+        surfaceSubtle: "#F8FAFC",
         headerBg: rgbaToHex(surf.headerBg),
-        rowStripe: "#FAFBFD",
-        border: "#DFE5EC",
+        rowStripe: "#FAFBFC",
+        border: "#E2E8F0",
         borderStrong: "#CBD5E1",
-        ink: "#0F172A",
-        inkSecondary: "#334155",
-        muted: "#64748B",
-        okBg: "#E6F8EF",
-        okFg: "#046C4E",
-        warnBg: "#FEF3C7",
-        warnFg: "#92400E",
-        badBg: "#FFE4E8",
+        ink: "#0B1220",
+        inkSecondary: "#364152",
+        muted: "#475569",
+        okBg: "#EDF8F2",
+        okFg: "#0A664A",
+        warnBg: "#FCF7EB",
+        warnFg: "#8F4E08",
+        badBg: "#FAECF0",
         badFg: "#9F1239",
       };
   }
@@ -691,17 +691,17 @@ function synthesizePresetCell(
   let bg: RGBA;
   let fg: RGBA;
   if (!surf.dark) {
-    let bgL = 0.946;
-    let bgC = Math.min(0.065, stop.C * 0.36);
+    let bgL = 0.958;
+    let bgC = Math.min(0.048, stop.C * 0.28);
     let fgL = 0.38;
     if (isVivid) {
-      bgL = 0.934;
-      bgC = Math.min(0.086, stop.C * 0.48);
+      bgL = 0.942;
+      bgC = Math.min(0.072, stop.C * 0.42);
       fgL = 0.35;
     }
     if (isNeutral) {
-      bgL = 0.948;
-      bgC = 0.01;
+      bgL = 0.956;
+      bgC = 0.008;
     }
     bg = oklchToRGBA(bgL, bgC, stop.H);
     if (surf.tintWeight > 0) {
@@ -710,17 +710,17 @@ function synthesizePresetCell(
     const fgC = isNeutral ? 0.025 : Math.min(0.155, stop.C * 0.9);
     fg = oklchToRGBA(fgL, fgC, stop.H);
   } else {
-    let bgL = 0.255;
-    let bgC = Math.min(0.068, stop.C * 0.38);
+    let bgL = 0.23;
+    let bgC = Math.min(0.054, stop.C * 0.32);
     let fgL = 0.82;
     if (isVivid) {
-      bgL = 0.268;
-      bgC = Math.min(0.088, stop.C * 0.5);
+      bgL = 0.25;
+      bgC = Math.min(0.076, stop.C * 0.45);
       fgL = 0.84;
     }
     if (isNeutral) {
-      bgL = 0.238;
-      bgC = 0.012;
+      bgL = 0.222;
+      bgC = 0.01;
     }
     bg = oklchToRGBA(bgL, bgC, stop.H);
     if (surf.tintWeight > 0) {
@@ -799,12 +799,12 @@ function buildMonoScale(
     let barTop: RGBA;
     if (!surf.dark) {
       const barL = 0.8 - 0.3 * t;
-      const barC = base.C * (0.35 + 0.72 * t);
+      const barC = base.C * (0.34 + 0.56 * t);
       bar = oklchToRGBA(barL, barC, h);
       barTop = oklchToRGBA(clampRange(barL - 0.1, 0.32, 0.7), barC * 1.05, h);
     } else {
       const barL = 0.44 + 0.3 * t;
-      const barC = base.C * (0.38 + 0.68 * t);
+      const barC = base.C * (0.34 + 0.56 * t);
       bar = oklchToRGBA(barL, barC, h);
       barTop = oklchToRGBA(clampRange(barL + 0.12, 0.56, 0.9), barC * 0.92, h);
     }
@@ -825,16 +825,16 @@ function buildMonoScale(
     let bg: RGBA;
     let fg: RGBA;
     if (!surf.dark) {
-      const bgL = 0.972 - 0.132 * t;
-      const bgC = base.C * (0.09 + 0.55 * t);
+      const bgL = 0.976 - 0.064 * t;
+      const bgC = Math.min(0.064, base.C * (0.07 + 0.28 * t));
       bg = oklchToRGBA(bgL, bgC, h);
       if (surf.tintWeight > 0) {
         bg = blendRGBA(bg, surf.tintBase, surf.tintWeight * (1.0 - 0.35 * t));
       }
       fg = oklchToRGBA(0.44 - 0.14 * t, base.C * (0.4 + 0.62 * t), h);
     } else {
-      const bgL = 0.205 + 0.145 * t;
-      const bgC = base.C * (0.1 + 0.56 * t);
+      const bgL = 0.19 + 0.09 * t;
+      const bgC = Math.min(0.068, base.C * (0.08 + 0.32 * t));
       bg = oklchToRGBA(bgL, bgC, h);
       if (surf.tintWeight > 0) {
         bg = blendRGBA(bg, surf.tintBase, surf.tintWeight * (1.0 - 0.35 * t));
@@ -845,21 +845,21 @@ function buildMonoScale(
     if (style === "classic") {
       if (!surf.dark) {
         fg = rgba(0x0b, 0x12, 0x20);
-        bg = blendRGBA(bg, bar, 0.12 + 0.34 * t);
+        bg = blendRGBA(bg, bar, 0.15 + 0.28 * t);
         if (surf.tintWeight > 0) {
           bg = blendRGBA(bg, surf.tintBase, surf.tintWeight * 0.45);
         }
         bg = ensureBgContrast(bg, fg, 4.5);
       } else {
         fg = rgba(0xf8, 0xfa, 0xfc);
-        bg = blendRGBA(bg, bar, 0.14 + 0.24 * t);
+        bg = blendRGBA(bg, bar, 0.15 + 0.28 * t);
         if (surf.tintWeight > 0) {
           bg = blendRGBA(bg, surf.tintBase, surf.tintWeight * 0.45);
         }
         bg = ensureBgContrast(bg, fg, 4.5);
       }
     } else if (style === "minimal") {
-      bg = blendRGBA(surf.surface, bg, 0.18);
+      bg = blendRGBA(surf.surface, bg, 0.12);
       fg = ensureFgContrastMulti(fg, [bg, surf.surface, surf.headerBg], 4.5);
     } else {
       fg = ensureFgContrastMulti(fg, [bg, surf.surface, surf.headerBg], 4.5);

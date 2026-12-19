@@ -538,11 +538,11 @@ func ColorScaleReferenceVectors() []ColorReferenceVector {
 				Preset: model.ColorPresetDefault, ScaleTiers: 7,
 			},
 			SampleLatencyMs: 25, WantLatencyBucket: 0,
-			WantLatencyCell: ColorReferenceCellHex{Bg: "#CFF9E3", Fg: "#005034", Bar: "#009F6C", BarTop: "#007952"},
+			WantLatencyCell: ColorReferenceCellHex{Bg: "#DAFAE9", Fg: "#005034", Bar: "#009F6C", BarTop: "#007952"},
 			SampleSpeedMbps: 250, WantSpeedBucket: 4,
-			WantSpeedCell: ColorReferenceCellHex{Bg: "#DDF0FF", Fg: "#00476E", Bar: "#0088CD", BarTop: "#00669C"},
+			WantSpeedCell: ColorReferenceCellHex{Bg: "#E5F3FF", Fg: "#00476E", Bar: "#0088CD", BarTop: "#00669C"},
 			SampleLossPct: 8.0, WantLossBucket: 3,
-			WantLossCell: ColorReferenceCellHex{Bg: "#FFE6E6", Fg: "#800021", Bar: "#CF2845", BarTop: "#A1002C"},
+			WantLossCell: ColorReferenceCellHex{Bg: "#FFECEC", Fg: "#800021", Bar: "#CF2845", BarTop: "#A1002C"},
 			SampleRatePct: 92, WantRateBucket: 0, WantRateTone: "#005034",
 		},
 		{
@@ -552,11 +552,11 @@ func ColorScaleReferenceVectors() []ColorReferenceVector {
 				Preset: model.ColorPresetDefault, ScaleTiers: 7,
 			},
 			SampleLatencyMs: 150, WantLatencyBucket: 3,
-			WantLatencyCell: ColorReferenceCellHex{Bg: "#FEEDCE", Fg: "#573D00", Bar: "#D29A00", BarTop: "#A57700"},
+			WantLatencyCell: ColorReferenceCellHex{Bg: "#FEF1D9", Fg: "#573D00", Bar: "#D29A00", BarTop: "#A57700"},
 			SampleSpeedMbps: 60, WantSpeedBucket: 2,
-			WantSpeedCell: ColorReferenceCellHex{Bg: "#D6F8F0", Fg: "#004E46", Bar: "#00A294", BarTop: "#007D72"},
+			WantSpeedCell: ColorReferenceCellHex{Bg: "#DFF9F2", Fg: "#004E46", Bar: "#00A294", BarTop: "#007D72"},
 			SampleLossPct: 0.5, WantLossBucket: 1,
-			WantLossCell: ColorReferenceCellHex{Bg: "#EAF4D2", Fg: "#384A00", Bar: "#8EB133", BarTop: "#6E8E00"},
+			WantLossCell: ColorReferenceCellHex{Bg: "#EFF7DC", Fg: "#384A00", Bar: "#8EB133", BarTop: "#6E8E00"},
 			SampleRatePct: 78, WantRateBucket: 1, WantRateTone: "#354B00",
 		},
 		{
@@ -566,11 +566,11 @@ func ColorScaleReferenceVectors() []ColorReferenceVector {
 				Preset: model.ColorPresetVivid, ScaleTiers: 9,
 			},
 			SampleLatencyMs: 380, WantLatencyBucket: 7,
-			WantLatencyCell: ColorReferenceCellHex{Bg: "#480D12", Fg: "#FFB4B2", Bar: "#DF3647", BarTop: "#FF8283"},
+			WantLatencyCell: ColorReferenceCellHex{Bg: "#3F0E11", Fg: "#FFB4B2", Bar: "#DF3647", BarTop: "#FF8283"},
 			SampleSpeedMbps: 1200, WantSpeedBucket: 7,
-			WantSpeedCell: ColorReferenceCellHex{Bg: "#401033", Fg: "#FFABE3", Bar: "#C742A4", BarTop: "#F47BD0"},
+			WantSpeedCell: ColorReferenceCellHex{Bg: "#38102D", Fg: "#FFABE3", Bar: "#C742A4", BarTop: "#F47BD0"},
 			SampleLossPct: 3.0, WantLossBucket: 2,
-			WantLossCell: ColorReferenceCellHex{Bg: "#3F1A00", Fg: "#FFB88E", Bar: "#F3822E", BarTop: "#FFC6A5"},
+			WantLossCell: ColorReferenceCellHex{Bg: "#391700", Fg: "#FFB88E", Bar: "#F3822E", BarTop: "#FFC6A5"},
 			SampleRatePct: 62, WantRateBucket: 2, WantRateTone: "#FFB169",
 		},
 		{
@@ -580,11 +580,11 @@ func ColorScaleReferenceVectors() []ColorReferenceVector {
 				Preset: model.ColorPresetOceanGrad, ScaleTiers: 7,
 			},
 			SampleLatencyMs: 200, WantLatencyBucket: 4,
-			WantLatencyCell: ColorReferenceCellHex{Bg: "#5A3E18", Fg: "#F8FAFC", Bar: "#E58D24", BarTop: "#FFC895"},
+			WantLatencyCell: ColorReferenceCellHex{Bg: "#553B18", Fg: "#F8FAFC", Bar: "#E58D24", BarTop: "#FFC895"},
 			SampleSpeedMbps: 500, WantSpeedBucket: 5,
-			WantSpeedCell: ColorReferenceCellHex{Bg: "#053D66", Fg: "#F8FAFC", Bar: "#0077CC", BarTop: "#53A6F8"},
+			WantSpeedCell: ColorReferenceCellHex{Bg: "#053B62", Fg: "#F8FAFC", Bar: "#0077CC", BarTop: "#53A6F8"},
 			SampleLossPct: 0.0, WantLossBucket: 0,
-			WantLossCell: ColorReferenceCellHex{Bg: "#094335", Fg: "#F8FAFC", Bar: "#1EAC78", BarTop: "#6EDAA8"},
+			WantLossCell: ColorReferenceCellHex{Bg: "#0A4033", Fg: "#F8FAFC", Bar: "#1EAC78", BarTop: "#6EDAA8"},
 			SampleRatePct: 40, WantRateBucket: 3, WantRateTone: "#FFA9AB",
 		},
 		{
@@ -609,11 +609,11 @@ func ColorScaleReferenceVectors() []ColorReferenceVector {
 				SpeedColor: model.MonoColorRose, ScaleTiers: 9,
 			},
 			SampleLatencyMs: 15, WantLatencyBucket: 0,
-			WantLatencyCell: ColorReferenceCellHex{Bg: "#007856", Fg: "#F8FAFC", Bar: "#00C993", BarTop: "#60EFBA"},
+			WantLatencyCell: ColorReferenceCellHex{Bg: "#1C7154", Fg: "#F8FAFC", Bar: "#40C596", BarTop: "#79EBBE"},
 			SampleSpeedMbps: 900, WantSpeedBucket: 7,
-			WantSpeedCell: ColorReferenceCellHex{Bg: "#9E2435", Fg: "#F8FAFC", Bar: "#FF636D", BarTop: "#FFABAA"},
+			WantSpeedCell: ColorReferenceCellHex{Bg: "#8B363A", Fg: "#F8FAFC", Bar: "#FD666E", BarTop: "#FFABAA"},
 			SampleLossPct: 1.0, WantLossBucket: 1,
-			WantLossCell: ColorReferenceCellHex{Bg: "#405117", Fg: "#F8FAFC", Bar: "#9BBD4A", BarTop: "#CCED89"},
+			WantLossCell: ColorReferenceCellHex{Bg: "#3D4D18", Fg: "#F8FAFC", Bar: "#9BBD4A", BarTop: "#CCED89"},
 			SampleRatePct: 85, WantRateBucket: 1, WantRateTone: "#B1D27A",
 		},
 		{
@@ -624,11 +624,11 @@ func ColorScaleReferenceVectors() []ColorReferenceVector {
 				SpeedColor: model.MonoColorSky, ScaleTiers: 7,
 			},
 			SampleLatencyMs: 420, WantLatencyBucket: 5,
-			WantLatencyCell: ColorReferenceCellHex{Bg: "#FEC8C5", Fg: "#660016", Bar: "#D0173B", BarTop: "#A20028"},
+			WantLatencyCell: ColorReferenceCellHex{Bg: "#FEE0DE", Fg: "#660016", Bar: "#C43544", BarTop: "#A20028"},
 			SampleSpeedMbps: 15, WantSpeedBucket: 1,
-			WantSpeedCell: ColorReferenceCellHex{Bg: "#E6F2FA", Fg: "#24516E", Bar: "#88B4D4", BarTop: "#6895B5"},
+			WantSpeedCell: ColorReferenceCellHex{Bg: "#EEF5FA", Fg: "#24516E", Bar: "#8CB4D1", BarTop: "#6C95B2"},
 			SampleLossPct: 4.0, WantLossBucket: 2,
-			WantLossCell: ColorReferenceCellHex{Bg: "#FEEBDF", Fg: "#693000", Bar: "#E97200", BarTop: "#B85900"},
+			WantLossCell: ColorReferenceCellHex{Bg: "#FEEFE5", Fg: "#693000", Bar: "#E97200", BarTop: "#B85900"},
 			SampleRatePct: 55, WantRateBucket: 2, WantRateTone: "#623600",
 		},
 		{
@@ -641,11 +641,11 @@ func ColorScaleReferenceVectors() []ColorReferenceVector {
 				SpeedThresholds:   []float64{20, 100, 300, 800},
 			},
 			SampleLatencyMs: 180, WantLatencyBucket: 2,
-			WantLatencyCell: ColorReferenceCellHex{Bg: "#101F26", Fg: "#F9B580", Bar: "#AF6B30", BarTop: "#D2915D"},
+			WantLatencyCell: ColorReferenceCellHex{Bg: "#0E1D25", Fg: "#F9B580", Bar: "#A86E3E", BarTop: "#CC9468"},
 			SampleSpeedMbps: 450, WantSpeedBucket: 3,
-			WantSpeedCell: ColorReferenceCellHex{Bg: "#101E34", Fg: "#DDC5FF", Bar: "#B266FF", BarTop: "#CBA3FF"},
+			WantSpeedCell: ColorReferenceCellHex{Bg: "#0E1D2A", Fg: "#DDC5FF", Bar: "#AE6FF2", BarTop: "#CBA3FF"},
 			SampleLossPct: 0.2, WantLossBucket: 1,
-			WantLossCell: ColorReferenceCellHex{Bg: "#0B2026", Fg: "#B4D277", Bar: "#9BBD4A", BarTop: "#CCED89"},
+			WantLossCell: ColorReferenceCellHex{Bg: "#0D1E23", Fg: "#B4D277", Bar: "#9BBD4A", BarTop: "#CCED89"},
 			SampleRatePct: 30, WantRateBucket: 3, WantRateTone: "#FFA9AB",
 		},
 	}
@@ -761,5 +761,124 @@ func TestMergedScaleTiersOverridesInheritedCustomThresholdsInRenderer(t *testing
 	if stdScales.ScaleTiers != model.ScaleTiersStandard || len(stdScales.LatencyCells) != 7 || len(stdScales.SpeedCells) != 7 {
 		t.Fatalf("ScaleTiers=7 override shadowed by inherited custom thresholds: tiers=%d lat=%d spd=%d",
 			stdScales.ScaleTiers, len(stdScales.LatencyCells), len(stdScales.SpeedCells))
+	}
+}
+
+func TestDNSUnlockBadgeWCAGDistinctBgAndServiceRouting(t *testing.T) {
+	for _, theme := range model.ReportThemes() {
+		for _, style := range model.ReportStyles() {
+			pal := paletteForOptions(Options{Theme: theme, Style: style})
+
+			// 1. All 11 semantic badges (including badgeDNSUnlock) pass WCAG AA >= 4.5:1.
+			allBadges := map[string]badgeColors{
+				"success":     pal.badgeSuccess,
+				"dnsUnlock":   pal.badgeDNSUnlock,
+				"partial":     pal.badgePartial,
+				"restricted":  pal.badgeRestricted,
+				"rateLimited": pal.badgeRateLimited,
+				"timeout":     pal.badgeTimeout,
+				"failure":     pal.badgeFailure,
+				"info":        pal.badgeInfo,
+				"indigo":      pal.badgeIndigo,
+				"entry":       pal.badgeEntry,
+				"neutral":     pal.badgeNeutral,
+			}
+			for name, bc := range allBadges {
+				if cr := wcagContrastRatio(bc.fg, bc.bg); cr < 4.5 {
+					t.Errorf("theme=%s style=%s badge=%s fg/bg CR=%.2f < 4.5 (fg=%s bg=%s)",
+						theme, style, name, cr, rgbaToHex(bc.fg), rgbaToHex(bc.bg))
+				}
+			}
+
+			// 2. badgeDNSUnlock.fg also passes AA >= 4.5:1 on surface and headerBg.
+			for sName, bg := range map[string]color.RGBA{"surface": pal.surface, "headerBg": pal.headerBg} {
+				if cr := wcagContrastRatio(pal.badgeDNSUnlock.fg, bg); cr < 4.5 {
+					t.Errorf("theme=%s style=%s badgeDNSUnlock.fg on %s CR=%.2f < 4.5", theme, style, sName, cr)
+				}
+			}
+
+			// 3. Callout error title & body ink pass AA >= 4.5:1 on calloutErrorBg.
+			if cr := wcagContrastRatio(pal.calloutErrorTitle, pal.calloutErrorBg); cr < 4.5 {
+				t.Errorf("theme=%s style=%s calloutErrorTitle on calloutErrorBg CR=%.2f < 4.5", theme, style, cr)
+			}
+			if cr := wcagContrastRatio(pal.calloutErrorInk, pal.calloutErrorBg); cr < 4.5 {
+				t.Errorf("theme=%s style=%s calloutErrorInk on calloutErrorBg CR=%.2f < 4.5", theme, style, cr)
+			}
+
+			// 4. Distinct .bg across all 7 unlock semantic levels (including native vs DNS unlock).
+			unlockBgs := map[string]color.RGBA{
+				"full":        pal.badgeSuccess.bg,
+				"dnsUnlock":   pal.badgeDNSUnlock.bg,
+				"partial":     pal.badgePartial.bg,
+				"restricted":  pal.badgeRestricted.bg,
+				"rateLimited": pal.badgeRateLimited.bg,
+				"timeout":     pal.badgeTimeout.bg,
+				"failure":     pal.badgeFailure.bg,
+			}
+			seen := make(map[color.RGBA]string, len(unlockBgs))
+			for lvl, bg := range unlockBgs {
+				if prev, dup := seen[bg]; dup {
+					t.Errorf("theme=%s style=%s unlock level %q shares identical bg %s with %q",
+						theme, style, lvl, rgbaToHex(bg), prev)
+				}
+				seen[bg] = lvl
+			}
+
+			// 5. serviceBadge routing: native full -> badgeSuccess, DNS/cross-region full -> badgeDNSUnlock,
+			//    partial with DNS? -> badgePartial, restricted with cross-region -> badgeRestricted.
+			nativeFull := model.MetricView{
+				ItemID: "service.disney", Status: model.StatusSuccess,
+				UnlockLevel: model.UnlockFull, UnlockRelation: model.UnlockRelationNative,
+				Summary: "解锁 US",
+			}
+			dnsRelFull := model.MetricView{
+				ItemID: "service.netflix", Status: model.StatusSuccess,
+				UnlockLevel: model.UnlockFull, UnlockRelation: model.UnlockRelationCrossRegion,
+				Summary: "解锁 JP",
+			}
+			dnsTextFull := model.MetricView{
+				ItemID: "service.netflix", Status: model.StatusSuccess,
+				UnlockLevel: model.UnlockFull,
+				Summary:     "解锁 🇺🇸 US · DNS?",
+			}
+			dnsPartial := model.MetricView{
+				ItemID: "service.youtube", Status: model.StatusPartial,
+				UnlockLevel: model.UnlockPartial, UnlockRelation: model.UnlockRelationCrossRegion,
+				Summary: "仅自制 SG · DNS?",
+			}
+			dnsRestricted := model.MetricView{
+				ItemID: "service.chatgpt", Status: model.StatusRestricted,
+				UnlockLevel: model.UnlockRestricted, UnlockRelation: model.UnlockRelationCrossRegion,
+				Summary: "地区受限",
+			}
+
+			if got := pal.serviceBadge(nativeFull); got != pal.badgeSuccess {
+				t.Errorf("theme=%s native full unlock badge = %+v, want badgeSuccess", theme, got)
+			}
+			if got := pal.serviceBadge(dnsRelFull); got != pal.badgeDNSUnlock {
+				t.Errorf("theme=%s cross-region full unlock badge = %+v, want badgeDNSUnlock", theme, got)
+			}
+			if got := pal.serviceBadge(dnsTextFull); got != pal.badgeDNSUnlock {
+				t.Errorf("theme=%s DNS?-text full unlock badge = %+v, want badgeDNSUnlock", theme, got)
+			}
+			if got := pal.serviceBadge(dnsPartial); got != pal.badgePartial {
+				t.Errorf("theme=%s DNS partial unlock badge = %+v, want badgePartial", theme, got)
+			}
+			if got := pal.serviceBadge(dnsRestricted); got != pal.badgeRestricted {
+				t.Errorf("theme=%s cross-region restricted badge = %+v, want badgeRestricted", theme, got)
+			}
+			if got := pal.metricDotColor(dnsRelFull); got == pal.success || got == pal.rateLimit {
+				t.Errorf("theme=%s DNS unlock dot color %s should be distinct from native success (%s) and rateLimit (%s)",
+					theme, rgbaToHex(got), rgbaToHex(pal.success), rgbaToHex(pal.rateLimit))
+			}
+
+			// 6. flagBorder alpha invariant preserved.
+			if pal.dark && pal.flagBorder.A < 50 {
+				t.Errorf("theme=%s dark flagBorder.A=%d < 50", theme, pal.flagBorder.A)
+			}
+			if !pal.dark && pal.flagBorder.A < 55 {
+				t.Errorf("theme=%s light flagBorder.A=%d < 55", theme, pal.flagBorder.A)
+			}
+		}
 	}
 }

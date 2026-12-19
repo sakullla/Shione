@@ -88,9 +88,9 @@ func surfaceSpecFor(theme, style string) themeSurfaceSpec {
 	s := model.NormalizeReportStyle(style)
 	switch t {
 	case model.ReportThemeDark:
-		surface := color.RGBA{0x0e, 0x16, 0x24, 0xff}
-		subtle := color.RGBA{0x13, 0x1c, 0x2c, 0xff}
-		borderStrong := color.RGBA{0x2f, 0x42, 0x60, 0xff}
+		surface := color.RGBA{0x10, 0x17, 0x24, 0xff}
+		subtle := color.RGBA{0x15, 0x1e, 0x2e, 0xff}
+		borderStrong := color.RGBA{0x34, 0x45, 0x61, 0xff}
 		headerBg := subtle
 		if s == model.ReportStyleClassic {
 			headerBg = blendRGBA(subtle, borderStrong, 0.22)
@@ -104,9 +104,9 @@ func surfaceSpecFor(theme, style string) themeSurfaceSpec {
 			tintWeight: 0,
 		}
 	case model.ReportThemeOcean:
-		surface := color.RGBA{0x08, 0x1f, 0x2b, 0xff}
-		subtle := color.RGBA{0x0c, 0x28, 0x36, 0xff}
-		borderStrong := color.RGBA{0x25, 0x58, 0x70, 0xff}
+		surface := color.RGBA{0x0b, 0x1d, 0x27, 0xff}
+		subtle := color.RGBA{0x10, 0x26, 0x33, 0xff}
+		borderStrong := color.RGBA{0x29, 0x58, 0x70, 0xff}
 		headerBg := subtle
 		if s == model.ReportStyleClassic {
 			headerBg = blendRGBA(subtle, borderStrong, 0.22)
@@ -121,8 +121,8 @@ func surfaceSpecFor(theme, style string) themeSurfaceSpec {
 		}
 	case model.ReportThemePaper:
 		surface := color.RGBA{0xff, 0xfd, 0xf9, 0xff}
-		subtle := color.RGBA{0xf2, 0xed, 0xe3, 0xff}
-		border := color.RGBA{0xde, 0xd6, 0xc7, 0xff}
+		subtle := color.RGBA{0xf6, 0xf2, 0xea, 0xff}
+		border := color.RGBA{0xe2, 0xda, 0xcd, 0xff}
 		headerBg := subtle
 		if s == model.ReportStyleClassic {
 			headerBg = blendRGBA(subtle, border, 0.35)
@@ -137,8 +137,8 @@ func surfaceSpecFor(theme, style string) themeSurfaceSpec {
 		}
 	default: // light
 		surface := color.RGBA{0xff, 0xff, 0xff, 0xff}
-		subtle := color.RGBA{0xf5, 0xf7, 0xfa, 0xff}
-		border := color.RGBA{0xdf, 0xe5, 0xec, 0xff}
+		subtle := color.RGBA{0xf8, 0xfa, 0xfc, 0xff}
+		border := color.RGBA{0xe2, 0xe8, 0xf0, 0xff}
 		headerBg := subtle
 		if s == model.ReportStyleClassic {
 			headerBg = blendRGBA(subtle, border, 0.35)
@@ -432,21 +432,21 @@ func synthesizePresetCell(stop oklch, index, total int, kind, preset, style stri
 		return heatCell{bg: bg, fg: fg, bar: bar, barTop: barTop}
 	}
 
-	// Modern base tint & foreground ink.
+	// Modern editorial base tint & foreground ink.
 	isVivid := preset == model.ColorPresetVivid
 	var bg, fg color.RGBA
 	if !surf.dark {
-		bgL := 0.946
-		bgC := math.Min(0.065, stop.C*0.36)
+		bgL := 0.958
+		bgC := math.Min(0.048, stop.C*0.28)
 		fgL := 0.38
 		if isVivid {
-			bgL = 0.934
-			bgC = math.Min(0.086, stop.C*0.48)
+			bgL = 0.942
+			bgC = math.Min(0.072, stop.C*0.42)
 			fgL = 0.35
 		}
 		if isNeutral {
-			bgL = 0.948
-			bgC = 0.010
+			bgL = 0.956
+			bgC = 0.008
 		}
 		bg = oklchToRGBA(bgL, bgC, stop.H)
 		if surf.tintWeight > 0 {
@@ -458,17 +458,17 @@ func synthesizePresetCell(stop oklch, index, total int, kind, preset, style stri
 		}
 		fg = oklchToRGBA(fgL, fgC, stop.H)
 	} else {
-		bgL := 0.255
-		bgC := math.Min(0.068, stop.C*0.38)
+		bgL := 0.230
+		bgC := math.Min(0.054, stop.C*0.32)
 		fgL := 0.82
 		if isVivid {
-			bgL = 0.268
-			bgC = math.Min(0.088, stop.C*0.50)
+			bgL = 0.250
+			bgC = math.Min(0.076, stop.C*0.45)
 			fgL = 0.84
 		}
 		if isNeutral {
-			bgL = 0.238
-			bgC = 0.012
+			bgL = 0.222
+			bgC = 0.010
 		}
 		bg = oklchToRGBA(bgL, bgC, stop.H)
 		if surf.tintWeight > 0 {
@@ -542,12 +542,12 @@ func buildMonoScale(chip string, count int, kind, preset, style string, surf the
 		var bar, barTop color.RGBA
 		if !surf.dark {
 			barL := 0.80 - 0.30*t
-			barC := base.C * (0.35 + 0.72*t)
+			barC := base.C * (0.34 + 0.56*t)
 			bar = oklchToRGBA(barL, barC, h)
 			barTop = oklchToRGBA(clampRange(barL-0.10, 0.32, 0.70), barC*1.05, h)
 		} else {
 			barL := 0.44 + 0.30*t
-			barC := base.C * (0.38 + 0.68*t)
+			barC := base.C * (0.34 + 0.56*t)
 			bar = oklchToRGBA(barL, barC, h)
 			barTop = oklchToRGBA(clampRange(barL+0.12, 0.56, 0.90), barC*0.92, h)
 		}
@@ -571,8 +571,8 @@ func buildMonoScale(chip string, count int, kind, preset, style string, surf the
 
 		var bg, fg color.RGBA
 		if !surf.dark {
-			bgL := 0.972 - 0.132*t
-			bgC := base.C * (0.09 + 0.55*t)
+			bgL := 0.976 - 0.064*t
+			bgC := math.Min(0.064, base.C*(0.07+0.28*t))
 			bg = oklchToRGBA(bgL, bgC, h)
 			if surf.tintWeight > 0 {
 				bg = blendRGBA(bg, surf.tintBase, surf.tintWeight*(1.0-0.35*t))
@@ -581,8 +581,8 @@ func buildMonoScale(chip string, count int, kind, preset, style string, surf the
 			fgC := base.C * (0.40 + 0.62*t)
 			fg = oklchToRGBA(fgL, fgC, h)
 		} else {
-			bgL := 0.205 + 0.145*t
-			bgC := base.C * (0.10 + 0.56*t)
+			bgL := 0.190 + 0.090*t
+			bgC := math.Min(0.068, base.C*(0.08+0.32*t))
 			bg = oklchToRGBA(bgL, bgC, h)
 			if surf.tintWeight > 0 {
 				bg = blendRGBA(bg, surf.tintBase, surf.tintWeight*(1.0-0.35*t))
@@ -596,21 +596,21 @@ func buildMonoScale(chip string, count int, kind, preset, style string, surf the
 		case model.ReportStyleClassic:
 			if !surf.dark {
 				fg = color.RGBA{0x0b, 0x12, 0x20, 0xff}
-				bg = blendRGBA(bg, bar, 0.12+0.34*t)
+				bg = blendRGBA(bg, bar, 0.15+0.28*t)
 				if surf.tintWeight > 0 {
 					bg = blendRGBA(bg, surf.tintBase, surf.tintWeight*0.45)
 				}
 				bg = ensureBgContrast(bg, fg, 4.5)
 			} else {
 				fg = color.RGBA{0xf8, 0xfa, 0xfc, 0xff}
-				bg = blendRGBA(bg, bar, 0.14+0.24*t)
+				bg = blendRGBA(bg, bar, 0.15+0.28*t)
 				if surf.tintWeight > 0 {
 					bg = blendRGBA(bg, surf.tintBase, surf.tintWeight*0.45)
 				}
 				bg = ensureBgContrast(bg, fg, 4.5)
 			}
 		case model.ReportStyleMinimal:
-			bg = blendRGBA(surf.surface, bg, 0.18)
+			bg = blendRGBA(surf.surface, bg, 0.12)
 			fg = ensureFgContrastMulti(fg, []color.RGBA{bg, surf.surface, surf.headerBg}, 4.5)
 		default: // modern
 			fg = ensureFgContrastMulti(fg, []color.RGBA{bg, surf.surface, surf.headerBg}, 4.5)
