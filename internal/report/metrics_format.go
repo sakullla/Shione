@@ -45,7 +45,7 @@ func appendBandwidthThreads(val string, threads int) string {
 // hasSTUNNATType reports whether m is a network.udp metric carrying an
 // explicit STUN NAT classification (distinct from legacy udp_echo).
 func hasSTUNNATType(m model.MetricView) bool {
-	if m.ItemID != "network.udp" {
+	if m.ItemID != "network.udp" || m.Status == model.StatusTimeout || m.Status == model.StatusFailed {
 		return false
 	}
 	if awaiting(m.Status) || m.Status == StatusMissing || m.Status == StatusUnselected {

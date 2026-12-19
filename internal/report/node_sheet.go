@@ -43,7 +43,7 @@ func groupNodeMetricsByBackend(v model.ReportView, n model.NodeView, loc reportL
 			indexByID[m.BackendID] = idx
 			name := loc.localizeBackendName(v.BackendNames[m.BackendID])
 			if name == "" && m.BackendID != "" {
-				name = m.BackendID
+				name = loc.backendFallback(m.BackendID, idx)
 			}
 			groups = append(groups, nodeBackendGroup{id: m.BackendID, name: name})
 		}
@@ -204,7 +204,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 	}
 
 	var kernelText string
-	var diagLines [][]string
+	var issues nodeIssues
 
 	for _, grp := range groups {
 		if multiBackend {
@@ -249,29 +249,6 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 				speed = append(speed, m)
 			default:
 				other = append(other, m)
-			}
-		}
-
-		// 3. Node-level TCP Failure Callout Banner
-		var banneredTCP bool
-		for _, m := range other {
-			if m.ItemID == "latency.tcp" && m.FailureOwner == model.OwnerNode && m.Status == model.StatusFailed {
-				reason := reportReasonLang(m, lang)
-				lines := wrapTextW(face, reason, 13, weightSemiBold, w-36)
-				bh := max(38, len(lines)*19+16)
-				c.roundRectBorder(margin, y, w, bh, 6, pal.calloutErrorBg, pal.calloutErrorBorder)
-				c.roundRect(margin+8, y+8, 3, bh-16, 1, pal.failure)
-				if len(lines) == 1 {
-					c.textMidW(margin+20, y, bh, 13, weightSemiBold, lines[0], pal.calloutErrorTitle)
-				} else {
-					startY := y + (bh-len(lines)*19)/2
-					for i, line := range lines {
-						c.textMidW(margin+20, startY+i*19, 19, 13, weightSemiBold, line, pal.calloutErrorTitle)
-					}
-				}
-				y += bh + reportTopGap
-				banneredTCP = true
-				break
 			}
 		}
 
@@ -329,7 +306,10 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 				}
 			}
 			if m.Status == model.StatusSuccess && m.Unit == model.UnitMillisecond && m.HasValue {
-				val = formatLatencyCompact(m.Value)
+				val = "—"
+				if validMeasurementValue(m.Value) {
+					val = formatLatencyCompact(m.Value)
+				}
 			}
 			if strings.HasPrefix(m.ItemID, "service.") {
 				val = formatServiceSummaryLang(m, lang, false)
@@ -358,7 +338,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 				tone = pal.ipQualityTone(m.IPQuality)
 			} else if m.Status != model.StatusSuccess {
 				tone = pal.metricTone(m.Status)
-			} else if m.Unit == model.UnitMillisecond && m.HasValue {
+			} else if m.Unit == model.UnitMillisecond && m.HasValue && validMeasurementValue(m.Value) {
 				hc := pal.latencyHeatCell(m.Value)
 				tone = hc.fg
 				if hc.bg != pal.surface && (pal.grading.tintCells || pal.style == model.ReportStyleMinimal) {
@@ -505,31 +485,55 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 			y += cardH + reportTopGap
 		}
 
-		// Collect diagnostics for this backend group
 		for _, m := range grp.metrics {
-			if m.Status == model.StatusSuccess || m.Reason == "" || awaiting(m.Status) {
-				continue
+			prefix := ""
+			if multiBackend {
+				prefix = "[" + grp.name + "] "
 			}
-			if strings.HasPrefix(m.ItemID, "service.") && m.Status == model.StatusPartial {
-				continue
-			}
-			if banneredTCP && m.ItemID == "latency.tcp" && m.FailureOwner == model.OwnerNode && m.Status == model.StatusFailed {
-				continue
-			}
-			prefix := localizeItemLabel(m.ItemID, m.Label, lang, maskIP)
-			if multiBackend && grp.name != "" {
-				prefix = "[" + grp.name + "] " + prefix
-			}
-			diagLines = append(diagLines, wrapTextW(face, prefix+" · "+reportReasonLang(m, lang), 12, weightMedium, w-32))
+			issues.add(m, prefix, lang, maskIP)
 		}
 	}
 
-	// 6. Consolidated Failure Diagnostics Box
-	if v.Failure != nil {
-		diagLines = append(diagLines, wrapTextW(face, failureTextLang(v.Failure, lang), 12, weightSemiBold, w-32))
+	y = drawScaleLegend(c, v, width, y, lang, opts.effectiveSpeedUnit())
+	y = issues.draw(c, v, width, y, lang)
+
+	// 7. Unified 2-Line Structured Metadata Footer
+	fm := buildFooterMeta(v, opts, siteIDs, "", kernelText)
+	fl := measureStructuredFooter(face, width, fm)
+	return y + drawStructuredFooter(c, width, y, fl)
+}
+
+func (issues nodeIssues) draw(c sheetCanvas, v model.ReportView, width, y int, lang string) int {
+	face, pal, loc := c.face, c.pal, localeFor(lang)
+	const margin = matrixMargin
+	w := width - 2*margin
+	cardR := cardRadius(pal.style)
+	var diagLines [][]string
+	shown := 0
+	for i, reason := range issues.reasons {
+		if i >= 8 && len(v.Nodes) > 1 {
+			diagLines = append(diagLines, []string{loc.moreDiag(issues.count - shown)})
+			break
+		}
+		labels := issues.labels[reason]
+		shown += len(labels)
+		text := strings.Join(labels[:min(len(labels), 4)], " / ")
+		if len(labels) > 4 {
+			text += fmt.Sprintf(" +%d", len(labels)-4)
+		}
+		text += " · " + reason
+		diagLines = append(diagLines, wrapTextW(face, text, 12, weightMedium, w-32))
+	}
+	taskReason := failureTextLang(v.Failure, lang)
+	showTaskReason := taskReason != "" && len(issues.labels[taskReason]) == 0
+	if showTaskReason {
+		diagLines = append(diagLines, wrapTextW(face, taskReason, 12, weightSemiBold, w-32))
 	}
 	if len(diagLines) > 0 {
 		dh := 12
+		if issues.retry {
+			dh += 22
+		}
 		for _, lines := range diagLines {
 			dh += len(lines)*18 + 4
 		}
@@ -537,7 +541,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 		c.roundRectBorder(margin, y, w, dh, cardR, pal.calloutErrorBg, pal.calloutErrorBorder)
 		dy := y + 8
 		for idx, lines := range diagLines {
-			isTaskFail := v.Failure != nil && idx == len(diagLines)-1
+			isTaskFail := showTaskReason && idx == len(diagLines)-1
 			col := pal.calloutErrorInk
 			wt := weightMedium
 			if isTaskFail {
@@ -550,20 +554,61 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 			}
 			dy += len(lines)*18 + 4
 		}
+		if issues.retry {
+			hint := "检查节点连接和执行位置，确认可用后重测失败项"
+			if loc.en {
+				hint = "Check the node and backend connection, then retry the failed tests."
+			}
+			c.textMidW(margin+22, dy, 18, 12, weightMedium, hint, pal.calloutErrorTitle)
+		}
 		y += dh + reportTopGap
 	}
 
-	// 7. Unified 2-Line Structured Metadata Footer
-	fm := buildFooterMeta(v, opts, siteIDs, "", kernelText)
-	fl := measureStructuredFooter(face, width, fm)
-	return y + drawStructuredFooter(c, width, y, fl)
+	return y
+}
+
+// Keep every failed test identifiable while stating each shared cause once.
+type nodeIssues struct {
+	reasons []string
+	labels  map[string][]string
+	retry   bool
+	count   int
+}
+
+func (d *nodeIssues) add(m model.MetricView, prefix, lang string, maskIP bool) {
+	if m.Status == model.StatusSuccess || awaiting(m.Status) || (strings.HasPrefix(m.ItemID, "service.") && m.Status == model.StatusPartial) {
+		return
+	}
+	reason := reportReasonLang(m, lang)
+	if reason == "" {
+		if m.Status != model.StatusFailed && m.Status != model.StatusTimeout {
+			return
+		}
+		reason = localeFor(lang).unknownShort
+		if m.Status == model.StatusTimeout {
+			reason = StatusLabelLang(m.Status, lang)
+		}
+	}
+	if m.Status == model.StatusTimeout || (m.Status == model.StatusFailed && (m.FailureOwner == model.OwnerNode || m.FailureOwner == model.OwnerBackend)) {
+		d.retry = true
+	}
+	if d.labels == nil {
+		d.labels = map[string][]string{}
+	}
+	if len(d.labels[reason]) == 0 {
+		d.reasons = append(d.reasons, reason)
+	}
+	label := localizeItemLabel(m.ItemID, m.Label, lang, maskIP)
+	label = prefix + label
+	d.labels[reason] = append(d.labels[reason], label)
+	d.count++
 }
 
 func speedPanelHeight(m model.MetricView) int {
-	if m.Status != model.StatusSuccess || !m.HasValue {
+	if m.Status != model.StatusSuccess || !m.HasValue || !validMeasurementValue(m.Value) {
 		return 94
 	}
-	if len(m.Samples) == 0 {
+	if validSamples(m.Samples) == 0 {
 		return 112
 	}
 	return 278
@@ -774,6 +819,9 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 	arrowBg := blendRGBA(pal.surface, speedHC.bar, 0.12)
 	drawDirectionBadge(c, x+14, y+12, isUpload, speedHC.fg, arrowBg)
 	title := localizeItemLabel(m.ItemID, m.Label, lang, true)
+	if isBandwidthMetric(m) {
+		title = speedSubColLabel(colKindSpeedAvg, isUpload, loc)
+	}
 	c.textMidW(x+46, y+12, 24, 14, weightSemiBold, title, pal.ink)
 
 	drawThreadChip := func(rightLimit int) {
@@ -791,16 +839,19 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 		}
 	}
 
-	if m.Status != model.StatusSuccess || !m.HasValue {
+	if m.Status != model.StatusSuccess || !m.HasValue || !validMeasurementValue(m.Value) {
 		drawThreadChip(x + w - 14)
 		stText := StatusLabelLang(m.Status, lang)
+		if m.Status == model.StatusSuccess {
+			stText = "—"
+		}
 		c.textW(x+14, y+48, 22, weightBold, stText, pal.metricTone(m.Status))
 		return
 	}
 
 	numStr, unitStr := formatSpeedParts(m.Value, speedUnit)
 
-	if len(m.Samples) == 0 {
+	if validSamples(m.Samples) == 0 {
 		tw := int(math.Ceil(c.face.measureW(loc.noSamples, 11, weightMedium))) + 8
 		tagX := x + w - 14 - tw
 		drawThreadChip(tagX - 6)
@@ -812,12 +863,8 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 		c.textW(numX, numY, 32, weightBold, numStr, pal.ink)
 		numW := c.face.measureW(numStr, 32, weightBold)
 		c.textBaselineW(float64(numX)+numW+6, baseline, 13, weightMedium, unitStr, pal.muted)
-		// Subtle flat heatmap bar indicator at bottom of unsampled panel
-		barY := y + h - 14
-		c.roundRect(x+14, barY, w-28, 5, 2, pal.gaugeTrack)
-		if m.Value > 0 {
-			hc := pal.speedHeatCell(m.Value)
-			c.roundRect(x+14, barY, w-28, 5, 2, hc.bar)
+		if peak, ok := extractPeakSpeedMbps(m); ok {
+			c.textMidW(numX, y+h-25, 18, 12, weightMedium, loc.peakLabel+" "+formatSpeed(peak, speedUnit), pal.inkSecondary)
 		}
 		return
 	}
@@ -832,7 +879,7 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 			peak = val
 			peakIdx = i
 		}
-		if val > 0 && val < minPos {
+		if validMeasurementValue(m.Samples[i].Value) && val < minPos {
 			minPos = val
 		}
 	}
@@ -843,9 +890,10 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 		minPos = 0
 	}
 
-	metaRight := loc.samplesCount(len(m.Samples))
+	sampleCount := validSamples(m.Samples)
+	metaRight := loc.samplesCount(sampleCount)
 	if end > 0 {
-		metaRight = loc.samplesDuration(end.Seconds(), len(m.Samples))
+		metaRight = loc.samplesDuration(end.Seconds(), sampleCount)
 	}
 	metaW := int(math.Ceil(c.face.measureW(metaRight, 11, weightRegular))) + 8
 	metaX := x + w - 14 - metaW
@@ -869,8 +917,8 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 	chipH := 24
 	chipX := x + w - 14 - chipW
 	chipY := y + 47
-	if float64(chipX) > unitX+20 {
-		peakBg := blendRGBA(pal.surface, peakHC.bar, 0.10)
+	if float64(chipX) > unitX+c.face.measureW(unitStr, 13, weightMedium)+6 {
+		peakBg := peakHC.bg
 		peakBorder := blendRGBA(pal.surface, peakHC.bar, 0.28)
 		c.roundRectBorder(chipX, chipY, chipW, chipH, 6, peakBg, peakBorder)
 		c.textCenterMidW(chipX, chipW, chipY, chipH, 12, weightSemiBold, peakChipText, peakHC.fg)
@@ -945,7 +993,10 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 	}
 
 	// Layer 1: Per-second soft faded rounded-top heatmap bars
-	drawSingleNodeHeatmapBars(c, innerX, innerY, innerW, innerH, rawVals, yCeilMbps, style)
+	sparse := sparseTrace(m.Samples)
+	if !sparse {
+		drawSingleNodeHeatmapBars(c, innerX, innerY, innerW, innerH, rawVals, yCeilMbps, style)
+	}
 
 	// Layer 2: Smooth trend spline + average dashed line + peak halo dot
 	nSamples := len(rawVals)
@@ -957,12 +1008,12 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 	ys := make([]float64, nSamples)
 	for i, val := range rawVals {
 		var frac float64
-		if nSamples == 1 {
-			frac = 0.5
+		if end > 0 {
+			frac = float64(m.Samples[i].Offset) / float64(end)
 		} else {
 			frac = (float64(i) + 0.5) / float64(nSamples)
 		}
-		xs[i] = float64(innerX) + frac*float64(innerW)
+		xs[i] = float64(innerX+3) + frac*float64(innerW-6)
 		ys[i] = valToY(val)
 	}
 
@@ -971,10 +1022,8 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 		curveCol = pal.ink
 	}
 
-	if nSamples == 1 {
-		sy := ys[0]
-		c.lineSegment(float64(innerX), sy, float64(innerX+innerW), sy, singleNodeSplineWidth, curveCol, 0.95)
-		drawSingleNodeSpeedPeakDot(c, xs[0], sy, curveCol)
+	if sparse {
+		drawSparseTrace(c, m.Samples, innerX, innerW, valToY)
 	} else {
 		hasAvgLine := m.Value > 0 && m.Value <= yCeilMbps
 		avgY := 0
@@ -989,7 +1038,7 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 			c.lineSegment(sx[i-1], sy[i-1], sx[i], sy[i], singleNodeSplineWidth, curveCol, 0.95)
 		}
 
-		if peak > 0 && peakIdx >= 0 && peakIdx < len(xs) {
+		if peak > 0 && rawVals[peakIdx] == peak {
 			drawSingleNodeSpeedPeakDot(c, xs[peakIdx], ys[peakIdx], peakHC.barTop)
 		}
 
@@ -1033,19 +1082,17 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 	}
 	cells := make([]kvCell, 0, 3)
 	minVal := minPos
-	if m.Stats != nil && m.Stats.Min > 0 {
+	if m.Stats != nil && m.Stats.Min > 0 && m.Stats.Min < minPos {
 		minVal = m.Stats.Min
 	}
 	cells = append(cells, kvCell{loc.minLabel, formatSpeed(minVal, speedUnit)})
 	if m.Stats != nil && m.Stats.StdDev > 0 {
 		cells = append(cells, kvCell{loc.jitterLabel, formatSpeedDelta(m.Stats.StdDev, speedUnit)})
-	} else {
-		cells = append(cells, kvCell{loc.peakLabel, formatSpeed(peak, speedUnit)})
+	} else if sampleCount > 1 {
+		cells = append(cells, kvCell{loc.jitterLabel, "—"})
 	}
 	if m.Stats != nil && m.Stats.Total > 0 {
 		cells = append(cells, kvCell{loc.dataLabel, formatBytesShort(m.Stats.Total)})
-	} else {
-		cells = append(cells, kvCell{loc.avgLabel, formatSpeed(m.Value, speedUnit)})
 	}
 
 	colW := (w - 28) / len(cells)

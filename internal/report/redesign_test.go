@@ -223,7 +223,7 @@ func TestBandwidthTriColumnsHideColumnsAndUnitConversion(t *testing.T) {
 		t.Fatalf("latencyHeatCell(NaN) diverged from latencyHeatCell(0)")
 	}
 
-	// 2. Peak extraction priority: Stats.Peak -> Stats.Max -> max(Samples) -> Value.
+	// 2. Peak extraction priority: Stats.Peak -> Stats.Max -> max(Samples). A mean is not a measured peak.
 	mPeak := model.MetricView{
 		Status: model.StatusSuccess, HasValue: true, Value: 100,
 		Stats:   &model.Stats{Peak: 320, Max: 280},
@@ -248,8 +248,8 @@ func TestBandwidthTriColumnsHideColumnsAndUnitConversion(t *testing.T) {
 		t.Fatalf("extractPeak(Samples) = (%v, %v), want (245, true)", got, ok)
 	}
 	mAvgOnly := model.MetricView{Status: model.StatusSuccess, HasValue: true, Value: 160}
-	if got, ok := extractPeakSpeedMbps(mAvgOnly); !ok || got != 160 {
-		t.Fatalf("extractPeak(Value fallback) = (%v, %v), want (160, true)", got, ok)
+	if got, ok := extractPeakSpeedMbps(mAvgOnly); ok {
+		t.Fatalf("mean-only measurement appeared as peak %v", got)
 	}
 	mFail := model.MetricView{Status: model.StatusTimeout, HasValue: true, Value: 160, Stats: &model.Stats{Peak: 320}}
 	if _, ok := extractPeakSpeedMbps(mFail); ok {

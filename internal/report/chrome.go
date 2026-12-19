@@ -97,7 +97,7 @@ type topBarInfo struct {
 	lang      string
 }
 
-// drawReportTopBar renders the unified first-page (60pt) or continuation-page
+// drawReportTopBar renders the unified first-page (70pt) or continuation-page
 // (32pt) top header bar across modern, classic, and minimal styles.
 func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 	pal := c.pal
@@ -136,9 +136,9 @@ func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 			c.roundRectAlphaF(float64(padX), py, 2.5, pillH, 1.25, pal.accent, float64(pal.accent.A)/255.0)
 			titleX = padX + 8
 		}
-		leftText := info.title + " · " + loc.pageOf(info.page.Index+1, max(1, info.page.TotalPages))
-		availLeft := max(80, width-padX-rightW-titleX)
-		c.textMidW(titleX, 1, matrixContHeaderH-2, 13, weightSemiBold, fitW(c.face, leftText, 13, weightSemiBold, availLeft), pal.ink)
+		suffix := " · " + loc.pageOf(info.page.Index+1, max(1, info.page.TotalPages))
+		availLeft := max(80, width-padX-rightW-titleX-int(math.Ceil(c.face.measureW(suffix, 13, weightSemiBold))))
+		c.textMidW(titleX, 1, matrixContHeaderH-2, 13, weightSemiBold, fitW(c.face, info.title, 13, weightSemiBold, availLeft)+suffix, pal.ink)
 		return matrixContHeaderH
 	}
 
@@ -148,12 +148,12 @@ func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 	}
 	c.rect(0, matrixHeaderH-1, width, 1, borderCol)
 
-	// Row 1: 17pt bold title (+ 3x18pt brand pill in modern) + optional non-completed
+	// Row 1: 20pt bold title (+ 3x18pt brand pill in modern) + explicit
 	// soft status capsule on left; right-aligned timestamp with "·" page separator.
 	row1Y := 8
-	row1H := 24
-	row2Y := 36
-	row2H := 20
+	row1H := 26
+	row2Y := 40
+	row2H := 22
 	if matrixHeaderH < 58 {
 		row1Y = 5
 		row1H = 22
@@ -186,15 +186,15 @@ func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 	titleMaxW := max(80, width-padX-tsW-14-titleX)
 	stateLabel := ""
 	stateBadgeW := 0
-	if info.state != "" && info.state != model.TaskCompleted {
+	if info.state != "" {
 		stateLabel = TaskStateLabelLang(info.state, info.lang)
 		stateBadgeW = measureStatusCapsuleWidth(c.face, stateLabel)
 		titleMaxW = max(80, titleMaxW-stateBadgeW-8)
 	}
-	fittedTitle := fitW(c.face, info.title, 17, weightBold, titleMaxW)
-	c.textMidW(titleX, row1Y, row1H, 17, weightBold, fittedTitle, pal.ink)
+	fittedTitle := fitW(c.face, info.title, 20, weightBold, titleMaxW)
+	c.textMidW(titleX, row1Y, row1H, 20, weightBold, fittedTitle, pal.ink)
 	if stateLabel != "" {
-		tw := int(math.Ceil(c.face.measureW(fittedTitle, 17, weightBold)))
+		tw := int(math.Ceil(c.face.measureW(fittedTitle, 20, weightBold)))
 		pc := pal.statePill(info.state)
 		bx := titleX + tw + 8
 		by := row1Y + (row1H-19)/2
@@ -233,10 +233,18 @@ func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 	leftMaxW := max(80, rightEdge-padX)
 	if len(info.kpis) > 0 {
 		cx := padX
+		if info.page.TotalPages > 1 {
+			scope := "本页"
+			if isEnglish(info.lang) {
+				scope = "This page"
+			}
+			c.textMidW(cx, row2Y, row2H, 12, weightSemiBold, scope, pal.inkSecondary)
+			cx += int(math.Ceil(c.face.measureW(scope, 12, weightSemiBold))) + 12
+		}
 		dotY := float64(row2Y) + float64(row2H)/2.0
 		for i, it := range info.kpis {
-			lblW := int(math.Ceil(c.face.measureW(it.label, 11, weightMedium)))
-			valW := int(math.Ceil(c.face.measureW(it.val, 11, weightBold)))
+			lblW := int(math.Ceil(c.face.measureW(it.label, 12, weightMedium)))
+			valW := int(math.Ceil(c.face.measureW(it.val, 14, weightBold)))
 			sepW := 0
 			if i > 0 {
 				sepW = 14
@@ -249,13 +257,13 @@ func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 				c.circle(float64(cx)+7.0, dotY, 1.4, pal.borderStrong)
 				cx += sepW
 			}
-			c.textMidW(cx, row2Y, row2H, 11, weightMedium, it.label, pal.muted)
+			c.textMidW(cx, row2Y, row2H, 12, weightMedium, it.label, pal.muted)
 			cx += lblW + 4
 			valCol := it.col
 			if valCol.A == 0 {
 				valCol = pal.ink
 			}
-			c.textMidW(cx, row2Y, row2H, 11, weightBold, it.val, valCol)
+			c.textMidW(cx, row2Y, row2H, 14, weightBold, it.val, valCol)
 			cx += valW
 		}
 	} else if info.plainSub != "" {

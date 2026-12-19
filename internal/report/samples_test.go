@@ -419,7 +419,7 @@ func TestRenderSamples(t *testing.T) {
 			txt := fmt.Sprintf("仅自制 %s %s", flag, cc)
 			return model.MetricView{
 				ItemID: id, BackendID: "hn", Label: label, Status: model.StatusPartial,
-				UnlockLevel: model.UnlockPartial,
+				UnlockLevel:   model.UnlockPartial,
 				ServiceRegion: cc, ExitRegion: cc, HasText: true, Text: txt, Summary: txt,
 			}
 		case 7:
@@ -562,7 +562,25 @@ func TestRenderSamples(t *testing.T) {
 		UploadThreads:     4,
 		PingCount:         3,
 	}
+	comparison := comparisonView()
+	comparison.GeneratedAt = at
+	sparse := model.ReportView{Title: defaultReportTitleZH, State: model.TaskCompleted, Page: model.NewPage(0, 50, 1), GeneratedAt: at,
+		BackendNames: backends, Nodes: []model.NodeView{{Name: "香港 · 样本缺段", Protocol: "vless", Metrics: []model.MetricView{
+			{ItemID: "bandwidth.download", BackendID: "sh", Unit: model.UnitMegabit, Status: model.StatusSuccess, HasValue: true, Value: 80,
+				Samples: []model.Sample{{Offset: time.Second, Value: 40}, {Offset: 2 * time.Second, Value: 80}, {Offset: 7 * time.Second, Value: 120}}},
+			{ItemID: "bandwidth.upload", BackendID: "sh", Unit: model.UnitMegabit, Status: model.StatusSuccess, HasValue: true, Value: 0,
+				Samples: []model.Sample{{Offset: time.Second, Value: 0}}},
+		}}}}
+	failed := views["single-fail"]
+	failed.Nodes = []model.NodeView{{Name: "东京 · 节点超时", Protocol: "vless", Metrics: []model.MetricView{
+		fail("latency.tcp", "TCP 延迟", "context deadline exceeded"),
+		fail("latency.http", "HTTP 时延", "context deadline exceeded"),
+		fail("bandwidth.download", "下载速度", "target answered HTTP 403"),
+	}}}
 	showcases := []showcaseSpec{
+		{"showcase-comparison", comparison, Options{Theme: model.ReportThemeLight}},
+		{"showcase-speed-sparse", sparse, Options{Theme: model.ReportThemeDark, ScaleTiers: model.ScaleTiersFine}},
+		{"showcase-failure-grouped", failed, Options{Theme: model.ReportThemeLight}},
 		{"showcase-bw-light-modern-mbs", bwMatrix, Options{Theme: model.ReportThemeLight, Style: model.ReportStyleModern, SpeedUnit: model.SpeedUnitMBs}},
 		{"showcase-bw-light-classic-mbs", bwMatrix, Options{Theme: model.ReportThemeLight, Style: model.ReportStyleClassic, SpeedUnit: model.SpeedUnitMBs, WatermarkEnabled: boolPtr(true), WatermarkText: "Shione UID:1024", WatermarkOpacity: 12}},
 		{"showcase-bw-light-minimal-mbs", bwMatrix, Options{Theme: model.ReportThemeLight, Style: model.ReportStyleMinimal, SpeedUnit: model.SpeedUnitMBs}},

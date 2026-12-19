@@ -2,6 +2,7 @@ package report
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/tideecho/tideecho/internal/model"
@@ -58,6 +59,7 @@ type reportLocale struct {
 
 	kpiHealthy     string
 	kpiIssues      string
+	kpiIssueItems  string
 	kpiBestLatency string
 	kpiPeakDown    string
 	kpiPeakUp      string
@@ -151,7 +153,8 @@ func localeFor(lang string) reportLocale {
 			groupOther:        "Other",
 
 			kpiHealthy:     "Healthy",
-			kpiIssues:      "Issues",
+			kpiIssues:      "Affected nodes",
+			kpiIssueItems:  "Issues",
 			kpiBestLatency: "Best Latency",
 			kpiPeakDown:    "Peak Down",
 			kpiPeakUp:      "Peak Up",
@@ -243,10 +246,11 @@ func localeFor(lang string) reportLocale {
 		groupOther:        "扩展",
 
 		kpiHealthy:     "正常",
-		kpiIssues:      "异常",
+		kpiIssues:      "异常节点",
+		kpiIssueItems:  "异常项",
 		kpiBestLatency: "最低延迟",
-		kpiPeakDown:    "最高下载",
-		kpiPeakUp:      "最高上传",
+		kpiPeakDown:    "下载峰值",
+		kpiPeakUp:      "上传峰值",
 		kpiFullUnlock:  "完整解锁",
 		kpiOriginals:   "仅自制",
 		kpiNodes:       "节点",
@@ -456,9 +460,23 @@ func (loc reportLocale) missingStack(family string) string {
 
 func (loc reportLocale) moreDiag(n int) string {
 	if loc.en {
-		return fmt.Sprintf("+%d more issues omitted", n)
+		return fmt.Sprintf("+%d more issues · See node details", n)
 	}
-	return fmt.Sprintf("其余 %d 条异常已省略", n)
+	return fmt.Sprintf("另有 %d 条异常未展开 · 查看节点明细", n)
+}
+
+// A stable ordinal distinguishes duplicate names and survives truncation.
+func reportBackendName(v model.ReportView, id string, backends []string, lang string) string {
+	loc := localeFor(lang)
+	name := strings.TrimSpace(loc.localizeBackendName(v.BackendNames[id]))
+	idx := max(0, slices.Index(backends, id))
+	if name == "" {
+		return loc.backendFallback(id, idx)
+	}
+	if len(backends) > 1 {
+		return fmt.Sprintf("%d · %s", idx+1, name)
+	}
+	return name
 }
 
 func (loc reportLocale) backendFallback(id string, index int) string {
@@ -680,6 +698,20 @@ func localizeItemLabel(itemID, rawLabel, lang string, maskIP bool) string {
 	if !isEnglish(lang) {
 		if rawLabel != "" {
 			return rawLabel
+		}
+		switch itemID {
+		case "bandwidth.download":
+			return "下载速度"
+		case "bandwidth.upload":
+			return "上传速度"
+		case "latency.tcp":
+			return "TCP 延迟"
+		case "latency.http":
+			return "HTTP 时延"
+		case "topology.exit_v4":
+			return "IPv4 出口"
+		case "topology.exit_v6":
+			return "IPv6 出口"
 		}
 		return itemID
 	}
@@ -970,8 +1002,23 @@ func containsCJK(s string) bool {
 	return false
 }
 
+// Raw errors from legacy workers can contain an entire subscription URL
+// or authorization header. Keep those out of static, shareable images.
+func publicReason(text, lang string) string {
+	lower := strings.ToLower(text)
+	for _, marker := range []string{"://", "authorization:", "bearer ", "password=", "token=", "secret=", "api_key=", "shn_"} {
+		if strings.Contains(lower, marker) {
+			if isEnglish(lang) {
+				return "Sensitive details hidden"
+			}
+			return "已隐藏敏感详情"
+		}
+	}
+	return text
+}
+
 func reportReasonLang(m model.MetricView, lang string) string {
-	s := m.Reason
+	s := publicReason(m.Reason, lang)
 	if m.Detail != "" {
 		// Already mapped by model.FriendlyReason; the raw text is Detail.
 		return localeFor(lang).maskBrackets(s)
@@ -1133,6 +1180,9 @@ func failureTextLang(f *model.Failure, lang string) string {
 		return ""
 	}
 	if f.Message != "" {
+		if safe := publicReason(f.Message, lang); safe != f.Message {
+			return safe
+		}
 		if isEnglish(lang) {
 			msg := translateReasonEN(localeFor(lang).maskBrackets(f.Message))
 			if !containsCJK(msg) {

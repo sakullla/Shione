@@ -598,9 +598,8 @@ func RenderViewWithOptions(view model.ReportView, opts Options) ([]byte, error) 
 		if pureUnlock && !customTitle && loc.isDefaultTitle(view.Title) {
 			view.Title = loc.unlockTitle
 		}
-		matrix := sizeMatrix(face, view, opts)
-		width = matrix.width
-		preparedMatrix := matrix.prepare(face, view, pureUnlock, opts)
+		preparedMatrix := preparePanels(face, view, pureUnlock, opts)
+		width = preparedMatrix.layout.width
 		height = max(pageMinH, preparedMatrix.draw(nil, face, view, pal, 1, opts))
 		renderAt = func(band *image.RGBA, activeScale int) {
 			preparedMatrix.draw(band, face, view, pal, activeScale, opts)
@@ -658,6 +657,11 @@ func applyViewOptions(view model.ReportView, opts Options) model.ReportView {
 	}
 	hidden := opts.hiddenSet()
 	maskIP := opts.maskIPEnabled()
+	if view.Failure != nil && maskIP {
+		failure := *view.Failure
+		failure.Message = loc.maskBrackets(netinfo.Mask(failure.Message))
+		view.Failure = &failure
+	}
 	if view.Meta != nil && maskIP {
 		metaCopy := view.Meta.Clone()
 		if metaCopy.FilterSummary != "" {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image/color"
 	"math"
+	"time"
 
 	"github.com/tideecho/tideecho/internal/model"
 )
@@ -74,7 +75,8 @@ func formatLatencyCompact(ms float64) string {
 
 // extractPeakSpeedMbps extracts the peak bandwidth speed (in Mbps) for a
 // successful bandwidth measurement following priority:
-// Stats.Peak (>0) -> Stats.Max (>0) -> max(Samples) (>0) -> Value.
+// Stats.Peak (>0) -> Stats.Max (>0) -> maximum valid sample (including zero).
+// An aggregate mean alone is not evidence of a sampled peak.
 func extractPeakSpeedMbps(m model.MetricView) (float64, bool) {
 	if m.Status != model.StatusSuccess {
 		return 0, false
@@ -87,25 +89,78 @@ func extractPeakSpeedMbps(m model.MetricView) (float64, bool) {
 			return m.Stats.Max, true
 		}
 	}
-	samplePeak := 0.0
+	var peak float64
+	var sampled bool
 	for _, s := range m.Samples {
-		if !math.IsNaN(s.Value) && !math.IsInf(s.Value, 0) && s.Value > samplePeak {
-			samplePeak = s.Value
+		if validMeasurementValue(s.Value) {
+			sampled = true
+			peak = max(peak, s.Value)
 		}
 	}
-	if samplePeak > 0 {
-		return samplePeak, true
-	}
-	if m.HasValue && !math.IsNaN(m.Value) && !math.IsInf(m.Value, 0) {
-		if m.Value < 0 {
-			return 0, true
+	return peak, sampled
+}
+
+func validMeasurementValue(v float64) bool {
+	return v >= 0 && !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func validSamples(samples []model.Sample) int {
+	n := 0
+	for _, s := range samples {
+		if validMeasurementValue(s.Value) {
+			n++
 		}
-		return m.Value, true
 	}
-	if len(m.Samples) > 0 {
-		return 0, true
+	return n
+}
+
+// Native speed samples end at one-second intervals (the final partial
+// interval may be shorter). Older workers sometimes omit offsets entirely.
+func sparseTrace(samples []model.Sample) bool {
+	if len(samples) < 2 {
+		return true
 	}
-	return 0, false
+	for i, s := range samples {
+		if !validMeasurementValue(s.Value) {
+			return true
+		}
+		if i > 0 {
+			delta := s.Offset - samples[i-1].Offset
+			if delta > time.Second || delta < 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Sparse or invalid series keep their time gaps. No bars are stretched into
+// the gap, nor are extra values allocated based on an untrusted offset.
+func drawSparseTrace(c sheetCanvas, samples []model.Sample, x, width int, yAt func(float64) float64) {
+	if len(samples) == 0 {
+		return
+	}
+	var lastX, lastY float64
+	var connected bool
+	end := samples[len(samples)-1].Offset
+	for i, s := range samples {
+		if !validMeasurementValue(s.Value) {
+			connected = false
+			continue
+		}
+		f := (float64(i) + 0.5) / float64(len(samples))
+		if end > 0 {
+			f = min(1, max(0, float64(s.Offset)/float64(end)))
+		}
+		px := float64(x+3) + f*float64(max(0, width-6))
+		py := yAt(s.Value)
+		col := c.pal.speedHeatCell(s.Value).barTop
+		if connected && s.Offset-samples[i-1].Offset <= time.Second && px > lastX {
+			c.lineSegment(lastX, lastY, px, py, 1.6, col, 0.95)
+		}
+		c.circle(px, py, 2.4, col)
+		lastX, lastY, connected = px, py, true
+	}
 }
 
 // sanitizeSpeedSamples extracts finite, non-negative Mbps values from Samples.
@@ -219,6 +274,14 @@ func drawSpeedSeriesCell(c sheetCanvas, x, y, w, h int, m model.MetricView, colS
 		return
 	}
 
+	if validSamples(m.Samples) == 0 {
+		label := "无采样"
+		if isEnglish(lang) {
+			label = "No samples"
+		}
+		c.textCenterMidW(x, w, y, h, 11, weightMedium, fitW(c.face, label, 11, weightMedium, w-8), pal.subtle)
+		return
+	}
 	s := c.s()
 	vals := sanitizeSpeedSamples(m.Samples)
 	samplePeak := 0.0
@@ -235,7 +298,7 @@ func drawSpeedSeriesCell(c sheetCanvas, x, y, w, h int, m model.MetricView, colS
 	useInsetFrame := style != model.ReportStyleClassic && w >= 24 && h >= 16
 
 	// Edge Case 1: All-zero speed (0 avg and all 0 samples) -> quiet zero baseline.
-	if avgVal <= 0 && samplePeak <= 0 {
+	if !sparseTrace(m.Samples) && avgVal <= 0 && samplePeak <= 0 {
 		if useInsetFrame {
 			const padX, padY, frameR = 5, 4, 5
 			fx, fy, fw, fh := x+padX, y+padY, w-2*padX, h-2*padY
@@ -265,6 +328,12 @@ func drawSpeedSeriesCell(c sheetCanvas, x, y, w, h int, m model.MetricView, colS
 		refMax = 1e-6
 	}
 
+	if sparseTrace(m.Samples) {
+		drawSparseTrace(c, m.Samples, x+4, w-8, func(v float64) float64 {
+			return float64(y+h-6) - speedSeriesHeightFrac(v, refMax)*float64(h-12)
+		})
+		return
+	}
 	effAvg := avgVal
 	if effAvg <= 0 {
 		effAvg = samplePeak
@@ -349,17 +418,7 @@ func drawSpeedSeriesCell(c sheetCanvas, x, y, w, h int, m model.MetricView, colS
 	strokeW := 1.75 * float64(s)
 	zeroH := max(1, 2*s)
 
-	// Build curve samples: 0/1-sample degrades to a constant proportional horizon.
-	var curve []float64
-	if len(vals) <= 1 {
-		eff := effAvg
-		if len(vals) == 1 && vals[0] > 0 {
-			eff = vals[0]
-		}
-		curve = []float64{eff, eff}
-	} else {
-		curve = downsampleSpeedBars(vals, max(16, w/2))
-	}
+	curve := downsampleSpeedBars(vals, max(16, w/2))
 	n := len(curve)
 	denom := float64(max(1, innerPhysW-1))
 

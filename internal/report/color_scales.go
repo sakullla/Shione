@@ -88,9 +88,9 @@ func surfaceSpecFor(theme, style string) themeSurfaceSpec {
 	s := model.NormalizeReportStyle(style)
 	switch t {
 	case model.ReportThemeDark:
-		surface := color.RGBA{0x10, 0x17, 0x24, 0xff}
-		subtle := color.RGBA{0x15, 0x1e, 0x2e, 0xff}
-		borderStrong := color.RGBA{0x34, 0x45, 0x61, 0xff}
+		surface := color.RGBA{0x14, 0x24, 0x32, 0xff}
+		subtle := color.RGBA{0x19, 0x2d, 0x3d, 0xff}
+		borderStrong := color.RGBA{0x35, 0x53, 0x67, 0xff}
 		headerBg := subtle
 		if s == model.ReportStyleClassic {
 			headerBg = blendRGBA(subtle, borderStrong, 0.22)
@@ -480,6 +480,10 @@ func synthesizePresetCell(stop oklch, index, total int, kind, preset, style stri
 		}
 		fg = oklchToRGBA(fgL, fgC, stop.H)
 	}
+
+	// Ease into the ramp: leave normal readings closer to the surface
+	// so outliers and high throughput carry the visual weight.
+	bg = blendRGBA(surf.surface, bg, 0.42+0.58*frac)
 
 	switch style {
 	case model.ReportStyleClassic:

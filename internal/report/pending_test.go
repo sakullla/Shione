@@ -117,7 +117,7 @@ func TestRunningReportMarksPendingCells(t *testing.T) {
 		kpis = append(kpis, k.label+"="+k.val)
 	}
 	joined := strings.Join(kpis, ",")
-	if !strings.Contains(joined, "正常=0/1") || !strings.Contains(joined, "异常=1") || !strings.Contains(joined, "等待=2") {
+	if !strings.Contains(joined, "正常=0/1") || !strings.Contains(joined, "异常节点=1") || !strings.Contains(joined, "等待=2") {
 		t.Fatalf("summary KPIs = %s", joined)
 	}
 	// The summary leads with "completed x / total" so "正常 0/1" is not

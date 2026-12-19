@@ -86,6 +86,7 @@ type outbound struct {
 }
 
 type topoDiagnostic struct {
+	nodeIndex   int
 	nodeName    string
 	backendName string
 	metricLabel string
@@ -179,17 +180,18 @@ func topologyRowsLang(v model.ReportView, lang string, maskIP bool) ([]entryGrou
 	var diags []topoDiagnostic
 	indices := map[string]int{}
 
-	seenBackends := map[string]bool{}
+	var backendIDs []string
 	for _, n := range v.Nodes {
 		for _, m := range n.Metrics {
-			if topologyMetric(m.ItemID) && m.BackendID != "" {
-				seenBackends[m.BackendID] = true
+			if topologyMetric(m.ItemID) && !slices.Contains(backendIDs, m.BackendID) {
+				backendIDs = append(backendIDs, m.BackendID)
 			}
 		}
 	}
-	multiBackend := len(seenBackends) > 1
 
-	for _, n := range v.Nodes {
+	for index, n := range v.Nodes {
+		ordinal := v.Page.Index*v.Page.Size + index + 1
+		name := fmt.Sprintf("%d. %s", ordinal, printableName(n.Name))
 		byBackend := map[string][]model.MetricView{}
 		var backends []string
 		for _, m := range n.Metrics {
@@ -207,6 +209,10 @@ func topologyRowsLang(v model.ReportView, lang string, maskIP bool) ([]entryGrou
 			backends = []string{""}
 		}
 		for _, backend := range backends {
+			bName := ""
+			if len(backendIDs) > 1 {
+				bName = reportBackendName(v, backend, backendIDs, lang)
+			}
 			ms := byBackend[backend]
 			entries := n.Entries
 			for _, m := range ms {
@@ -223,12 +229,8 @@ func topologyRowsLang(v model.ReportView, lang string, maskIP bool) ([]entryGrou
 					if reason == "" {
 						reason = StatusLabelLang(m.Status, lang)
 					}
-					bName := ""
-					if multiBackend {
-						bName = loc.localizeBackendName(v.BackendNames[backend])
-					}
 					diags = append(diags, topoDiagnostic{
-						nodeName:    printableName(n.Name),
+						nodeIndex: ordinal, nodeName: name,
 						backendName: bName,
 						metricLabel: localizeItemLabel(m.ItemID, m.Label, lang, maskIP),
 						reason:      reason,
@@ -281,7 +283,11 @@ func topologyRowsLang(v model.ReportView, lang string, maskIP bool) ([]entryGrou
 					}
 					stack += strings.Join(missing, " / ")
 				}
-				exits = append(exits, outbound{entry: valueOrDash(strings.Join(refs, ",")), backend: backend, name: n.Name, node: n.NodeID, network: r, stack: stack})
+				rowName := name
+				if bName != "" {
+					rowName += " · " + bName
+				}
+				exits = append(exits, outbound{entry: valueOrDash(strings.Join(refs, ",")), backend: backend, name: rowName, node: n.NodeID, network: r, stack: stack})
 			}
 		}
 	}
@@ -304,6 +310,37 @@ func topologyRowsLang(v model.ReportView, lang string, maskIP bool) ([]entryGrou
 		return a.network.CIDR < b.network.CIDR
 	})
 	return groups, exits, diags
+}
+
+type topoIssueGroup struct {
+	topoDiagnostic
+	nodes []string
+	count int
+}
+
+// Join only identical observations. Ordinals distinguish nodes with the same
+// display name and keep the affected-node count independent of the item count.
+func groupedTopoIssues(diags []topoDiagnostic) ([]topoIssueGroup, int) {
+	type key struct{ backend, metric, reason string }
+	var groups []topoIssueGroup
+	indices := map[key]int{}
+	affected := map[int]bool{}
+	for _, d := range diags {
+		affected[d.nodeIndex] = true
+		k := key{d.backendName, d.metricLabel, d.reason}
+		i, ok := indices[k]
+		if !ok {
+			i = len(groups)
+			indices[k] = i
+			groups = append(groups, topoIssueGroup{topoDiagnostic: d})
+		}
+		g := &groups[i]
+		g.count++
+		if len(g.nodes) == 0 || g.nodes[len(g.nodes)-1] != d.nodeName {
+			g.nodes = append(g.nodes, d.nodeName)
+		}
+	}
+	return groups, len(affected)
 }
 
 const topoMaxWidth = 1280
@@ -366,6 +403,7 @@ type preparedTopology struct {
 	outBodyH        int
 	tableBodyH      int
 	diagnostics     []topoDiagnostic
+	affected        int
 	entryNote       string
 	diagLines       [][]string
 	diagRows        []topoDiagRow
@@ -487,11 +525,6 @@ func prepareTopology(face *fontFace, v model.ReportView, opts Options) preparedT
 		outColNode = 5
 	}
 
-	backends := map[string]bool{}
-	for _, r := range out {
-		backends[r.backend] = true
-	}
-
 	type rawExitGroup struct {
 		vals  []string
 		nodes []string
@@ -562,9 +595,6 @@ func prepareTopology(face *fontFace, v model.ReportView, opts Options) preparedT
 	for _, r := range out {
 		n := r.network
 		name := r.name
-		if len(backends) > 1 {
-			name += " · " + loc.localizeBackendName(v.BackendNames[r.backend])
-		}
 		secKey := r.entry
 		entryTag := r.entry
 		if hideEntry {
@@ -764,14 +794,23 @@ func prepareTopology(face *fontFace, v model.ReportView, opts Options) preparedT
 	diagSepW := int(math.Ceil(face.measureW(diagSep, 12, weightRegular)))
 	diagOmitted := 0
 	diagOmittedText := ""
-	for i, d := range diags {
+	grouped, affected := groupedTopoIssues(diags)
+	shown := 0
+	for i, d := range grouped {
 		if i >= maxDiagItems {
-			diagOmitted = len(diags) - maxDiagItems
+			diagOmitted = len(diags) - shown
 			diagOmittedText = loc.moreDiag(diagOmitted)
 			diagLines = append(diagLines, wrapTextW(face, diagOmittedText, 11, weightRegular, diagTextMaxW))
 			break
 		}
-		label := d.nodeName
+		shown += d.count
+		label := strings.Join(d.nodes[:min(len(d.nodes), 3)], loc.listSep)
+		if n := len(d.nodes) - 3; n > 0 {
+			label += fmt.Sprintf(" +%d", n)
+		}
+		if d.count > 1 {
+			label = fmt.Sprintf("×%d  %s", d.count, label)
+		}
 		if d.backendName != "" {
 			label += " [" + d.backendName + "]"
 		}
@@ -881,7 +920,7 @@ func prepareTopology(face *fontFace, v model.ReportView, opts Options) preparedT
 		totalOutRows: len(out),
 		outBodyH:     outBodyH,
 		tableBodyH:   tableBodyH,
-		diagnostics:     diags,
+		diagnostics:  diags, affected: affected,
 		diagLines:       diagLines,
 		diagRows:        diagRows,
 		diagOmitted:     diagOmitted,
@@ -924,7 +963,9 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 		{label: loc.kpiExits, val: strconv.Itoa(pt.uniqueExits), col: pal.ink},
 	}
 	if len(pt.diagnostics) > 0 {
-		kpis = append(kpis, summaryItem{label: loc.kpiIssues, val: strconv.Itoa(len(pt.diagnostics)), col: pal.badgeFailure.fg})
+		kpis = append(kpis,
+			summaryItem{label: loc.kpiIssues, val: strconv.Itoa(pt.affected), col: pal.badgeFailure.fg},
+			summaryItem{label: loc.kpiIssueItems, val: strconv.Itoa(len(pt.diagnostics)), col: pal.badgeFailure.fg})
 	}
 	pageTag := ""
 	if v.Page.TotalPages > 1 {
@@ -1151,8 +1192,8 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 			c.textMidW(margin+27, y, diagHeadH, 12, weightSemiBold, loc.topoDiagTitle, pal.calloutErrorTitle)
 
 			totalCount := len(pt.diagnostics)
-			if totalCount == 0 && v.Failure != nil {
-				totalCount = 1
+			if v.Failure != nil {
+				totalCount++
 			}
 			countBadge := strconv.Itoa(totalCount)
 			if !loc.en {

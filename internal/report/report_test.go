@@ -1375,7 +1375,8 @@ func TestRegularTaskWithExitIPDecouplesTopologyAndSupportsViewMode(t *testing.T)
 	if err != nil {
 		t.Fatalf("decode matrix PNG: %v", err)
 	}
-	if mCfg.Height > 280 {
+	// Include the taller title, two-line summary and one legend row.
+	if mCfg.Height > 280+(matrixHeaderH-60)+(matrixSummaryRowH-32)+24 {
 		t.Fatalf("2-node matrix with exit_ip too tall (%d px), looks like topology was still concatenated", mCfg.Height)
 	}
 	// Explicit ViewMode=topology renders the standalone denoised topology sheet cleanly.
@@ -1445,28 +1446,28 @@ func TestTopologyEntryBadgeDynamicWidthAndFit(t *testing.T) {
 
 func TestTidePaletteTokensAndTimestampFormat(t *testing.T) {
 	light := lightPalette()
-	if light.dark || light.paper != (color.RGBA{0xf5, 0xf7, 0xfa, 0xff}) {
-		t.Fatalf("light paper = %#v (dark=%v), want #f5f7fa", light.paper, light.dark)
+	if light.dark || light.paper != (color.RGBA{0xf4, 0xf7, 0xf9, 0xff}) {
+		t.Fatalf("light paper = %#v (dark=%v), want #f4f7f9", light.paper, light.dark)
 	}
 	if light.surface != (color.RGBA{0xff, 0xff, 0xff, 0xff}) {
 		t.Fatalf("light surface = %#v, want #ffffff", light.surface)
 	}
-	if light.accent != (color.RGBA{0x0f, 0x6e, 0x82, 0xff}) {
-		t.Fatalf("light accent = %#v, want #0f6e82", light.accent)
+	if light.accent != (color.RGBA{0x08, 0x69, 0x85, 0xff}) {
+		t.Fatalf("light accent = %#v, want #086985", light.accent)
 	}
 	if light.flagBorder.A < 55 {
 		t.Fatalf("light flagBorder alpha = %d, want >= 55 for crisp white-field flags", light.flagBorder.A)
 	}
 
 	dark := darkPalette()
-	if !dark.dark || dark.paper != (color.RGBA{0x09, 0x0e, 0x17, 0xff}) {
-		t.Fatalf("dark paper = %#v (dark=%v), want #090e17", dark.paper, dark.dark)
+	if !dark.dark || dark.paper != (color.RGBA{0x0d, 0x19, 0x23, 0xff}) {
+		t.Fatalf("dark paper = %#v (dark=%v), want #0d1923", dark.paper, dark.dark)
 	}
-	if dark.surface != (color.RGBA{0x10, 0x17, 0x24, 0xff}) {
-		t.Fatalf("dark surface = %#v, want #101724", dark.surface)
+	if dark.surface != (color.RGBA{0x14, 0x24, 0x32, 0xff}) {
+		t.Fatalf("dark surface = %#v, want #142432", dark.surface)
 	}
-	if dark.accent != (color.RGBA{0x38, 0xbd, 0xf8, 0xff}) {
-		t.Fatalf("dark accent = %#v, want #38bdf8", dark.accent)
+	if dark.accent != (color.RGBA{0x62, 0xd2, 0xe8, 0xff}) {
+		t.Fatalf("dark accent = %#v, want #62d2e8", dark.accent)
 	}
 	if dark.flagBorder.A < 50 {
 		t.Fatalf("dark flagBorder alpha = %d, want >= 50 for crisp dark-cell flags", dark.flagBorder.A)
@@ -1690,8 +1691,8 @@ func TestMixedUnlockMatrixPreservesEntranceAndAllFooterBars(t *testing.T) {
 	}
 	pm := ml.prepare(face, mixed, false, Options{})
 	// Columns: tcp(0), dl avg(1), dl max(2), dl series(3), netflix(4), youtube(5).
-	if pm.colMaxBW[1] != 300 || pm.colMaxBW[2] != 300 {
-		t.Fatalf("colMaxBW[download avg/max] = %.1f/%.1f, want 300/300", pm.colMaxBW[1], pm.colMaxBW[2])
+	if pm.colMaxBW[1] != 300 || pm.colMaxBW[2] != 0 || pm.colBWCount[2] != 0 {
+		t.Fatalf("colMaxBW[download avg/max] = %.1f/%.1f, want 300/no peak", pm.colMaxBW[1], pm.colMaxBW[2])
 	}
 	if len(pm.success) != 6 || pm.success[0] != 1 || pm.success[1] != 2 || pm.success[2] != 2 || pm.success[3] != 2 || pm.success[4] != 1 || pm.success[5] != 2 {
 		t.Fatalf("success counts = %v, want [1 2 2 2 1 2]", pm.success)

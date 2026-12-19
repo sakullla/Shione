@@ -223,9 +223,8 @@ func measureAutoPageMetrics(view model.ReportView, opts Options) autoPageMetrics
 		}
 		m.capRows = autoPageTopoMaxRows
 	} else {
-		ml := sizeMatrix(face, sample, opts)
-		pm := ml.prepare(face, sample, false, opts)
-		m.logicalW = ml.width
+		pm := preparePanels(face, sample, false, opts)
+		m.logicalW = pm.layout.width
 		footH := pm.footer.height
 		if footH < footerMinH {
 			footH = footerMinH
@@ -247,6 +246,22 @@ func measureAutoPageMetrics(view model.ReportView, opts Options) autoPageMetrics
 			}
 			m.minRowH = max(matrixRowMinH, minH)
 		}
+		canvas := sheetCanvas{face: face, pal: paletteForOptions(opts)}
+		extra := drawScaleLegend(canvas, sample, m.logicalW, 0, pm.layout.lang, pm.layout.speedUnit)
+		extra = pm.issues.draw(canvas, sample, m.logicalW, extra, pm.layout.lang)
+		for _, group := range pm.more {
+			extra += group.headerRowH + matrixSummaryRowH + reportTopGap
+			m.avgRowH += (group.bodyH + len(group.rows) - 1) / len(group.rows)
+			minH := group.rows[0].h
+			for _, row := range group.rows {
+				minH = min(minH, row.h)
+			}
+			m.minRowH += minH
+		}
+		m.singleChromeH += extra
+		m.firstChromeH += extra
+		m.contChromeH += extra
+		m.lastChromeH += extra
 		m.capRows = autoPageDefaultRows
 	}
 	m.valid = m.logicalW > 0
