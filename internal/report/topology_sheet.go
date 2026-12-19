@@ -314,8 +314,9 @@ func topologyRowsLang(v model.ReportView, lang string, maskIP bool) ([]entryGrou
 
 type topoIssueGroup struct {
 	topoDiagnostic
-	nodes []string
-	count int
+	nodes    []string
+	lastNode int
+	count    int
 }
 
 // Join only identical observations. Ordinals distinguish nodes with the same
@@ -336,8 +337,13 @@ func groupedTopoIssues(diags []topoDiagnostic) ([]topoIssueGroup, int) {
 		}
 		g := &groups[i]
 		g.count++
-		if len(g.nodes) == 0 || g.nodes[len(g.nodes)-1] != d.nodeName {
-			g.nodes = append(g.nodes, d.nodeName)
+		if len(g.nodes) == 0 || g.lastNode != d.nodeIndex {
+			g.lastNode = d.nodeIndex
+			name := d.nodeName
+			if len(g.nodes) >= 3 {
+				name = fmt.Sprintf("#%d", d.nodeIndex)
+			}
+			g.nodes = append(g.nodes, name)
 		}
 	}
 	return groups, len(affected)
@@ -804,10 +810,7 @@ func prepareTopology(face *fontFace, v model.ReportView, opts Options) preparedT
 			break
 		}
 		shown += d.count
-		label := strings.Join(d.nodes[:min(len(d.nodes), 3)], loc.listSep)
-		if n := len(d.nodes) - 3; n > 0 {
-			label += fmt.Sprintf(" +%d", n)
-		}
+		label := strings.Join(d.nodes, loc.listSep)
 		if d.count > 1 {
 			label = fmt.Sprintf("×%d  %s", d.count, label)
 		}
@@ -851,8 +854,10 @@ func prepareTopology(face *fontFace, v model.ReportView, opts Options) preparedT
 			}
 		}
 	}
-	if v.Failure != nil {
-		fLines := wrapTextW(face, failureTextLang(v.Failure, lang), 12, weightSemiBold, diagTextMaxW)
+	taskReason := failureTextLang(v.Failure, lang)
+	duplicate := slices.ContainsFunc(diagRows, func(row topoDiagRow) bool { return row.reason == taskReason })
+	if taskReason != "" && !duplicate {
+		fLines := wrapTextW(face, taskReason, 12, weightSemiBold, diagTextMaxW)
 		diagLines = append(diagLines, fLines)
 		diagRows = append(diagRows, topoDiagRow{
 			isFailure: true,
@@ -952,9 +957,7 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 
 	var backendNames []string
 	for _, id := range pt.backends {
-		if name := loc.localizeBackendName(v.BackendNames[id]); name != "" {
-			backendNames = append(backendNames, name)
-		}
+		backendNames = append(backendNames, reportBackendName(v, id, pt.backends, lang))
 	}
 
 	kpis := []summaryItem{
@@ -972,7 +975,6 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 		pageTag = loc.pageOf(v.Page.Index+1, v.Page.TotalPages)
 	}
 
-	totalNodes := max(v.Page.Total, len(v.Nodes))
 	// 1. Unified Top Bar (first page vs continuation pages)
 	headerH := drawReportTopBar(c, width, topBarInfo{
 		title:     title,
@@ -981,7 +983,6 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 		kpis:      kpis,
 		backends:  backendNames,
 		pageTag:   pageTag,
-		contRight: loc.totalNodesFooter(totalNodes),
 		page:      v.Page,
 		lang:      lang,
 	})
@@ -1191,13 +1192,10 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 			c.circle(float64(margin+17), float64(y)+float64(diagHeadH)/2.0, 3.0, pal.failure)
 			c.textMidW(margin+27, y, diagHeadH, 12, weightSemiBold, loc.topoDiagTitle, pal.calloutErrorTitle)
 
-			totalCount := len(pt.diagnostics)
-			if v.Failure != nil {
-				totalCount++
-			}
-			countBadge := strconv.Itoa(totalCount)
-			if !loc.en {
-				countBadge = fmt.Sprintf("%d 条", totalCount)
+			// A task summary explains the run and is never an extra failed observation.
+			countBadge := fmt.Sprintf("%s %d", loc.kpiIssueItems, len(pt.diagnostics))
+			if len(pt.diagnostics) == 0 {
+				countBadge = TaskStateLabelLang(v.State, lang)
 			}
 			cbw := int(math.Ceil(face.measureW(countBadge, 11, weightSemiBold))) + 14
 			cbh := 19

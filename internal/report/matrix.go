@@ -15,7 +15,7 @@ import (
 const (
 	matrixMargin        = 20
 	matrixHeaderH       = 70
-	matrixContHeaderH   = 32
+	matrixContHeaderH   = 56
 	matrixRowMinH       = 34
 	matrixSeriesRowMinH = 36
 	matrixBadgeRowH     = 34
@@ -177,7 +177,7 @@ func matrixValueLang(m model.MetricView, maskIP bool, lang string) string {
 }
 
 func matrixCellValue(m model.MetricView, kind matrixColKind, maskIP bool, lang, speedUnit string) string {
-	if awaiting(m.Status) || m.Status == StatusMissing || m.Status == StatusUnselected {
+	if m.Status == model.StatusFailed || m.Status == model.StatusTimeout || awaiting(m.Status) || m.Status == StatusMissing || m.Status == StatusUnselected {
 		return StatusLabelLang(m.Status, lang)
 	}
 	if kind == colKindSpeedSeries {
@@ -719,17 +719,12 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 	if v.Page.TotalPages > 1 {
 		pageTag = loc.pageOf(v.Page.Index+1, v.Page.TotalPages)
 	}
-	totalNodes := max(v.Page.Total, len(v.Nodes))
-	contRight := loc.backendLabel(backendNames)
-	if contRight == "" {
-		contRight = loc.totalNodesFooter(totalNodes)
-	}
 	plainSub := ""
 	if len(v.Nodes) == 0 {
 		plainSub = loc.nodeCount(0)
 	}
 
-	// 1. Unified Top Bar (70pt first page, 32pt continuation pages)
+	// 1. Unified Top Bar (70pt first page, 56pt continuation pages)
 	headerH := drawReportTopBar(c, l.width, topBarInfo{
 		title:     v.Title,
 		state:     v.State,
@@ -739,7 +734,6 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 		sortTag:   p.sortTag,
 		pageTag:   pageTag,
 		plainSub:  plainSub,
-		contRight: contRight,
 		page:      v.Page,
 		lang:      lang,
 	})

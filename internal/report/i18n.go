@@ -1002,68 +1002,141 @@ func containsCJK(s string) bool {
 	return false
 }
 
-// Raw errors from legacy workers can contain an entire subscription URL
-// or authorization header. Keep those out of static, shareable images.
+var reasonLabels = map[string]string{
+	"握手超时：经节点建立连接未在时限内完成": "Handshake timed out: connecting through the node did not finish in time",
+	"触发限流 (HTTP 429)":     "Rate limited (HTTP 429)",
+	"经节点建立连接失败":           "Connecting through the node failed",
+	"原因未知":                "Unknown cause",
+	"出口回显请求超时":            "Exit echo request timed out",
+	"测速目标拒绝请求（HTTP 403）":  "Target rejected request (HTTP 403)",
+	"建立节点会话时连接关闭":         "Node session closed (EOF)",
+	"远端拒绝目标地址":            "Remote rejected target address",
+	"经节点 TCP 连接失败":        "TCP connection via node failed",
+	"节点地址解析失败":            "Node address could not be resolved",
+	"网络不可达":               "Network unreachable",
+	"连接被拒绝":               "Connection refused",
+	"连接被对端关闭":             "Connection closed by peer",
+	"握手超时":                "Handshake timed out",
+	"TLS 证书校验失败":          "TLS certificate rejected",
+	"认证失败":                "Authentication failed",
+	"后端跳过：后端离线":           "Backend skipped: backend offline",
+	"后端跳过：检测目标配置无效":       "Backend skipped: invalid detection targets",
+	"该后端不支持此检测项":          "This backend does not support the item",
+	"本次检测没有成功项，可在节点观测中查看原因。": "No test items succeeded; check node diagnostics for details.",
+	"本次检测没有成功项":              "No test items succeeded",
+	"没有可用的节点":                "No available nodes",
+	"无结果：后端未返回该项":            "Missing: backend returned no measurement",
+	"等待中：后端仍在执行":             "Pending: the backend is still running",
+	"已取消：任务在此项执行前被取消":        "Canceled: the task was canceled before this check ran",
+	"无结果：后端已结束但未返回该项":        "Missing: the backend ended without this result",
+	"未配置地区库":                 "No geo database configured",
+	"地区库未收录该地址":              "Address not found in the geo database",
+	"未配置 ASN 库":              "No ASN database configured",
+	"ASN 库未收录该地址":            "Address not found in the ASN database",
+	"入口为域名，未选择入口解析":          "Entry is a domain name; entry resolution was not selected",
+	"入口解析无结果":                "Entry resolution returned no address",
+	"成功但缺少结果值":               "Succeeded without a measurement value",
+	"检测失败":                   "Probe failed",
+	"检测超时":                   "Probe timed out",
+	"目标明确限制访问":               "Access restricted by target",
+	"该节点或检测项不受支持":            "Unsupported node or item",
+	"无法判定":                   "Inconclusive",
+	"已跳过":                    "Skipped",
+	"请求超时":                   "Request timed out",
+	"服务响应超时":                 "Service response timed out",
+	"连接被重置":                  "Connection reset",
+	"经节点连接服务失败":              "Failed to connect to service via node",
+	"服务请求未完成":                "Service request did not complete",
+	"后端未配置此服务":               "Service not configured on backend",
+	"服务地址无效":                 "Invalid service endpoint URL",
+	"未知服务项":                  "Unknown service item",
+	"未识别服务":                  "Unrecognized service",
+	"回显地址族与检测目标不符":           "Echo IP family mismatched target",
+	"未记录入口主机":                "Entry host not recorded",
+	"入口主机解析无结果":              "Entry host DNS lookup returned no records",
+	"服务限流":                   "Rate limited",
+	"服务限流风控":                 "Rate limited / risk control",
+	"触发风控验证":                 "Risk control challenge",
+	"触发风控或拒绝访问":              "Blocked by risk control or access denied",
+	"需要人机验证":                 "CAPTCHA required",
+	"需要授权":                   "Authorization required",
+	"服务拒绝访问":                 "Service denied access",
+	"地区受限":                   "Region restricted",
+	"内容地区受限":                 "Content region restricted",
+	"ISP 受限":                 "ISP restricted",
+	"客户端接口探测未完成":             "Client API probe did not complete",
+	"未验证生成":                  "Generation not verified",
+	"未取得文章正文":                "Article content unavailable",
+	"未识别到 Netflix 响应特征":      "Unrecognized Netflix response",
+	"未识别到 YouTube 页面特征":      "Unrecognized YouTube page",
+	"未识别到 Disney+ 状态特征":      "Unrecognized Disney+ response",
+	"未识别到 ChatGPT 响应特征":      "Unrecognized ChatGPT response",
+	"未识别到 OpenAI 响应特征":       "Unrecognized OpenAI response",
+	"未识别到 Claude 响应特征":       "Unrecognized Claude response",
+	"未识别到 Copilot 响应特征":      "Unrecognized Copilot response",
+	"未识别到 Spotify 响应特征":      "Unrecognized Spotify response",
+	"未识别到 TikTok 地区特征":       "Unrecognized TikTok region",
+	"未识别到 Viu 响应特征":          "Unrecognized Viu response",
+	"未识别到哔哩哔哩响应特征":           "Unrecognized Bilibili response",
+	"历史记录缺少服务功能或地区限制证据":      "Missing service verification evidence",
+	"功能未验证 · 地区未披露":          "Unverified · Region undisclosed",
+	"UDP 可通（NAT 类型未知）":       "UDP OK (NAT Unknown)",
+	"UDP 可通（NAT 未知）":         "UDP OK (NAT Unknown)",
+	"UDP 可通 · 未知":            "UDP OK · Unknown",
+}
+
+// Never copy free-form worker errors, task codes, or dynamic suffixes into
+// shareable diagnostics. Only labels from the bilingual catalog can leave here.
 func publicReason(text, lang string) string {
-	lower := strings.ToLower(text)
-	for _, marker := range []string{"://", "authorization:", "bearer ", "password=", "token=", "secret=", "api_key=", "shn_"} {
-		if strings.Contains(lower, marker) {
-			if isEnglish(lang) {
-				return "Sensitive details hidden"
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	zh := text
+	if _, ok := reasonLabels[zh]; !ok {
+		zh = "原因未知"
+		for label, en := range reasonLabels {
+			if en == text {
+				zh = label
+				break
 			}
-			return "已隐藏敏感详情"
+		}
+		if zh == "原因未知" {
+			raw := strings.ToLower(text)
+			switch {
+			case strings.Contains(raw, "target answered http 403"):
+				zh = "测速目标拒绝请求（HTTP 403）"
+			case strings.Contains(raw, "failed to create session: eof"):
+				zh = "建立节点会话时连接关闭"
+			case strings.Contains(raw, "invalid target addr"):
+				zh = "远端拒绝目标地址"
+			case strings.Contains(raw, "no route to host"), strings.Contains(raw, "network is unreachable"):
+				zh = "网络不可达"
+			case strings.Contains(raw, "connection refused"), raw == "refused":
+				zh = "连接被拒绝"
+			case strings.Contains(raw, "connection reset"):
+				zh = "连接被重置"
+			case strings.Contains(raw, "remote closed"), strings.Contains(raw, "closed by peer"):
+				zh = "连接被对端关闭"
+			case strings.Contains(raw, "lookup "), strings.Contains(raw, "no such host"):
+				zh = "节点地址解析失败"
+			case strings.Contains(raw, "handshake timeout"):
+				zh = "握手超时"
+			case strings.Contains(raw, "deadline exceeded"), strings.Contains(raw, "timed out"), strings.Contains(raw, "timeout"), strings.Contains(raw, "超时"):
+				zh = "请求超时"
+			case strings.Contains(raw, "tcp dials through the node failed"):
+				zh = "经节点 TCP 连接失败"
+			}
 		}
 	}
-	return text
+	if isEnglish(lang) {
+		return reasonLabels[zh]
+	}
+	return zh
 }
 
 func reportReasonLang(m model.MetricView, lang string) string {
-	s := publicReason(m.Reason, lang)
-	if m.Detail != "" {
-		// Already mapped by model.FriendlyReason; the raw text is Detail.
-		return localeFor(lang).maskBrackets(s)
-	}
-	if !isEnglish(lang) {
-		switch {
-		case strings.Contains(s, "TCP dials through the node failed"):
-			count, _, _ := strings.Cut(s, " ")
-			detail := " 次经节点 TCP 连接失败"
-			if strings.Contains(s, "failed to create session: EOF") {
-				detail += "，建立会话时连接关闭"
-			}
-			return count + detail
-		case strings.Contains(s, "failed to create session: EOF"):
-			return "建立节点会话时连接关闭"
-		case strings.Contains(s, "context deadline exceeded") || strings.Contains(s, "timed out"):
-			return "请求超时"
-		case strings.Contains(s, "target answered HTTP 403"):
-			return "测速目标拒绝请求（HTTP 403）"
-		case strings.Contains(s, "remote: invalid target addr"):
-			return "远端拒绝目标地址"
-		default:
-			return s
-		}
-	}
-	s = localeFor(lang).maskBrackets(s)
-	switch {
-	case strings.Contains(s, "TCP dials through the node failed"):
-		count, _, _ := strings.Cut(s, " ")
-		detail := " TCP dials via node failed"
-		if strings.Contains(s, "failed to create session: EOF") {
-			detail += ", session closed (EOF)"
-		}
-		return count + detail
-	case strings.Contains(s, "failed to create session: EOF"):
-		return "Node session closed (EOF)"
-	case strings.Contains(s, "context deadline exceeded") || strings.Contains(s, "timed out"):
-		return "Request timed out"
-	case strings.Contains(s, "target answered HTTP 403"):
-		return "Target rejected request (HTTP 403)"
-	case strings.Contains(s, "remote: invalid target addr"):
-		return "Remote rejected target address"
-	default:
-		return translateReasonEN(s)
-	}
+	return publicReason(m.Reason, lang)
 }
 
 func translateReasonEN(s string) string {
@@ -1071,70 +1144,7 @@ func translateReasonEN(s string) string {
 	if t == "" {
 		return ""
 	}
-	exact := map[string]string{
-		"本次检测没有成功项，可在节点观测中查看原因。": "No test items succeeded; check node diagnostics for details.",
-		"本次检测没有成功项":              "No test items succeeded",
-		"没有可用的节点":                "No available nodes",
-		"无结果：后端未返回该项":            "Missing: backend returned no measurement",
-		"等待中：后端仍在执行":             "Pending: the backend is still running",
-		"已取消：任务在此项执行前被取消":        "Canceled: the task was canceled before this check ran",
-		"无结果：后端已结束但未返回该项":        "Missing: the backend ended without this result",
-		"未配置地区库":                 "No geo database configured",
-		"地区库未收录该地址":              "Address not found in the geo database",
-		"未配置 ASN 库":              "No ASN database configured",
-		"ASN 库未收录该地址":            "Address not found in the ASN database",
-		"入口为域名，未选择入口解析":          "Entry is a domain name; entry resolution was not selected",
-		"入口解析无结果":                "Entry resolution returned no address",
-		"成功但缺少结果值":               "Succeeded without a measurement value",
-		"检测失败":                   "Probe failed",
-		"检测超时":                   "Probe timed out",
-		"目标明确限制访问":               "Access restricted by target",
-		"该节点或检测项不受支持":            "Unsupported node or item",
-		"无法判定":                   "Inconclusive",
-		"已跳过":                    "Skipped",
-		"请求超时":                   "Request timed out",
-		"服务响应超时":                 "Service response timed out",
-		"连接被重置":                  "Connection reset",
-		"经节点连接服务失败":              "Failed to connect to service via node",
-		"服务请求未完成":                "Service request did not complete",
-		"后端未配置此服务":               "Service not configured on backend",
-		"服务地址无效":                 "Invalid service endpoint URL",
-		"未知服务项":                  "Unknown service item",
-		"未识别服务":                  "Unrecognized service",
-		"回显地址族与检测目标不符":           "Echo IP family mismatched target",
-		"未记录入口主机":                "Entry host not recorded",
-		"入口主机解析无结果":              "Entry host DNS lookup returned no records",
-		"服务限流":                   "Rate limited",
-		"服务限流风控":                 "Rate limited / risk control",
-		"触发风控验证":                 "Risk control challenge",
-		"触发风控或拒绝访问":              "Blocked by risk control or access denied",
-		"需要人机验证":                 "CAPTCHA required",
-		"需要授权":                   "Authorization required",
-		"服务拒绝访问":                 "Service denied access",
-		"地区受限":                   "Region restricted",
-		"内容地区受限":                 "Content region restricted",
-		"ISP 受限":                 "ISP restricted",
-		"客户端接口探测未完成":             "Client API probe did not complete",
-		"未验证生成":                  "Generation not verified",
-		"未取得文章正文":                "Article content unavailable",
-		"未识别到 Netflix 响应特征":      "Unrecognized Netflix response",
-		"未识别到 YouTube 页面特征":      "Unrecognized YouTube page",
-		"未识别到 Disney+ 状态特征":      "Unrecognized Disney+ response",
-		"未识别到 ChatGPT 响应特征":      "Unrecognized ChatGPT response",
-		"未识别到 OpenAI 响应特征":       "Unrecognized OpenAI response",
-		"未识别到 Claude 响应特征":       "Unrecognized Claude response",
-		"未识别到 Copilot 响应特征":      "Unrecognized Copilot response",
-		"未识别到 Spotify 响应特征":      "Unrecognized Spotify response",
-		"未识别到 TikTok 地区特征":       "Unrecognized TikTok region",
-		"未识别到 Viu 响应特征":          "Unrecognized Viu response",
-		"未识别到哔哩哔哩响应特征":           "Unrecognized Bilibili response",
-		"历史记录缺少服务功能或地区限制证据":      "Missing service verification evidence",
-		"功能未验证 · 地区未披露":          "Unverified · Region undisclosed",
-		"UDP 可通（NAT 类型未知）":       "UDP OK (NAT Unknown)",
-		"UDP 可通（NAT 未知）":         "UDP OK (NAT Unknown)",
-		"UDP 可通 · 未知":            "UDP OK · Unknown",
-	}
-	if en, ok := exact[t]; ok {
+	if en, ok := reasonLabels[t]; ok {
 		return en
 	}
 	prefixes := []struct{ zh, en string }{
@@ -1179,22 +1189,16 @@ func failureTextLang(f *model.Failure, lang string) string {
 	if f == nil {
 		return ""
 	}
-	if f.Message != "" {
-		if safe := publicReason(f.Message, lang); safe != f.Message {
-			return safe
-		}
-		if isEnglish(lang) {
-			msg := translateReasonEN(localeFor(lang).maskBrackets(f.Message))
-			if !containsCJK(msg) {
-				return msg
-			}
-			if f.Code != "" {
-				return f.Code
-			}
-		}
-		return f.Message
+	if reason := publicReason(f.Message, lang); reason != "" {
+		return reason
 	}
-	return f.Code
+	switch f.Code {
+	case "empty_node_set":
+		return publicReason("没有可用的节点", lang)
+	case "task_failed":
+		return publicReason("检测失败", lang)
+	}
+	return publicReason("原因未知", lang)
 }
 
 func ReasonLang(m model.Measurement, lang string) string {

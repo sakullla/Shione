@@ -90,7 +90,8 @@ func extractPeakSpeedMbps(m model.MetricView) (float64, bool) {
 		}
 	}
 	var peak float64
-	var sampled bool
+	// A recorded all-zero sample set can outlive its raw observations.
+	sampled := m.Stats != nil && m.Stats.Count > 0 && m.Stats.Peak == 0 && m.Stats.Max == 0
 	for _, s := range m.Samples {
 		if validMeasurementValue(s.Value) {
 			sampled = true
@@ -570,7 +571,7 @@ func drawSpeedSeriesCell(c sheetCanvas, x, y, w, h int, m model.MetricView, colS
 // drawSingleNodeHeatmapBars renders rounded-top (r=2), softly faded per-second
 // heatmap bars inside the single-node speed panel plot area so the trend spline
 // overlays them cleanly. All drawing clips cleanly to the active render band.
-func drawSingleNodeHeatmapBars(c sheetCanvas, innerX, innerY, innerW, innerH int, vals []float64, yCeil float64, style string) {
+func drawSingleNodeHeatmapBars(c sheetCanvas, innerX, innerY, innerW, innerH int, vals []float64, samples []model.Sample, yCeil float64, style string) {
 	if c.img == nil || len(vals) == 0 || innerW <= 0 || innerH <= 0 || yCeil <= 0 {
 		return
 	}
@@ -610,9 +611,24 @@ func drawSingleNodeHeatmapBars(c sheetCanvas, innerX, innerY, innerW, innerH int
 	capH := max(1, int(math.Round(1.5*float64(s))))
 	zeroH := max(1, 2*s)
 
+	// Each offset denotes the end of its own measurement window. Keep
+	// downsampled groups aligned with the last observation in each group.
+	edge := func(i int) int {
+		if i == 0 {
+			return physX
+		}
+		if len(samples) == len(vals) && samples[len(samples)-1].Offset > 0 {
+			j := i*len(samples)/n - 1
+			frac := float64(samples[j].Offset) / float64(samples[len(samples)-1].Offset)
+			return physX + int(math.Round(float64(physW)*min(1, max(0, frac))))
+		}
+		return physX + i*physW/n
+	}
 	for i, val := range bars {
-		bx0 := physX + i*physW/n
-		bx1 := physX + (i+1)*physW/n
+		bx0, bx1 := edge(i), edge(i+1)
+		if bx1 <= bx0 {
+			continue
+		}
 		if gapPx > 0 && bx1-bx0 > gapPx+2 {
 			half := gapPx / 2
 			bx0 += half

@@ -1,6 +1,7 @@
 package report
 
 import (
+	"bytes"
 	"fmt"
 	"image"
 	"math"
@@ -163,8 +164,9 @@ func TestGroupedDiagnosticsPreserveAffectedNodesAndOmissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := model.ReportView{Page: model.NewPage(0, 50, 16)}
+	reasons := []string{"请求超时", "连接被重置", "节点地址解析失败", "经节点 TCP 连接失败", "连接被拒绝", "握手超时", "认证失败", "连接被对端关闭", "远端拒绝目标地址", "服务响应超时", "服务拒绝访问"}
 	for i := 0; i < 16; i++ {
-		m := model.MetricView{ItemID: "topology.exit_v4", Status: model.StatusFailed, Reason: fmt.Sprintf("problem %d", min(i, 12))}
+		m := model.MetricView{ItemID: "topology.exit_v4", Status: model.StatusFailed, Reason: reasons[max(0, min(i-2, 10))]}
 		if i < 3 {
 			m.Reason = "context deadline exceeded"
 		}
@@ -249,6 +251,160 @@ func TestRenderedLegendFollowsResolvedThresholds(t *testing.T) {
 			}
 			if !found {
 				t.Errorf("theme=%s missing legend swatch %d", opts.Theme, i)
+			}
+		}
+	}
+}
+
+func TestReviewUnknownFailureCannotLeakIntoImage(t *testing.T) {
+	for _, lang := range []string{"zh", "en"} {
+		for _, secret := range []string{"password: example-secret", "X-API-Key: example-secret", "example-secret TCP dials through the node failed", "example-secret", "DNS 回显无结果：回显服务返回 HTTP example-secret"} {
+			if s := reportReasonLang(model.MetricView{Reason: secret, Detail: "raw"}, lang); strings.Contains(s, "example-secret") || s == "" {
+				t.Errorf("untrusted metric reason %q", s)
+			}
+			if s := failureTextLang(&model.Failure{Message: secret}, lang); strings.Contains(s, "example-secret") || s == "" {
+				t.Errorf("untrusted task reason %q", s)
+			}
+		}
+		for _, mode := range []string{"single", "matrix", "topology"} {
+			render := func(text string) []byte {
+				m := model.MetricView{ItemID: "latency.tcp", Status: model.StatusFailed, Reason: text, Detail: text}
+				if mode == "topology" {
+					m.ItemID = "topology.exit_v4"
+				}
+				n := model.NodeView{Name: "A", Metrics: []model.MetricView{m}}
+				v := model.ReportView{Nodes: []model.NodeView{n}, Failure: &model.Failure{Message: text}, State: model.TaskFailed}
+				if mode == "matrix" {
+					v.Nodes = append(v.Nodes, n)
+				}
+				v.Page = model.NewPage(0, 10, len(v.Nodes))
+				b, err := RenderViewWithOptions(v, Options{Scale: 1, Lang: lang})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return b
+			}
+			if !bytes.Equal(render("X-API-Key: example-secret"), render("password: a-different-secret")) {
+				t.Errorf("%s %s PNG differs with private error payload", lang, mode)
+			}
+		}
+	}
+}
+
+func TestReviewSingleBackendCollision(t *testing.T) {
+	v := comparisonView()
+	groups := groupNodeMetricsByBackend(v, v.Nodes[0], localeFor("zh"))
+	if groups[0].name != "1 · 上海" || groups[1].name != "2 · 上海" {
+		t.Fatalf("ambiguous backend labels %q and %q", groups[0].name, groups[1].name)
+	}
+}
+
+func TestReviewContinuationHasTimestampBackendAndPageSummary(t *testing.T) {
+	face, err := loadedFont()
+	if err != nil {
+		t.Fatal(err)
+	}
+	top := func(info topBarInfo) []byte {
+		img := image.NewRGBA(image.Rect(0, 0, 780, matrixContHeaderH))
+		drawReportTopBar(sheetCanvas{face: face, img: img, pal: lightPalette()}, 780, info)
+		return img.Pix
+	}
+	info := topBarInfo{title: "Example", page: model.NewPage(1, 10, 30), pageTag: "2/3", timestamp: "2026-12-02 10:30 UTC", lang: "en", backends: []string{"Shanghai"}, kpis: []summaryItem{{label: "Healthy", val: "8/10"}}}
+	baseline := top(info)
+	for _, field := range []string{"timestamp", "backend", "summary"} {
+		other := info
+		switch field {
+		case "timestamp":
+			other.timestamp = "2026-12-02 12:30 UTC"
+		case "backend":
+			other.backends = []string{"Tokyo"}
+		case "summary":
+			other.kpis = []summaryItem{{label: "Healthy", val: "5/10"}}
+		}
+		if bytes.Equal(baseline, top(other)) {
+			t.Errorf("%s missing on second page", field)
+		}
+	}
+}
+
+func TestReviewTopologyTaskSummaryAndGroupedNodes(t *testing.T) {
+	face, err := loadedFont()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := model.ReportView{Page: model.NewPage(1, 6, 18), Failure: &model.Failure{Message: "请求超时"}}
+	for i := 0; i < 6; i++ {
+		m := model.MetricView{ItemID: "topology.exit_v4", Status: model.StatusTimeout, Reason: "context deadline exceeded"}
+		if i == 4 {
+			m.Status = model.StatusSuccess
+		}
+		v.Nodes = append(v.Nodes, model.NodeView{Name: "Hong Kong", NodeID: fmt.Sprint(i), Metrics: []model.MetricView{m}})
+	}
+	pt := prepareTopology(face, v, Options{})
+	if len(pt.diagRows) != 1 || len(pt.diagnostics) != 5 || !strings.Contains(pt.diagRows[0].nodeLabel, "#12") || !strings.Contains(pt.diagRows[0].nodeLabel, "#10") {
+		t.Errorf("unexpected issue rows %+v", pt.diagRows)
+	}
+	first, err := RenderViewWithOptions(v, Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.Failure = nil
+	second, err := RenderViewWithOptions(v, Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(first, second) {
+		t.Fatal("task-level duplicate changed rendered item counts or reasons")
+	}
+}
+
+func TestReviewValidZeroStatistics(t *testing.T) {
+	m := model.MetricView{ItemID: "bandwidth.download", Status: model.StatusSuccess, Unit: model.UnitMegabit, HasValue: true, Stats: &model.Stats{Count: 2}}
+	if peak, ok := extractPeakSpeedMbps(m); !ok || peak != 0 {
+		t.Error("measured zero peak lost")
+	}
+	m.Value = 80
+	m.Samples = []model.Sample{{Offset: time.Second, Value: 80}, {Offset: 2 * time.Second, Value: 80}}
+	render := func(count int) []byte {
+		m.Stats = &model.Stats{Count: count, Max: 80, Peak: 80, Min: 80, Mean: 80}
+		v := model.ReportView{Page: model.NewPage(0, 1, 1), Nodes: []model.NodeView{{Name: "A", Metrics: []model.MetricView{m}}}}
+		b, err := RenderViewWithOptions(v, Options{Scale: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	if bytes.Equal(render(2), render(0)) {
+		t.Fatal("zero jitter not distinguished from missing statistics")
+	}
+}
+
+// The engine flushes a partial final interval. The high bar should occupy
+// only 1/11 of the chart, and older samples without offsets still share it evenly.
+func TestReviewPartialSpeedWindow(t *testing.T) {
+	for _, scale := range []int{1, 2} {
+		for _, timed := range []bool{false, true} {
+			img := image.NewRGBA(image.Rect(0, 0, 220*scale, 80*scale))
+			samples := []model.Sample{{Value: 10}, {Value: 100}}
+			if timed {
+				samples[0].Offset = time.Second
+				samples[1].Offset = 1100 * time.Millisecond
+			}
+			c := sheetCanvas{img: img, pal: lightPalette(), scale: scale}
+			drawSingleNodeHeatmapBars(c, 0, 0, 220, 80, []float64{10, 100}, samples, 100, model.ReportStyleModern)
+			first := -1
+			for x := 0; x < 220*scale; x++ {
+				if img.RGBAAt(x, 20*scale).A != 0 {
+					first = x
+					break
+				}
+			}
+			want := 110
+			if timed {
+				want = 200
+			}
+			if first < want*scale || first > (want+2)*scale {
+				t.Fatalf("scale=%d timed=%v bar begins at %d, want near %d", scale, timed, first, want*scale)
 			}
 		}
 	}

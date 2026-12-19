@@ -92,13 +92,12 @@ type topBarInfo struct {
 	sortTag   string
 	pageTag   string
 	plainSub  string
-	contRight string
 	page      model.Page
 	lang      string
 }
 
 // drawReportTopBar renders the unified first-page (70pt) or continuation-page
-// (32pt) top header bar across modern, classic, and minimal styles.
+// (56pt) top header bar across modern, classic, and minimal styles.
 func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 	pal := c.pal
 	loc := localeFor(info.lang)
@@ -116,37 +115,16 @@ func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 		borderCol = pal.rule
 	}
 
+	// Keep the context and page-specific results on standalone images.
+	headerH := matrixHeaderH
 	if isContinuationPage(info.page) {
-		c.rect(0, 0, width, matrixContHeaderH, bg)
-		if pal.style == model.ReportStyleClassic {
-			c.rect(0, 0, width, 2, pal.borderStrong)
-		}
-		c.rect(0, matrixContHeaderH-1, width, 1, borderCol)
-
-		rightW := 0
-		if info.contRight != "" {
-			rightText := fitW(c.face, info.contRight, 11, weightRegular, max(60, innerW/3))
-			rightW = int(math.Ceil(c.face.measureW(rightText, 11, weightRegular))) + 12
-			c.textRightMidW(width-padX, 1, matrixContHeaderH-2, 11, weightRegular, rightText, pal.subtle)
-		}
-		titleX := padX
-		if pal.style == model.ReportStyleModern {
-			pillH := 14.0
-			py := float64(matrixContHeaderH-1)/2.0 - pillH/2.0
-			c.roundRectAlphaF(float64(padX), py, 2.5, pillH, 1.25, pal.accent, float64(pal.accent.A)/255.0)
-			titleX = padX + 8
-		}
-		suffix := " · " + loc.pageOf(info.page.Index+1, max(1, info.page.TotalPages))
-		availLeft := max(80, width-padX-rightW-titleX-int(math.Ceil(c.face.measureW(suffix, 13, weightSemiBold))))
-		c.textMidW(titleX, 1, matrixContHeaderH-2, 13, weightSemiBold, fitW(c.face, info.title, 13, weightSemiBold, availLeft)+suffix, pal.ink)
-		return matrixContHeaderH
+		headerH = matrixContHeaderH
 	}
-
-	c.rect(0, 0, width, matrixHeaderH, bg)
+	c.rect(0, 0, width, headerH, bg)
 	if pal.style == model.ReportStyleClassic {
 		c.rect(0, 0, width, 2, pal.borderStrong)
 	}
-	c.rect(0, matrixHeaderH-1, width, 1, borderCol)
+	c.rect(0, headerH-1, width, 1, borderCol)
 
 	// Row 1: 20pt bold title (+ 3x18pt brand pill in modern) + explicit
 	// soft status capsule on left; right-aligned timestamp with "·" page separator.
@@ -154,10 +132,10 @@ func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 	row1H := 26
 	row2Y := 40
 	row2H := 22
-	if matrixHeaderH < 58 {
+	if headerH < 58 {
 		row1Y = 5
 		row1H = 22
-		row2Y = matrixHeaderH - 24
+		row2Y = headerH - 24
 	}
 	if pal.style == model.ReportStyleClassic {
 		row1Y++
@@ -270,7 +248,7 @@ func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 		c.textMidW(padX, row2Y, row2H, 12, weightMedium, fitW(c.face, info.plainSub, 12, weightMedium, leftMaxW), pal.muted)
 	}
 
-	return matrixHeaderH
+	return headerH
 }
 
 // footerMeta holds the pre-formatted lines for the 2-line structured metadata footer.

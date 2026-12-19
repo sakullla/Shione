@@ -577,7 +577,27 @@ func TestRenderSamples(t *testing.T) {
 		fail("latency.http", "HTTP 时延", "context deadline exceeded"),
 		fail("bandwidth.download", "下载速度", "target answered HTTP 403"),
 	}}}
+	partialWindow := sparse
+	partialWindow.Nodes = []model.NodeView{{Name: "香港 · 末段 0.1s", Protocol: "vless", Metrics: []model.MetricView{
+		{ItemID: "bandwidth.download", BackendID: "sh", Status: model.StatusSuccess, Unit: model.UnitMegabit, HasValue: true, Value: 32, Samples: []model.Sample{{Offset: time.Second, Value: 24}, {Offset: 1100 * time.Millisecond, Value: 112}}},
+		{ItemID: "bandwidth.upload", BackendID: "sh", Status: model.StatusSuccess, Unit: model.UnitMegabit, HasValue: true, Value: 40, Samples: []model.Sample{{Offset: time.Second, Value: 40}, {Offset: 2 * time.Second, Value: 40}}, Stats: &model.Stats{Count: 2, Min: 40, Mean: 40, Peak: 40, Max: 40}},
+	}}}
+	singleComparison := comparison
+	singleComparison.Page = model.NewPage(0, 1, 1)
+	singleComparison.Nodes = []model.NodeView{{Name: "首尔 · 同名后端", Metrics: []model.MetricView{
+		{ItemID: "latency.tcp", BackendID: "a", Status: model.StatusSuccess, Unit: model.UnitMillisecond, HasValue: true, Value: 12},
+		{ItemID: "latency.tcp", BackendID: "b", Status: model.StatusFailed, Reason: "password: example-secret"},
+	}}}
+	topoPage := topoErr
+	topoPage.Page = model.NewPage(1, len(topoPage.Nodes), len(topoPage.Nodes)*3)
+	topoPage.Failure = &model.Failure{Message: "请求超时"}
+	matrixPage := bwMatrix
+	matrixPage.Page = model.NewPage(1, len(matrixPage.Nodes), len(matrixPage.Nodes)*3)
 	showcases := []showcaseSpec{
+		{"showcase-partial-window", partialWindow, Options{Theme: model.ReportThemeLight}},
+		{"showcase-single-backends", singleComparison, Options{Theme: model.ReportThemeDark}},
+		{"showcase-topology-continuation", topoPage, Options{Theme: model.ReportThemeLight}},
+		{"showcase-matrix-continuation", matrixPage, Options{Theme: model.ReportThemeLight}},
 		{"showcase-comparison", comparison, Options{Theme: model.ReportThemeLight}},
 		{"showcase-speed-sparse", sparse, Options{Theme: model.ReportThemeDark, ScaleTiers: model.ScaleTiersFine}},
 		{"showcase-failure-grouped", failed, Options{Theme: model.ReportThemeLight}},

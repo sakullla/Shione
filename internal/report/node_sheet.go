@@ -49,6 +49,14 @@ func groupNodeMetricsByBackend(v model.ReportView, n model.NodeView, loc reportL
 		}
 		groups[idx].metrics = append(groups[idx].metrics, m)
 	}
+	if len(groups) > 1 {
+		for i := range groups {
+			if groups[i].name == "" {
+				groups[i].name = loc.backendFallback(groups[i].id, i)
+			}
+			groups[i].name = fmt.Sprintf("%d · %s", i+1, groups[i].name)
+		}
+	}
 	return groups
 }
 
@@ -311,7 +319,9 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 					val = formatLatencyCompact(m.Value)
 				}
 			}
-			if strings.HasPrefix(m.ItemID, "service.") {
+			if m.Status == model.StatusFailed || m.Status == model.StatusTimeout {
+				val = StatusLabelLang(m.Status, lang)
+			} else if strings.HasPrefix(m.ItemID, "service.") {
 				val = formatServiceSummaryLang(m, lang, false)
 			} else if hasSTUNNATType(m) {
 				if lbl := formatNATTypeLabelLang(m.NATType, lang, false); lbl != "" {
@@ -322,10 +332,10 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 					val = formatted
 				}
 			}
-			if m.ItemID == "topology.exit_ip" && m.HasText {
+			if m.ItemID == "topology.exit_ip" && m.Status == model.StatusSuccess && m.HasText {
 				val = maskExitIPDisplayLang(m.Text, m.Network, maskIP, lang)
 			}
-			if m.ItemID == "connectivity.http" && m.HasValue && m.Text != "" {
+			if m.ItemID == "connectivity.http" && m.Status == model.StatusSuccess && m.HasValue && m.Text != "" {
 				val += " · " + m.Text
 			}
 
@@ -995,7 +1005,7 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 	// Layer 1: Per-second soft faded rounded-top heatmap bars
 	sparse := sparseTrace(m.Samples)
 	if !sparse {
-		drawSingleNodeHeatmapBars(c, innerX, innerY, innerW, innerH, rawVals, yCeilMbps, style)
+		drawSingleNodeHeatmapBars(c, innerX, innerY, innerW, innerH, rawVals, m.Samples, yCeilMbps, style)
 	}
 
 	// Layer 2: Smooth trend spline + average dashed line + peak halo dot
@@ -1086,7 +1096,7 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 		minVal = m.Stats.Min
 	}
 	cells = append(cells, kvCell{loc.minLabel, formatSpeed(minVal, speedUnit)})
-	if m.Stats != nil && m.Stats.StdDev > 0 {
+	if m.Stats != nil && validMeasurementValue(m.Stats.StdDev) && (m.Stats.StdDev > 0 || m.Stats.Count > 1) {
 		cells = append(cells, kvCell{loc.jitterLabel, formatSpeedDelta(m.Stats.StdDev, speedUnit)})
 	} else if sampleCount > 1 {
 		cells = append(cells, kvCell{loc.jitterLabel, "—"})
