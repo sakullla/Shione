@@ -1427,7 +1427,7 @@ var enDict = map[string]string{
 	"请从原报告的「🔬 高级诊断」重新确认诊断。":                                    "Confirm diagnostics from the original report's \"🔬 Diagnostics\".",
 	"%s [#方案] [订阅]\u3000发起测速（同支持 @%s、/speed、/uspeed、/topo、/re）": "%s [#preset] [sub]  Start a test (also @%s, /speed, /uspeed, /topo, /re)",
 	"%s [open] [#方案]\u3000发起邀请，私聊或工作台提交（回复成员可定向）":              "%s [open] [#preset]  Invite submission in DM/Web (reply to target a member)",
-	"%s 订阅链接\u3000查流量并清理原消息":                                    "%s <link>  Check subscription traffic and remove message",
+	"%s 订阅链接\u3000查流量并清理原消息":                                    "%s subscription  Check subscription traffic and remove message",
 	"%s 查后端健康 · %s 查 BGP 路由":                                    "%s backend health · %s BGP routes",
 	"配置":                                                        "Config",
 	"归属":                                                        "Quota",

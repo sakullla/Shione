@@ -180,9 +180,12 @@ type session struct {
 	Params           control.Params
 	PerNodeLimit     *model.PayloadBytes
 	TaskID           string
-	ActivePageTask   string
-	ActivePage       int
-	Offered          []model.TestItem
+	// RetestTaskID records the originating task ID while a retest picker is
+	// active so the picker offers "← 返回任务" across restarts without global state.
+	RetestTaskID   string
+	ActivePageTask string
+	ActivePage     int
+	Offered        []model.TestItem
 	// ItemsKnown reports that Items holds the user's explicit choice. When
 	// false, Items nil means "all available items" and the effective item set
 	// is resolved from Offered.
@@ -658,6 +661,7 @@ func (b *Bot) handleInput(ctx context.Context, sess *session, text string) error
 
 func (b *Bot) resetChoice(sess *session) {
 	sess.Params.Diagnostic, sess.Params.DiagnosticRevision = "", ""
+	sess.RetestTaskID = ""
 	sess.Offered, sess.Items, sess.ItemsKnown, sess.ItemsModified, sess.BackendsModified, sess.PickMulti, sess.BackendPage, sess.PickPresetKind, sess.PickPresetID, sess.PickPresetName, sess.PendingThread, sess.previewed = nil, nil, false, false, false, false, 0, "", "", "", 0, previewKey{}
 }
 

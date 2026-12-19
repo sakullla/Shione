@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/tideecho/tideecho/internal/control"
 	"github.com/tideecho/tideecho/internal/engine"
@@ -598,31 +597,6 @@ func (b *Bot) handleDirectRawInput(ctx context.Context, sess *session, text stri
 	return b.directLaunch(ctx, sess, req, launch)
 }
 
-var retestOrigin sync.Map // draftID -> source taskID (bounded to active retest pickers)
-
-func rememberRetestTask(draftID, taskID string) {
-	if draftID == "" || taskID == "" {
-		return
-	}
-	retestOrigin.Store(draftID, taskID)
-}
-
-func recallRetestTask(draftID string) string {
-	if draftID == "" {
-		return ""
-	}
-	if v, ok := retestOrigin.Load(draftID); ok {
-		return v.(string)
-	}
-	return ""
-}
-
-func forgetRetestTask(draftID string) {
-	if draftID != "" {
-		retestOrigin.Delete(draftID)
-	}
-}
-
 func (b *Bot) handleDirectInput(ctx context.Context, sess *session, text string, launch testLaunch) error {
 	if ok, err := b.requireUser(ctx, sess); !ok || err != nil {
 		return err
@@ -954,12 +928,8 @@ func (b *Bot) directBackendPickCard(ctx context.Context, sess *session, cat cont
 			rows = append(rows, []choice{{lblMultiSelectBackend, "pick-backend-multi", ""}})
 		}
 	}
-	if sess.Input != nil && sess.Input.Value == "" && sess.DraftID != "" {
-		if taskID := recallRetestTask(sess.DraftID); taskID != "" {
-			rows = append(rows, navRow(choice{lblBackTask, "status", taskID}, homeChoice()))
-		} else {
-			rows = append(rows, navRow(choice{lblCancel, "pick-cancel", ""}, homeChoice()))
-		}
+	if sess.Input != nil && sess.Input.Value == "" && sess.DraftID != "" && sess.RetestTaskID != "" {
+		rows = append(rows, navRow(choice{lblBackTask, "status", sess.RetestTaskID}, homeChoice()))
 	} else {
 		rows = append(rows, navRow(choice{lblCancel, "pick-cancel", ""}, homeChoice()))
 	}

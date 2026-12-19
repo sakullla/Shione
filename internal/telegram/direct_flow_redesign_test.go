@@ -620,6 +620,18 @@ func TestPickerCancelAndRetestBackNavigation(t *testing.T) {
 	e.click(t, 200, terminal, lblRetestBackend)
 	bkPicker := e.api.cardAt(t, 200, 0)
 	findButton(t, bkPicker, lblBackTask)
+	// Verify RetestTaskID is persisted in tg_sessions so ← 返回任务 survives restarts.
+	activeSlot, err := e.bot.activeKey(ctx, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retestSess, err := e.bot.loadSession(ctx, "200", 200, activeSlot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retestSess.RetestTaskID != taskID {
+		t.Fatalf("persisted RetestTaskID = %q, want %q", retestSess.RetestTaskID, taskID)
+	}
 	e.click(t, 200, bkPicker, lblBackTask)
 	if back := e.api.cardAt(t, 200, 0); !strings.Contains(back.Text, "已完成") || strings.Contains(back.Text, "100%") {
 		t.Fatalf("retest-backend back to task = %q", back.Text)
@@ -631,5 +643,57 @@ func TestPickerCancelAndRetestBackNavigation(t *testing.T) {
 	e.click(t, 200, prPicker, lblBackTask)
 	if back := e.api.cardAt(t, 200, 0); !strings.Contains(back.Text, "已完成") {
 		t.Fatalf("retest-preset back to task = %q", back.Text)
+	}
+}
+
+func TestGroupPickCancelClosesGroupCardAndResetsActiveSlot(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	registerBackend(t, e, "b2", "二号", false)
+	if _, err := e.ctrl.AllocateGroup(ctx, "100", control.GroupAllocation{
+		ID:       "-10001",
+		Name:     "测试群",
+		Enabled:  true,
+		Backends: []string{"b1", "b2"},
+		Limits:   control.GroupLimits{Tasks: 20, DownloadBytes: 50000},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	code := e.launchFor(t, 200, 41, lblGroupQuota)
+	e.send(200, "/start launch_"+code)
+	e.send(200, nativeYAML)
+	picker := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(picker.Text, "请先选择测速后端") {
+		t.Fatalf("expected group launch backend picker, got %q", picker.Text)
+	}
+
+	e.click(t, 200, picker, lblCancel)
+	after := e.api.cardAt(t, 200, 0)
+	if !strings.Contains(after.Text, "已放弃群测试草稿") {
+		t.Fatalf("group pick-cancel card = %q, want discard confirmation", after.Text)
+	}
+	groupCard := e.api.cardAt(t, -10001, 41)
+	if !strings.Contains(groupCard.Text, "⏹ 已取消测试") {
+		t.Fatalf("group card not closed after pick-cancel: %q", groupCard.Text)
+	}
+	slot, err := e.bot.activeKey(ctx, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slot != "personal" {
+		t.Fatalf("tg_active after group pick-cancel = %q, want personal", slot)
+	}
+}
+
+func TestGroupHelpLinesEnglishHTMLSafe(t *testing.T) {
+	joined := strings.Join(groupHelpLines(langEN, "shionebot"), "\n")
+	if strings.Contains(joined, "<link>") {
+		t.Fatalf("EN groupHelpLines contains unescaped <link> tag: %q", joined)
+	}
+	// Strip valid <code>...</code> tags and ensure no raw angle brackets remain.
+	stripped := strings.ReplaceAll(strings.ReplaceAll(joined, "<code>", ""), "</code>", "")
+	if strings.ContainsAny(stripped, "<>") {
+		t.Fatalf("EN groupHelpLines contains unescaped HTML angle brackets: %q", joined)
 	}
 }

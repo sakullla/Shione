@@ -1209,7 +1209,11 @@ func (b *Bot) action(ctx context.Context, q *CallbackQuery) error {
 			err = b.card(ctx, s, hb(tr(l, "✅ 身份已确认"))+"\n"+tr(l, "请回到网页完成绑定。"), []choice{{lblRefreshState, "home", ""}})
 		}
 	case "pick-cancel":
-		forgetRetestTask(s.DraftID)
+		s.RetestTaskID = ""
+		if s.GroupID != "" || (s.Launch != "" && s.Key != "personal") {
+			s, err = b.discardLaunchDraft(ctx, s)
+			break
+		}
 		_ = b.discardDraft(ctx, s)
 		s.Launch = ""
 		s.Input, s.TaskID = nil, ""
@@ -2824,7 +2828,7 @@ func (b *Bot) confirm(ctx context.Context, s *session, id string, rev int) error
 	if err != nil {
 		return b.sessionErrorCard(ctx, s, err)
 	}
-	forgetRetestTask(id)
+	s.RetestTaskID = ""
 	s.TaskID = status.TaskID
 	res, err := b.keys(ctx, s, b.taskChoices(ctx, s.ChatID, status.TaskID, status.State.Terminal(), true))
 	if err != nil {
@@ -3142,7 +3146,7 @@ func (b *Bot) prepareRetestSession(ctx context.Context, s *session, id string) (
 	s.ConfirmMode = false
 	s.restorePreview(p)
 	s.Input = &control.InputRequest{}
-	rememberRetestTask(p.DraftID, id)
+	s.RetestTaskID = id
 	return p, nil
 }
 
