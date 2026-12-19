@@ -13,7 +13,7 @@ import (
 
 // Public cards and captions share one projection. Limit highlights to one
 // node/backend pair and leave the full observations to authorized report pages.
-func diagnosticSummary(l lang, r model.ResultSet) string {
+func diagnosticSummaryLines(l lang, r model.ResultSet) []string {
 	var lines []string
 	var node, backend string
 	var idle *diagnostics.Distribution
@@ -90,12 +90,20 @@ func diagnosticSummary(l lang, r model.ResultSet) string {
 		}
 	}
 	if len(lines) == 0 {
-		return ""
+		return nil
 	}
 	if len(lines) == 1 && idle != nil {
 		lines = append(lines, trf(l, "空闲中位数 %s · 负载样本不足", diagnosticMS(l, idle.Median)))
 	} else if len(lines) == 1 {
 		lines = append(lines, tr(l, "样本不足"))
+	}
+	return lines
+}
+
+func diagnosticSummary(l lang, r model.ResultSet) string {
+	lines := diagnosticSummaryLines(l, r)
+	if len(lines) == 0 {
+		return ""
 	}
 	return "\n" + strings.Join(lines, "\n")
 }
@@ -148,10 +156,18 @@ func segmentSummary(l lang, s diagnostics.Segment, snapshot bool) string {
 	}
 	return text
 }
-func (b *Bot) diagnosticNote(ctx context.Context, l lang, actor, id string) string {
+func (b *Bot) diagnosticNoteLines(ctx context.Context, l lang, actor, id string) []string {
 	r, err := b.ctrl.Result(ctx, actor, id)
 	if err != nil {
+		return nil
+	}
+	return diagnosticSummaryLines(l, r.ResultSet)
+}
+
+func (b *Bot) diagnosticNote(ctx context.Context, l lang, actor, id string) string {
+	lines := b.diagnosticNoteLines(ctx, l, actor, id)
+	if len(lines) == 0 {
 		return ""
 	}
-	return diagnosticSummary(l, r.ResultSet)
+	return "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>"
 }

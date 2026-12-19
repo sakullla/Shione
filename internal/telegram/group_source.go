@@ -849,8 +849,7 @@ func (b *Bot) renderGroupSourceCard(ctx context.Context, actor string, tgID, cha
 		}
 		lines := []string{
 			fact(l, "发起人", userMention(tgID, staged.SponsorName)),
-			fact(l, "方案", esc(stagedPresetDisplay(l, staged))),
-			fact(l, "额度", esc(b.inviteQuotaDisplay(ctx, l, chatID, quotaGroupID))),
+			fact(l, "配置", esc(stagedPresetDisplay(l, staged))+" · "+esc(b.inviteQuotaDisplay(ctx, l, chatID, quotaGroupID))),
 		}
 		if staged.MultiSelect {
 			selText := trf(l, "未选择（最多 %d 个）", limit)
@@ -866,13 +865,13 @@ func (b *Bot) renderGroupSourceCard(ctx context.Context, actor string, tgID, cha
 		var hint string
 		switch {
 		case len(cat.DefaultBackendsPinned) > 0:
-			hint = tr(l, "⚠️ 本群默认测速后端当前离线，请发起人先点选在线后端：")
+			hint = tr(l, "⚠️ 本群默认测速后端离线，请先点选在线后端：")
 		case staged.MultiSelect:
-			hint = trf(l, "勾选 1–%d 个在线后端对比测速，选好后点击下方开始测试：", limit)
+			hint = trf(l, "勾选 1–%d 个后端后点击开始测试：", limit)
 		case limit > 1:
-			hint = tr(l, "点选在线后端立即单测，或切换多选对比：")
+			hint = tr(l, "点选后端立即单测，或切换多选对比：")
 		default:
-			hint = tr(l, "点选在线后端即可立即开测：")
+			hint = tr(l, "点选后端立即开测：")
 		}
 		online := onlineBackends(cat)
 		pageSlice, curPage, totalPages := paginateBackends(online, staged.BackendPage)
@@ -947,15 +946,13 @@ func (b *Bot) renderGroupSourceCard(ctx context.Context, actor string, tgID, cha
 	lines := []string{
 		fact(l, "发起人", userMention(tgID, staged.SponsorName)),
 		fact(l, "节点", nodeText),
-		fact(l, "方案", esc(stagedPresetDisplay(l, staged))),
-		fact(l, "后端", esc(backendNamesSummary(cat, staged.Backends))),
-		fact(l, "额度", esc(b.inviteQuotaDisplay(ctx, l, chatID, quotaGroupID))),
+		fact(l, "配置", esc(stagedPresetDisplay(l, staged))+" · "+esc(backendNamesSummary(cat, staged.Backends))),
+		fact(l, "额度", esc(b.inviteQuotaDisplay(ctx, l, chatID, quotaGroupID))+" · "+trf(l, "%s 截止", esc(time.Unix(expires, 0).Local().Format("15:04")))),
 	}
 	if staged.Overrides.Include != "" || staged.Overrides.Exclude != "" {
 		f := model.Filter{IncludeRegex: staged.Overrides.Include, ExcludeRegex: staged.Overrides.Exclude}
 		lines = append(lines, fact(l, "筛选", filterSummary(l, f)))
 	}
-	lines = append(lines, fact(l, "截止", esc(time.Unix(expires, 0).Local().Format("15:04"))))
 
 	text := hb(tr(l, "🧪 群测试就绪")) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>"
 	if staged.BlockHint != "" {
@@ -1003,9 +1000,9 @@ func (b *Bot) renderGroupSourceAdjustCard(ctx context.Context, actor string, tgI
 		{{lblPresets, "gs-presets", sourceID}, {lblBackends, "gs-backends", sourceID}},
 	}
 	if groupOK && personalOK {
-		quotaBtn := tr(l, "💳 切到个人额度")
+		quotaBtn := lblSwitchPersonalQuota
 		if quotaGroupID == "" {
-			quotaBtn = tr(l, "💳 切回本群额度")
+			quotaBtn = lblSwitchGroupQuota
 		}
 		rows = append(rows, []choice{{quotaBtn, "gs-toggle-quota", sourceID}})
 	}

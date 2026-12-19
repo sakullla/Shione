@@ -120,7 +120,7 @@ const (
 	lblGroupQuota           = "🏢 本群额度"
 	lblCancel               = "✖ 取消"
 	lblDiscardDraft         = "✖ 放弃草稿"
-	lblLiveReportDM         = "📊 私聊看实时报告"
+	lblLiveReportDM         = "📊 私聊看实时"
 	lblReportDM             = "🖼 私聊看原图"
 	lblReportGroupDoc       = "🖼 群内发原图"
 	lblPublishGroupDoc      = "📤 公开到本群"
@@ -152,7 +152,14 @@ const (
 	lblLeaveInvite          = "❌ 放弃邀请并执行"
 	lblAbandonInvite        = "❌ 放弃邀请"
 	lblBackTask             = "← 返回任务"
+	lblDiagnostic           = "🔬 高级诊断"
+	lblStartDiagnostic      = "🚀 开始诊断"
 	lblDiagChangeMode       = "← 换模式"
+	lblDiagBackReport       = "← 返回原报告"
+	lblDiagPickNode         = "🎯 选择节点"
+	lblDiagAllNodes         = "🌐 全部节点"
+	lblDiagTraceToggle      = "⚡ 切为快速快照"
+	lblDiagMTRToggle        = "📡 切为多轮 MTR"
 
 	// Mini App buttons: exactly four names.
 	lblAppOpen     = "🌐 打开工作台"  // no context: home, onboarding, group cards
@@ -182,7 +189,8 @@ var vocabulary = []string{
 	lblReissueInvite, lblToggleOpenInvite, lblToggleSelfInvite, lblSwitchPersonalQuota, lblSwitchGroupQuota,
 	lblAllowInviteePickOff, lblAllowInviteePickOn, lblRequireConfirmOff, lblRequireConfirmOn,
 	lblConfirmRun, lblSubmitSponsorConfirm, lblKeywordFilter, lblResend,
-	lblKeepInvite, lblLeaveInvite, lblAbandonInvite, lblBackTask, lblDiagChangeMode,
+	lblKeepInvite, lblLeaveInvite, lblAbandonInvite, lblBackTask,
+	lblDiagnostic, lblStartDiagnostic, lblDiagChangeMode, lblDiagBackReport, lblDiagPickNode, lblDiagAllNodes, lblDiagTraceToggle, lblDiagMTRToggle,
 	lblAppOpen, lblAppContinue, lblAppView, lblAppSubmit,
 }
 

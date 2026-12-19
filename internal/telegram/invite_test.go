@@ -265,7 +265,14 @@ func TestGroupReplySourceDeletedAfterDraftAndPrivateCardRestored(t *testing.T) {
 	if !strings.Contains(notice.Text, "已完成") || notice.ID != card.ID {
 		t.Fatalf("topic card %d, expected %d, body %s", notice.ID, card.ID, notice.Text)
 	}
-	findButton(t, notice, lblNewTest)
+	findButton(t, notice, lblReportGroupDoc)
+	findButton(t, notice, lblReportDM)
+	findButton(t, notice, lblRetest)
+	for _, row := range notice.Markup.Rows {
+		if len(row) > 2 {
+			t.Fatalf("group task card row exceeds 2 buttons: %+v", row)
+		}
+	}
 	var groupPages int
 	for i := range e.api.photoCount() {
 		p := e.api.photo(i)

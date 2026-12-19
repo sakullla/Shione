@@ -17,17 +17,15 @@ import (
 )
 
 const (
-	lblDiagnostic      = "高级测试"
-	lblStartDiagnostic = "开始诊断"
-	diagRetest         = "请从原报告的「高级测试」重新确认诊断。"
-	diagChanged        = "条件已变更，请重新选择诊断。"
-	diagFailure        = "无法诊断。请检查入口授权、后端能力、节点上限和剩余额度。"
+	diagRetest  = "请从原报告的「🔬 高级诊断」重新确认诊断。"
+	diagChanged = "条件已变更，请重新选择诊断。"
+	diagFailure = "无法诊断。请检查入口授权、后端能力、节点上限和剩余额度。"
 )
 
 var diagnosticLabels = map[string]string{
-	diagnostics.Entry: "入口线路", diagnostics.Exit: "出口线路", diagnostics.Both: "两段对照",
-	"trace_entry": "入口快照", "trace_exit": "出口快照", "trace_both": "双段快照",
-	diagnostics.HTTP: "请求时序", diagnostics.Stability: "延迟稳定性", diagnostics.Loaded: "负载延迟",
+	diagnostics.Entry: "↗️ 入口线路", diagnostics.Exit: "↘️ 出口线路", diagnostics.Both: "🔀 两段对照",
+	"trace_entry": "⚡ 入口快照", "trace_exit": "⚡ 出口快照", "trace_both": "⚡ 双段快照",
+	diagnostics.HTTP: "⏱ 请求时序", diagnostics.Stability: "📈 延迟稳定性", diagnostics.Loaded: "📶 负载延迟",
 }
 
 func diagnosticReason(l lang, key string) string {
@@ -362,7 +360,7 @@ func diagnosticScope(l lang, src diagnosticSource, mode string, public bool, nod
 		if o.Port > 0 {
 			proto += fmt.Sprintf("/%d", o.Port)
 		}
-		text += strings.Join(sides, "\n") + "\n" + trf(l, "IPv%d %s · 每段 %d 轮 × 最多 %d 跳 · 上限 %d 秒", o.Family, proto, n, o.Hops, o.Timeout)
+		text += strings.Join(sides, " · ") + "\n" + trf(l, "IPv%d %s · 每段 %d 轮 × 最多 %d 跳 · 上限 %d 秒", o.Family, proto, n, o.Hops, o.Timeout)
 	}
 	return text
 }
@@ -462,7 +460,7 @@ func (b *Bot) diagnosticAction(ctx context.Context, q *CallbackQuery, a actionRe
 	conditions, _ := json.Marshal(src.offers)
 	back := d.button(lblBack, "diag-back")
 	if d.Task != "" {
-		back = d.button("返回原报告", "diag-back")
+		back = d.button(lblDiagBackReport, "diag-back")
 	}
 	menu := func(warning string) error {
 		d.Mode, d.Prepared, d.Conditions = "", "", string(conditions)
@@ -480,25 +478,27 @@ func (b *Bot) diagnosticAction(ctx context.Context, q *CallbackQuery, a actionRe
 			return row
 		}
 		paths := available(diagnostics.Entry, diagnostics.Exit, diagnostics.Both)
+		traces := available("trace_entry", "trace_exit", "trace_both")
 		apps := available(diagnostics.Stability, diagnostics.HTTP, diagnostics.Loaded)
 		title := lblDiagnostic
 		var rows [][]choice
-		more := a.Command == "diag-more" && len(paths) > 0
-		if more {
-			title = "更多诊断"
-			rows = append(rows, available("trace_entry", "trace_exit", "trace_both"))
-		} else if len(paths) > 0 {
-			title = "MTR 线路诊断"
-			rows = append(rows, paths)
-		}
-		if len(apps) > 0 && (more || len(paths) == 0) {
-			rows = append(rows, apps)
+		traceView := a.Command == "diag-more" && len(traces) > 0
+		if traceView {
+			title = "⚡ 快速路径快照"
+			rows = append(rows, traces)
+		} else {
+			if len(paths) > 0 {
+				rows = append(rows, paths)
+			}
+			if len(apps) > 0 {
+				rows = append(rows, apps)
+			}
 		}
 		text := hb(tr(l, title)) + "\n" + diagnosticRange(l, src, a.Chat < 0, d.Node)
 		if warning != "" {
 			text += "\n" + warning
 		}
-		if !more && len(paths) < 3 {
+		if !traceView && len(paths) < 3 {
 			reasons := []string{}
 			for _, mode := range []string{diagnostics.Entry, diagnostics.Exit} {
 				if reason := src.block(l, mode); reason != "" && !slices.Contains(reasons, reason) {
@@ -510,15 +510,13 @@ func (b *Bot) diagnosticAction(ctx context.Context, q *CallbackQuery, a actionRe
 			}
 		}
 		var tools []choice
-		if more {
-			tools = append(tools, d.button(lblBack, "diag-menu"))
-		} else {
-			if d.Task != "" && len(src.result.NodeOrder) > 1 {
-				tools = append(tools, d.button("选择节点", "diag-nodes"))
-			}
-			if len(paths) > 0 {
-				tools = append(tools, d.button("更多诊断", "diag-more"))
-			}
+		if d.Task != "" && len(src.result.NodeOrder) > 1 {
+			tools = append(tools, d.button(lblDiagPickNode, "diag-nodes"))
+		}
+		if traceView {
+			tools = append(tools, d.button(lblDiagMTRToggle, "diag-menu"))
+		} else if len(traces) > 0 {
+			tools = append(tools, d.button(lblDiagTraceToggle, "diag-more"))
 		}
 		if len(tools) > 0 {
 			rows = append(rows, tools)
@@ -543,20 +541,21 @@ func (b *Bot) diagnosticAction(ctx context.Context, q *CallbackQuery, a actionRe
 		for i := page; i < end; i++ {
 			pick := d
 			pick.Node = i + 1
-			label := fmt.Sprintf("#%d", i+1)
+			num := fmt.Sprintf("#%d", i+1)
+			btnLabel := "📍 " + num
 			nodeID := src.result.NodeOrder[i]
 			if name := strings.TrimSpace(src.result.NodeNames[nodeID]); name != "" {
-				listLines = append(listLines, fmt.Sprintf("%s %s", hb(label), esc(truncateRunes(name, 36))))
+				listLines = append(listLines, fmt.Sprintf("%s %s", hb(num), esc(truncateRunes(name, 36))))
 			} else {
-				listLines = append(listLines, hb(label))
+				listLines = append(listLines, hb(num))
 			}
 			if (i-page)%2 == 0 {
 				rows = append(rows, []choice{})
 			}
-			rows[len(rows)-1] = append(rows[len(rows)-1], pick.button(label, "diag-menu"))
+			rows[len(rows)-1] = append(rows[len(rows)-1], pick.button(btnLabel, "diag-menu"))
 		}
 		d.Node = 0
-		nav := []choice{d.button("全部节点", "diag-menu")}
+		nav := []choice{d.button(lblDiagAllNodes, "diag-menu")}
 		if page > 0 {
 			prev := d
 			prev.Page = page - 8
@@ -643,7 +642,7 @@ func (b *Bot) diagnosticAction(ctx context.Context, q *CallbackQuery, a actionRe
 		if err = b.saveSession(ctx, s, true); err != nil {
 			return err
 		}
-		return b.diagnosticPanel(ctx, panel, text+"\n"+tr(l, "发送订阅或文件后核对开销，再确认诊断。"), []choice{d.button(lblDiagnostic, "diag-menu")}, []choice{back})
+		return b.diagnosticPanel(ctx, panel, text+"\n"+tr(l, "发送订阅或文件后核对开销，再确认诊断。"), []choice{d.button(lblDiagChangeMode, "diag-menu")}, []choice{back})
 	}
 	if d.Draft != "" {
 		params := src.preview.Params
@@ -667,7 +666,7 @@ func (b *Bot) diagnosticAction(ctx context.Context, q *CallbackQuery, a actionRe
 	} else {
 		text += "\n" + tr(l, "1 次任务 · 沿用原流量上限")
 	}
-	return b.diagnosticPanel(ctx, panel, text, []choice{d.button(lblStartDiagnostic, "diag-start")}, []choice{d.button(lblDiagnostic, "diag-menu"), back})
+	return b.diagnosticPanel(ctx, panel, text, []choice{d.button(lblStartDiagnostic, "diag-start")}, []choice{d.button(lblDiagChangeMode, "diag-menu"), back})
 }
 
 func diagnosticEstimate(l lang, p control.Preview) string {

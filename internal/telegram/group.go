@@ -108,13 +108,10 @@ func mentionRoute(m *Message, rest string) string {
 // groupHelpLines lists the group commands; /help and usage notices share them.
 func groupHelpLines(l lang, name string) []string {
 	return []string{
-		tr(l, "不带订阅发起邀请，在私聊或工作台提交。请先核对额度和发图范围。"),
-		trf(l, "%s [#方案] [订阅]　发起测试（同样支持 /speed /uspeed /topo /re）", hcode("/test@"+name)),
-		trf(l, "%s 订阅链接　查询订阅流量并自动清理原消息", hcode("/subinfo@"+name)),
-		trf(l, "%s 查询 BGP 路由", hcode("/bgp@"+name+" 13335")),
-		trf(l, "%s [关键词]　查看本群可见执行后端健康与延迟", hcode("/checkslave@"+name)),
-		trf(l, "%s [open] [#方案] [包含] [排除]　发起测试邀请；回复成员可定向邀请", hcode("/invite@"+name)),
-		trf(l, "%s 订阅链接　同 %s；只发 %s 即发起测试邀请", hcode("@"+name), hcode("/test@"+name), hcode("@"+name)),
+		trf(l, "%s [#方案] [订阅]　发起测速（同支持 @%s、/speed、/uspeed、/topo、/re）", hcode("/test@"+name), esc(name)),
+		trf(l, "%s [open] [#方案]　发起邀请，私聊或工作台提交（回复成员可定向）", hcode("/invite@"+name)),
+		trf(l, "%s 订阅链接　查流量并清理原消息", hcode("/subinfo@"+name)),
+		trf(l, "%s 查后端健康 · %s 查 BGP 路由", hcode("/checkslave@"+name), hcode("/bgp@"+name+" 13335")),
 	}
 }
 
@@ -230,24 +227,6 @@ func (b *Bot) hasPersonalOnlineBackend(ctx context.Context, actor string) bool {
 		return false
 	}
 	return hasOnlineBackend(cat)
-}
-
-// groupQuotaRows is the scope picker of a group /test card. "My quota" is
-// offered only with personal testing rights and "group quota" only when the
-// group has a usable backend; cancel is always there.
-func groupQuotaRows(personal, group bool, value string) [][]choice {
-	var row []choice
-	if personal {
-		row = append(row, choice{lblMyQuota, "personal", value})
-	}
-	if group {
-		row = append(row, choice{lblGroupQuota, "group", value})
-	}
-	cancel := choice{lblCancel, "group-cancel", value}
-	if len(row) == 2 {
-		return [][]choice{row, {cancel}}
-	}
-	return [][]choice{append(row, cancel)}
 }
 
 // groupBackendState reads the backend diagnosis of a group space. A failed

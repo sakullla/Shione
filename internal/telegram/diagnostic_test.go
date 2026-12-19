@@ -73,14 +73,15 @@ func TestDiagnosticFromPreview(t *testing.T) {
 	e := diagnosticEnv(t)
 	e.send(200, "/preview "+diagnosticYAML)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), lblAdjust)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "高级测试")
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "两段对照")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblDiagnostic)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), diagnosticLabels[diagnostics.Both])
 	review := e.api.cardAt(t, 200, 0)
 	if !strings.Contains(review.Text, "office") || !strings.Contains(review.Text, "IPv4") || !strings.Contains(review.Text, "个人额度") || len(e.tasks("200")) != 0 {
 		t.Fatal(review.Text)
 	}
-	e.click(t, 200, review, "开始诊断")
-	e.click(t, 200, review, "开始诊断")
+	findButton(t, review, lblDiagChangeMode)
+	e.click(t, 200, review, lblStartDiagnostic)
+	e.click(t, 200, review, lblStartDiagnostic)
 	if len(e.tasks("200")) != 1 {
 		t.Fatal("duplicate or missing task", e.api.lastMessage())
 	}
@@ -182,19 +183,26 @@ func TestDiagnosticFromReport(t *testing.T) {
 		t.Fatal("unexpected ordinary test shortcuts", rows)
 	}
 	click(lblDiagnostic)
-	click("更多诊断")
-	click(lblBack)
-	click("返回原报告")
+	checkNoIconMix(t, "diag-menu", card().Markup.Rows)
+	// Flattened diag-menu surfaces both MTR path modes and App diagnostics directly.
+	findButton(t, card(), diagnosticLabels[diagnostics.Stability])
+	findButton(t, card(), diagnosticLabels[diagnostics.HTTP])
+	click(lblDiagTraceToggle)
+	checkNoIconMix(t, "diag-menu trace", card().Markup.Rows)
+	findButton(t, card(), diagnosticLabels["trace_both"])
+	click(lblDiagMTRToggle)
+	click(lblDiagBackReport)
 	if card().ID != initial || len(e.tasks("200")) != 1 {
 		t.Fatal(card().Text)
 	}
 	click(lblDiagnostic)
-	click("选择节点")
+	click(lblDiagPickNode)
+	checkNoIconMix(t, "diag-nodes", card().Markup.Rows)
 	if !strings.Contains(card().Text, "#1") || !strings.Contains(card().Text, "US Node") || !strings.Contains(card().Text, "JP Node") {
 		t.Fatalf("diag-nodes missing node names: %s", card().Text)
 	}
-	click("#2")
-	click("两段对照")
+	click("📍 #2")
+	click(diagnosticLabels[diagnostics.Both])
 	review := card()
 	if !strings.Contains(review.Text, "#2") || len(e.tasks("200")) != 1 {
 		t.Fatal(review.Text)
@@ -277,7 +285,7 @@ func TestDiagnosticGroup(t *testing.T) {
 	click := func(text string) { e.click(t, 200, card(), text) }
 	original := card()
 	click(lblDiagnostic)
-	click("出口线路")
+	click(diagnosticLabels[diagnostics.Exit])
 	start := card()
 	for _, v := range []string{"office", "192.0.2.7", "bound"} {
 		if strings.Contains(start.Text, v) {
@@ -293,7 +301,7 @@ func TestDiagnosticGroup(t *testing.T) {
 	if !strings.Contains(card().Text, "未绑定出口探针") {
 		t.Fatal(card().Text)
 	}
-	click("入口线路")
+	click(diagnosticLabels[diagnostics.Entry])
 	now := e.bot.now().Add(11 * time.Minute)
 	e.bot.now = func() time.Time { return now }
 	click(lblStartDiagnostic)
@@ -302,12 +310,12 @@ func TestDiagnosticGroup(t *testing.T) {
 		t.Fatal(jobs, err)
 	}
 	e.bot.now = time.Now
-	click("返回原报告")
+	click(lblDiagBackReport)
 	if card().ID != original.ID {
 		t.Fatal("topic changed")
 	}
 	click(lblDiagnostic)
-	click("入口线路")
+	click(diagnosticLabels[diagnostics.Entry])
 	click(lblStartDiagnostic)
 	jobs, err = e.ctrl.ScopedTasks(ctx, "200", "-10001")
 	if err != nil || len(jobs) != 2 {
@@ -331,9 +339,9 @@ func TestDiagnosticInviteDM(t *testing.T) {
 	}
 	e.send(301, "/start invite_"+id)
 	click := func(text string) { e.click(t, 301, e.api.cardAt(t, 301, 0), text) }
-	click(lblPickItems)
+	// Diagnostic entry is surfaced directly on inviteGuidanceCard (1 fewer tap).
 	click(lblDiagnostic)
-	click("两段对照")
+	click(diagnosticLabels[diagnostics.Both])
 	e.send(301, diagnosticYAML)
 	dm := e.api.cardAt(t, 301, 0)
 	if !strings.Contains(dm.Text, "两段对照") {
@@ -428,13 +436,13 @@ func TestDiagnosticFallbackCards(t *testing.T) {
 	if menu.ID == preview.ID {
 		t.Fatal("missing replacement menu")
 	}
-	e.click(t, 200, menu, "两段对照")
+	e.click(t, 200, menu, diagnosticLabels[diagnostics.Both])
 	confirm := card()
 	if confirm.ID == menu.ID {
 		t.Fatal("replacement menu cannot continue", confirm.Text, e.api.lastToast())
 	}
 	e.click(t, 200, preview, lblDiagnostic)
-	e.click(t, 200, menu, "入口线路")
+	e.click(t, 200, menu, diagnosticLabels[diagnostics.Entry])
 	if card().ID != confirm.ID {
 		t.Fatal("replayed previous panel")
 	}
@@ -456,7 +464,7 @@ func TestDiagnosticFallbackCards(t *testing.T) {
 	}
 	e.click(t, 200, restored, lblAdjust)
 	e.click(t, 200, card(), lblDiagnostic)
-	e.click(t, 200, card(), "两段对照")
+	e.click(t, 200, card(), diagnosticLabels[diagnostics.Both])
 	confirm = card()
 	e.click(t, 200, confirm, lblStartDiagnostic)
 	e.click(t, 200, confirm, lblStartDiagnostic)
@@ -500,9 +508,8 @@ func TestDiagnosticSelfInviteReload(t *testing.T) {
 		t.Fatal("missing self invitation link")
 	}
 	e.send(200, "/start invite_"+id)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), lblPickItems)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), lblDiagnostic)
-	e.click(t, 200, e.api.cardAt(t, 200, 0), "两段对照")
+	e.click(t, 200, e.api.cardAt(t, 200, 0), diagnosticLabels[diagnostics.Both])
 	e.send(200, diagnosticYAML)
 	inv, _, err := e.bot.readInvite(ctx, id)
 	if err != nil || inv.Recipient != 200 || inv.ClaimedBy != 200 || inv.State != inviteStateOpen || inv.DraftID == "" || inv.TaskID != "" {
@@ -629,21 +636,21 @@ func TestDiagnosticFallbackGroupReport(t *testing.T) {
 	e.api.failEdit = true
 	e.api.mu.Unlock()
 	click(lblDiagnostic)
-	click("选择节点")
+	click(lblDiagPickNode)
 	if !strings.Contains(card().Text, "#1") || !strings.Contains(card().Text, "US Node") || !strings.Contains(card().Text, "JP Node") {
 		t.Fatalf("diag-nodes missing node names: %s", card().Text)
 	}
-	click("#2")
-	click("入口线路")
+	click("📍 #2")
+	click(diagnosticLabels[diagnostics.Entry])
 	confirm := card()
-	click("返回原报告")
+	click(lblDiagBackReport)
 	restored := card()
 	if restored.ID == confirm.ID || !strings.Contains(restored.Text, "节点 4") {
 		t.Fatal("missing original report", restored.Text)
 	}
 	e.click(t, 200, confirm, lblStartDiagnostic)
 	click(lblDiagnostic)
-	click("入口线路")
+	click(diagnosticLabels[diagnostics.Entry])
 	confirm = card()
 	other := confirm
 	other.ThreadID = 20

@@ -326,7 +326,17 @@ func formatCheckBackendsCard(l lang, res control.BackendCheckResult, groupSpace 
 	if groupSpace {
 		title = tr(l, "🩺 后端健康体检 · 群空间")
 	}
-	summaryLine := trf(l, "共 %d 个 · 🟢 在线 %d · 🟡 受限 %d · 🔴 离线 %d", res.Total, res.Online, res.Degraded, res.Offline)
+	summaryParts := []string{
+		trf(l, "共 %d 个", res.Total),
+		trf(l, "🟢 在线 %d", res.Online),
+	}
+	if res.Degraded > 0 {
+		summaryParts = append(summaryParts, trf(l, "🟡 受限 %d", res.Degraded))
+	}
+	if res.Offline > 0 {
+		summaryParts = append(summaryParts, trf(l, "🔴 离线 %d", res.Offline))
+	}
+	summaryLine := strings.Join(summaryParts, " · ")
 	if len(res.Backends) == 0 {
 		return hb(title) + "\n" + summaryLine + "\n" + tr(l, "未匹配到当前空间可见的执行后端。")
 	}
@@ -340,7 +350,9 @@ func formatCheckBackendsCard(l lang, res control.BackendCheckResult, groupSpace 
 		parts := []string{
 			backendDot(bk.State) + " " + esc(name),
 			esc(backendKindLabel(l, bk.Kind)),
-			backendStateName(l, bk.State),
+		}
+		if bk.State != model.BackendOnline {
+			parts = append(parts, backendStateName(l, bk.State))
 		}
 		if bk.LatencyMS > 0 {
 			parts = append(parts, fmt.Sprintf("%dms", bk.LatencyMS))
@@ -708,17 +720,7 @@ func (b *Bot) handleGroupQuickRetest(ctx context.Context, m *Message, actor, gro
 	if err != nil {
 		var reqErr *control.RequestError
 		if errors.As(err, &reqErr) && reqErr.Code == control.CodeItemDisabled {
-			name, nameErr := b.botName(ctx)
-			var keys keyboard
-			if nameErr == nil {
-				keys = keyboard{{{Text: tr(l, lblDMAdjust), URL: "https://t.me/" + name + "?start=launch_" + newLaunch.ID, Style: "primary"}}}
-				if b.cfg.MiniAppName != "" {
-					keys = append(keys, []button{{Text: tr(l, lblAppContinue), URL: miniAppURL(name, b.cfg.MiniAppName, "launch_"+newLaunch.ID)}})
-				}
-			}
-			lines := []string{hb(tr(l, "⚠️ 复测未能直接启动，请在私聊调整")), localizeControlError(l, reqErr)}
-			_, sendErr := b.client.replyCard(ctx, m.Chat.ID, m.ThreadID, strings.Join(lines, "\n"), keys, m.MessageID)
-			return sendErr
+			return b.sendGroupRetestFallbackCard(ctx, m, newLaunch.ID, localizeControlError(l, reqErr), l)
 		}
 		_ = b.ctrl.DiscardDraft(ctx, actor, p.DraftID)
 		_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_launches WHERE id=? AND task=''", newLaunch.ID)
@@ -763,19 +765,23 @@ func (b *Bot) handleGroupQuickRetest(ctx context.Context, m *Message, actor, gro
 		return nil
 	}
 
+	return b.sendGroupRetestFallbackCard(ctx, m, newLaunch.ID, b.directBlockHint(l, subErr), l)
+}
+
+func (b *Bot) sendGroupRetestFallbackCard(ctx context.Context, m *Message, launchID, hint string, l lang) error {
 	name, nameErr := b.botName(ctx)
 	var keys keyboard
 	if nameErr == nil {
-		keys = keyboard{{{Text: tr(l, lblDMAdjust), URL: "https://t.me/" + name + "?start=launch_" + newLaunch.ID, Style: "primary"}}}
+		keys = keyboard{{{Text: tr(l, lblDMAdjust), URL: "https://t.me/" + name + "?start=launch_" + launchID, Style: "primary"}}}
 		if b.cfg.MiniAppName != "" {
-			keys = append(keys, []button{{Text: tr(l, lblAppContinue), URL: miniAppURL(name, b.cfg.MiniAppName, "launch_"+newLaunch.ID)}})
+			keys = append(keys, []button{{Text: tr(l, lblAppContinue), URL: miniAppURL(name, b.cfg.MiniAppName, "launch_"+launchID)}})
 		}
 	}
 	lines := []string{hb(tr(l, "⚠️ 复测未能直接启动，请在私聊调整"))}
-	if hint := b.directBlockHint(l, subErr); hint != "" {
+	if hint != "" {
 		lines = append(lines, hint)
 	}
-	_, err = b.client.replyCard(ctx, m.Chat.ID, m.ThreadID, strings.Join(lines, "\n"), keys, m.MessageID)
+	_, err := b.client.replyCard(ctx, m.Chat.ID, m.ThreadID, strings.Join(lines, "\n"), keys, m.MessageID)
 	return err
 }
 

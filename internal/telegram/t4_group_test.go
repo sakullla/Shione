@@ -335,7 +335,12 @@ func TestGroupTaskCardRunningButtonsAndOwnerToast(t *testing.T) {
 	setupGroup(t, e)
 	e.groupMsg(t, &Message{MessageID: 60, From: &User{ID: 200}, ThreadID: 14, Text: "/test@TestBot #fast " + nativeYAML})
 	running := e.api.cardAt(t, -10001, 14)
+	if len(running.Markup.Rows) < 2 || len(running.Markup.Rows[0]) != 1 || running.Markup.Rows[0][0].Text != lblStop || len(running.Markup.Rows[1]) != 2 {
+		t.Fatalf("running group task keyboard = %+v", running.Markup.Rows)
+	}
 	findButton(t, running, lblLiveReportDM)
+	findButton(t, running, lblRefresh)
+	checkNoIconMix(t, "group running task card", running.Markup.Rows)
 	e.click(t, 301, running, lblStop)
 	if got := e.api.lastToast(); got != toastOwnerOnly {
 		t.Fatalf("foreign stop toast = %q", got)
@@ -690,10 +695,33 @@ func TestUnifiedGroupFlowConfirmCardAdjustLaunchAndTerminalNewTest(t *testing.T)
 	e.dispatch(jobs[0].TaskID)
 	e.bot.drain(ctx)
 
-	// 3. Terminal card "➕ 新测试" routes into the unified modern group test/invitation card
+	// 3. Terminal group card uses clean max-2-col layout (without noisy "➕ 新测试");
+	//    the legacy group-new callback still routes cleanly into the unified invite flow
 	//    (with 1-step R1 backend picker when >=2 online backends are unpinned).
 	doneCard := e.api.cardAt(t, -10001, 41)
-	e.click(t, 200, doneCard, lblNewTest)
+	findButton(t, doneCard, lblReportGroupDoc)
+	findButton(t, doneCard, lblReportDM)
+	findButton(t, doneCard, lblRetest)
+	for _, row := range doneCard.Markup.Rows {
+		if len(row) > 2 {
+			t.Fatalf("terminal group card row exceeds 2 buttons: %+v", row)
+		}
+		for _, bt := range row {
+			if bt.Text == lblNewTest {
+				t.Fatalf("terminal group card should omit noisy lblNewTest: %+v", doneCard.Markup.Rows)
+			}
+		}
+	}
+	grp, err := e.ctrl.Group(ctx, "-10001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.bot.startGroupInviteFromCallback(ctx, &CallbackQuery{
+		ID: "cb-group-new", From: &User{ID: 200, FirstName: "User"},
+		Message: &Message{MessageID: doneCard.ID, ThreadID: 41, Chat: Chat{ID: -10001, Type: "supergroup"}},
+	}, actionRecord{Command: "group-new", TGID: 200, Chat: -10001, Thread: 41}, "200", grp, langZH); err != nil {
+		t.Fatal(err)
+	}
 	newPicker := e.api.cardAt(t, -10001, 41)
 	if newPicker.ID == doneCard.ID || !strings.Contains(newPicker.Text, "请先选择测速后端") || !strings.Contains(newPicker.Text, "仅本人提交") {
 		t.Fatalf("terminal group-new picker card = %+v", newPicker)
@@ -733,13 +761,18 @@ func TestUnifiedGroupFlowConfirmCardAdjustLaunchAndTerminalNewTest(t *testing.T)
 		}
 	}
 
-	// 6. When group has no enabled backend, terminal "新测试" auto-falls back to personal quota.
+	// 6. When group has no enabled backend, group-new callback auto-falls back to personal quota.
 	g, _ := e.ctrl.Group(ctx, "-10001")
 	g.Policy.Backends = nil
-	if _, err := e.ctrl.ConfigureGroup(ctx, "100", g.ID, g.Policy); err != nil {
+	if g, err = e.ctrl.ConfigureGroup(ctx, "100", g.ID, g.Policy); err != nil {
 		t.Fatal(err)
 	}
-	e.click(t, 200, doneCard, lblNewTest)
+	if err := e.bot.startGroupInviteFromCallback(ctx, &CallbackQuery{
+		ID: "cb-group-new-fallback", From: &User{ID: 200, FirstName: "User"},
+		Message: &Message{MessageID: doneCard.ID, ThreadID: 41, Chat: Chat{ID: -10001, Type: "supergroup"}},
+	}, actionRecord{Command: "group-new", TGID: 200, Chat: -10001, Thread: 41}, "200", g, langZH); err != nil {
+		t.Fatal(err)
+	}
 	fallbackPicker := e.api.cardAt(t, -10001, 41)
 	if !strings.Contains(fallbackPicker.Text, "请先选择测速后端") || !strings.Contains(fallbackPicker.Text, "自动使用个人额度") {
 		t.Fatalf("group-new personal fallback picker = %q", fallbackPicker.Text)

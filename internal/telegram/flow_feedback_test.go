@@ -41,6 +41,36 @@ func TestReportCaptionScopePeaksAndMissingResults(t *testing.T) {
 	}
 }
 
+func TestReportCaptionCompactDurationAndLines(t *testing.T) {
+	now := time.Now()
+	started := now.Add(-1234 * time.Millisecond)
+	r := control.TaskResult{
+		CreatedAt: now.Add(-2000 * time.Millisecond), // queue wait 0.766s <= 2s
+		StartedAt: &started,
+		ResultSet: model.ResultSet{
+			State:       model.TaskCompleted,
+			NodeOrder:   []string{"a"},
+			GeneratedAt: now,
+			Measurements: []model.Measurement{
+				{NodeID: "a", Kind: model.MetricDownload, Threads: 4, Status: model.StatusSuccess, HasValue: true, Value: 80},
+			},
+		},
+	}
+	page := report.PNGPage{Index: 0, Total: 1}
+	shortWait := reportCaption(langZH, r, page)
+	if !strings.Contains(shortWait, "用时 1.2s") || strings.Contains(shortWait, "总计") || strings.Contains(shortWait, "ms") {
+		t.Fatalf("expected 0.1s rounded duration without redundant total: %q", shortWait)
+	}
+	if lines := strings.Split(shortWait, "\n"); len(lines) > 3 {
+		t.Fatalf("caption exceeded 3 lines (%d): %q", len(lines), shortWait)
+	}
+	r.CreatedAt = now.Add(-5 * time.Second) // queue wait > 2s
+	longWait := reportCaption(langZH, r, page)
+	if !strings.Contains(longWait, "用时 1.2s") || !strings.Contains(longWait, "总计 5.0s") {
+		t.Fatalf("expected total duration when queue wait > 2s: %q", longWait)
+	}
+}
+
 func TestDirectBackendDisappearsBeforeComparison(t *testing.T) {
 	ctx := context.Background()
 	e := newBotEnv(t, false)

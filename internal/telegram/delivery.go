@@ -185,7 +185,7 @@ func (b *Bot) storedGroupDeliveryFailureNote(ctx context.Context, d delivery, l 
 // node. On diagnostic cards show recorded checks alongside the two paths.
 func (b *Bot) topicProgress(ctx context.Context, d delivery, l lang, summary control.TaskSummary, pos, length int) string {
 	if summary.State.Terminal() && summary.Diagnostic {
-		if note := b.diagnosticNote(ctx, l, d.Actor, d.Task); note != "" {
+		if lines := b.diagnosticNoteLines(ctx, l, d.Actor, d.Task); len(lines) > 0 {
 			quota := tr(l, "本群额度")
 			if d.Kind == "group_personal" {
 				quota = tr(l, "个人额度")
@@ -196,7 +196,8 @@ func (b *Bot) topicProgress(ctx context.Context, d delivery, l lang, summary con
 			if p.Failed+p.Skipped > 0 {
 				counts += " · " + trf(l, "失败 %d · 跳过 %d", p.Failed, p.Skipped)
 			}
-			return header + "\n<blockquote>" + counts + "</blockquote>" + note
+			block := append([]string{counts}, lines...)
+			return header + "\n<blockquote>" + strings.Join(block, "\n") + "</blockquote>"
 		}
 	}
 	return d.groupProgress(l, summary, pos, length, b.now())
@@ -301,28 +302,39 @@ func (b *Bot) groupTaskKeys(ctx context.Context, d delivery, terminal bool) (key
 	s := &session{Actor: d.Actor, TGID: d.TG, ChatID: d.Chat, ThreadID: d.Thread, lang: l}
 	var rows [][]choice
 	if !terminal {
-		rows = [][]choice{{{lblLiveReportDM, "group-report", d.Task}, {lblRefresh, "group-refresh", d.Task}, {lblStop, "group-stop", d.Task}}}
+		rows = [][]choice{
+			{{lblStop, "group-stop", d.Task}},
+			{{lblLiveReportDM, "group-report", d.Task}, {lblRefresh, "group-refresh", d.Task}},
+		}
 	} else if publicInGroup, _, _ := b.groupImagePolicy(ctx, d); publicInGroup {
 		rows = [][]choice{
-			{{lblReportGroupDoc, "group-report-doc", d.Task}, {lblRetest, "group-retest", d.Task}, {lblNewTest, "group-new", ""}},
-			{{lblReportDM, "group-report", d.Task}},
+			{{lblReportGroupDoc, "group-report-doc", d.Task}, {lblReportDM, "group-report", d.Task}},
+			{{lblRetest, "group-retest", d.Task}},
 		}
 	} else {
 		rows = [][]choice{
 			{{lblReportDM, "group-report", d.Task}, {lblPublishGroupDoc, "group-publish-doc", d.Task}},
-			{{lblRetest, "group-retest", d.Task}, {lblNewTest, "group-new", ""}},
+			{{lblRetest, "group-retest", d.Task}},
 		}
 	}
 	if terminal {
 		diag, diagnostic := b.taskDiagnostic(ctx, d.Actor, d.TG, d.Task)
 		if diagnostic {
-			for i, row := range rows {
-				rows[i] = slices.DeleteFunc(row, func(c choice) bool { return c.command == "group-retest" })
+			filtered := make([][]choice, 0, len(rows))
+			for _, row := range rows {
+				row = slices.DeleteFunc(row, func(c choice) bool { return c.command == "group-retest" })
+				if len(row) > 0 {
+					filtered = append(filtered, row)
+				}
 			}
+			rows = filtered
 		}
 		if len(diag) > 0 {
-			last := len(rows) - 1
-			rows[last] = append(rows[last], diag...)
+			if last := len(rows) - 1; last >= 0 && len(rows[last])+len(diag) <= 2 {
+				rows[last] = append(rows[last], diag...)
+			} else {
+				rows = append(rows, diag)
+			}
 		}
 	}
 	keys, err := b.keys(ctx, s, rows)
@@ -1203,21 +1215,39 @@ func reportCaption(l lang, r control.TaskResult, p report.PNGPage, units ...stri
 		text += "\n" + highlights
 	}
 	if r.State.Terminal() {
-		var facts []string
-		if r.StartedAt != nil && !r.GeneratedAt.Before(*r.StartedAt) {
-			facts = append(facts, trf(l, "测试 %s", r.GeneratedAt.Sub(*r.StartedAt).Round(time.Millisecond).String()))
-		}
-		if !r.CreatedAt.IsZero() && !r.GeneratedAt.Before(r.CreatedAt) {
-			facts = append(facts, trf(l, "总计 %s", r.GeneratedAt.Sub(r.CreatedAt).Round(time.Millisecond).String()))
-		}
-		if len(facts) > 0 {
-			text += "\n" + strings.Join(facts, " · ")
+		var meta []string
+		hasRun := r.StartedAt != nil && !r.GeneratedAt.Before(*r.StartedAt)
+		hasTotal := !r.CreatedAt.IsZero() && !r.GeneratedAt.Before(r.CreatedAt)
+		if hasRun {
+			run := r.GeneratedAt.Sub(*r.StartedAt)
+			meta = append(meta, trf(l, "用时 %s", formatCaptionDuration(run)))
+			if hasTotal {
+				total := r.GeneratedAt.Sub(r.CreatedAt)
+				if total-run > 2*time.Second {
+					meta = append(meta, trf(l, "总计 %s", formatCaptionDuration(total)))
+				}
+			}
+		} else if hasTotal {
+			meta = append(meta, trf(l, "用时 %s", formatCaptionDuration(r.GeneratedAt.Sub(r.CreatedAt))))
 		}
 		if extra := reportMetricHighlights(l, r); extra != "" {
-			text += "\n" + extra
+			meta = append(meta, extra)
+		}
+		if len(meta) > 0 {
+			text += "\n" + strings.Join(meta, " · ")
 		}
 	}
 	return text
+}
+
+func formatCaptionDuration(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	if d < time.Minute {
+		return fmt.Sprintf("%.1fs", d.Seconds())
+	}
+	return d.Round(100 * time.Millisecond).String()
 }
 
 func reportMetricHighlights(l lang, r control.TaskResult) string {

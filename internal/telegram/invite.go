@@ -891,8 +891,9 @@ func (b *Bot) renderGroupInviteCardWithPage(ctx context.Context, ln launch, inv 
 	quotaText := esc(b.inviteQuotaDisplay(ctx, lg, ln.Chat, ln.GroupID))
 	modeText := esc(b.inviteModeDisplay(lg, inv))
 	deadline := time.Unix(inv.Expires, 0).Local().Format("15:04")
-	sponsorLine := fact(lg, "发起人", userMention(ln.TGID, inv.SponsorName))
-	recipientLine := fact(lg, "受邀人", b.inviteRecipientDisplay(lg, ln, inv))
+	sponsorMention := userMention(ln.TGID, inv.SponsorName)
+	recipientText := b.inviteRecipientDisplay(lg, ln, inv)
+	memberLine := fact(lg, "成员", sponsorMention+" → "+recipientText)
 
 	sess := &session{Actor: ln.Actor, TGID: ln.TGID, ChatID: ln.Chat, ThreadID: ln.Thread, lang: lg}
 	var filterLine string
@@ -906,8 +907,7 @@ func (b *Bot) renderGroupInviteCardWithPage(ctx context.Context, ln launch, inv 
 
 	case inviteStateCanceled:
 		lines := []string{
-			sponsorLine,
-			recipientLine,
+			memberLine,
 			fact(lg, "方案", presetText),
 			fact(lg, "状态", esc(tr(lg, "已由发起人取消"))),
 		}
@@ -917,8 +917,7 @@ func (b *Bot) renderGroupInviteCardWithPage(ctx context.Context, ln launch, inv 
 
 	case inviteStateExpired:
 		lines := []string{
-			sponsorLine,
-			recipientLine,
+			memberLine,
 			fact(lg, "方案", presetText),
 			fact(lg, "状态", esc(tr(lg, "已超过 15 分钟有效期"))),
 		}
@@ -929,14 +928,12 @@ func (b *Bot) renderGroupInviteCardWithPage(ctx context.Context, ln launch, inv 
 	case inviteStatePendingConfirm:
 		inviteeMention := userMention(inv.ClaimedBy, inv.ClaimedName)
 		if inv.ClaimedBy == 0 {
-			inviteeMention = b.inviteRecipientDisplay(lg, ln, inv)
+			inviteeMention = recipientText
 		}
 		lines := []string{
-			sponsorLine,
-			fact(lg, "受邀人", inviteeMention),
-			fact(lg, "已提交", esc(trf(lg, "%d 个有效节点", inv.DraftNodes))),
-			fact(lg, "方案", presetText),
-			fact(lg, "后端", backendsText),
+			fact(lg, "成员", sponsorMention+" → "+inviteeMention),
+			fact(lg, "节点", esc(trf(lg, "%d 个有效节点", inv.DraftNodes))),
+			fact(lg, "配置", presetText+" · "+backendsText),
 			fact(lg, "额度", quotaText),
 		}
 		text := hb(trf(lg, "⏳ 已接收 %d 个节点，等待发起人确认", inv.DraftNodes)) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>"
@@ -956,10 +953,8 @@ func (b *Bot) renderGroupInviteCardWithPage(ctx context.Context, ln launch, inv 
 		// been selected on this invite yet, present a 1-step backend picker first.
 		if len(inv.Backends) == 0 && needsManualBackendPick(cat) {
 			lines := []string{
-				sponsorLine,
-				recipientLine,
-				fact(lg, "方案", presetText),
-				fact(lg, "额度", quotaText),
+				memberLine,
+				fact(lg, "配置", presetText+" · "+quotaText),
 			}
 			if filterLine != "" {
 				lines = append(lines, filterLine)
@@ -969,9 +964,9 @@ func (b *Bot) renderGroupInviteCardWithPage(ctx context.Context, ln launch, inv 
 			if totalPages > 1 {
 				lines = append(lines, fact(lg, "在线后端", trf(lg, "%d 个 · 第 %d/%d 页", len(online), curPage+1, totalPages)))
 			}
-			hint := tr(lg, "本群有多个在线测速后端，请发起人先点选本次使用的后端：")
+			hint := tr(lg, "请发起人先点选本次测速后端：")
 			if len(cat.DefaultBackendsPinned) > 0 {
-				hint = tr(lg, "⚠️ 本群默认测速后端当前离线，请发起人先点选在线后端：")
+				hint = tr(lg, "⚠️ 本群默认测速后端离线，请先点选在线后端：")
 			}
 			text := hb(tr(lg, "🖥 请先选择测速后端")) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>\n" + hint
 			var rows [][]choice
@@ -1009,18 +1004,15 @@ func (b *Bot) renderGroupInviteCardWithPage(ctx context.Context, ln launch, inv 
 			title = tr(lg, "✍️ 开放邀请 · 填写中")
 		}
 		lines := []string{
-			sponsorLine,
-			recipientLine,
-			fact(lg, "方案", presetText),
-			fact(lg, "后端", backendsText),
+			memberLine,
+			fact(lg, "配置", presetText+" · "+backendsText),
 			fact(lg, "额度", quotaText),
 			fact(lg, "模式", modeText+" · "+trf(lg, "%s 截止", esc(deadline))),
 		}
 		if filterLine != "" {
 			lines = append(lines, filterLine)
 		}
-		text := hb(title) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>\n" +
-			tr(lg, "请通过下方入口提交节点。仅发起人可调整或取消邀请。")
+		text := hb(title) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>"
 
 		var keys keyboard
 		dmURL := "https://t.me/" + name + "?start=invite_" + inv.ID
@@ -1792,30 +1784,8 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		}
 		return b.syncGroupInviteCard(ctx, updated, latest, lg)
 
-	case "inv-toggle-pick":
-		inv.AllowPick = !inv.AllowPick
-		if err := b.updateInviteConfig(ctx, inv); err != nil {
-			return err
-		}
-		b.dropInviteDraft(ctx, ln.Actor, inv.ID, inv.DraftID)
-		if inv.AllowPick {
-			_ = b.answer(ctx, q.ID, tr(lg, "✅ 已允许受邀人自选方案与检测项"))
-		} else {
-			_ = b.answer(ctx, q.ID, tr(lg, "🔒 已锁定方案，受邀人不可更改"))
-		}
-		return b.syncGroupInviteCard(ctx, ln, inv, lg)
-
-	case "inv-toggle-confirm":
-		inv.RequireConfirm = !inv.RequireConfirm
-		if err := b.updateInviteConfig(ctx, inv); err != nil {
-			return err
-		}
-		b.dropInviteDraft(ctx, ln.Actor, inv.ID, inv.DraftID)
-		b.answerAsync(ctx, q.ID)
-		return b.syncGroupInviteCard(ctx, ln, inv, lg)
-
-	case "inv-toggle-group-report":
-		_ = b.answer(ctx, q.ID, tr(lg, "ℹ️ 群内出图已由群内测试策略统一控制"))
+	case "inv-toggle-pick", "inv-toggle-confirm", "inv-toggle-group-report":
+		_ = b.answer(ctx, q.ID, tr(lg, "ℹ️ 该项已简化，请直接在当前卡片操作"))
 		return b.syncGroupInviteCard(ctx, ln, inv, lg)
 	}
 	return toast("⌛ 未知操作")
@@ -2727,21 +2697,17 @@ func (b *Bot) inviteGuidanceCard(ctx context.Context, actor string, tg int64, ln
 		groupTitle = ln.GroupID
 	}
 	lines := []string{
-		fact(lg, "来源群", esc(groupTitle)),
-		fact(lg, "发起人", esc(inv.SponsorName)),
-		fact(lg, "额度", esc(b.inviteQuotaDisplay(ctx, lg, ln.Chat, ln.GroupID))),
-		fact(lg, "方案", esc(b.invitePresetDisplay(lg, inv))),
-		fact(lg, "后端", esc(backendNamesSummary(cat, inv.Backends))),
-		fact(lg, "模式", esc(b.inviteModeDisplay(lg, inv))),
-		fact(lg, "有效期", esc(trf(lg, "约 %d 分钟（截止 %s）", remainMin, deadline))),
-		fact(lg, "隐私", esc(tr(lg, "原始订阅仅用于本次解析，绝不发往群聊"))),
+		fact(lg, "来源", esc(groupTitle)+" · "+esc(inv.SponsorName)),
+		fact(lg, "配置", esc(b.invitePresetDisplay(lg, inv))+" · "+esc(backendNamesSummary(cat, inv.Backends))),
+		fact(lg, "归属", esc(b.inviteQuotaDisplay(ctx, lg, ln.Chat, ln.GroupID))+" · "+esc(b.inviteModeDisplay(lg, inv))),
+		fact(lg, "有效", esc(trf(lg, "约 %d 分钟（%s 截止）", remainMin, deadline))+" · "+esc(tr(lg, "订阅仅用于解析，绝不发往群聊"))),
 	}
 	if sponsorSess, sErr := b.loadSession(ctx, ln.Actor, ln.TGID, ln.ID); sErr == nil && !sponsorSess.Filter.Empty() {
-		lines = append(lines, fact(lg, "预设筛选", filterSummary(lg, sponsorSess.Filter)))
+		lines = append(lines, fact(lg, "筛选", filterSummary(lg, sponsorSess.Filter)))
 	}
-	prompt := tr(lg, "请直接发送订阅链接、分享链接或 Clash/Mihomo YAML 配置文件，解析通过后将直接开测。")
+	prompt := tr(lg, "请直接发送订阅链接、分享链接或 YAML 文件，解析后直接开测。")
 	if inv.RequireConfirm {
-		prompt = tr(lg, "请直接发送订阅链接、分享链接或 Clash/Mihomo YAML 配置文件，解析通过后将提交给发起人确认。")
+		prompt = tr(lg, "请直接发送订阅链接、分享链接或 YAML 文件，解析后提交发起人确认。")
 	}
 	text := hb(tr(lg, "📨 受邀提交节点")) + "\n<blockquote>" + strings.Join(lines, "\n") + "</blockquote>\n" + prompt
 
@@ -2754,8 +2720,14 @@ func (b *Bot) inviteGuidanceCard(ctx context.Context, actor string, tg int64, ln
 	var rows [][]choice
 	if inv.AllowPick {
 		rows = append(rows, []choice{{lblPresets, "inv-dm-presets", inv.ID}, {lblPickItems, "inv-dm-items", inv.ID}})
+		if availableDiagnostics(cat, inv.Backends) {
+			rows = append(rows, []choice{diagnosticAction{Invite: inv.actionValue(), Slot: "invite_" + inv.ID}.button(lblDiagnostic, "diag-open"), {lblAbandonInvite, "inv-dm-abandon", inv.actionValue()}})
+		} else {
+			rows = append(rows, []choice{{lblAbandonInvite, "inv-dm-abandon", inv.actionValue()}})
+		}
+	} else {
+		rows = append(rows, []choice{{lblAbandonInvite, "inv-dm-abandon", inv.actionValue()}})
 	}
-	rows = append(rows, []choice{{lblAbandonInvite, "inv-dm-abandon", inv.actionValue()}})
 	dmSess := &session{Actor: actor, TGID: tg, ChatID: tg, Key: "invite_" + inv.ID, lang: lg}
 	btnKeys, err := b.keys(ctx, dmSess, rows)
 	if err != nil {
@@ -3391,13 +3363,6 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 		text, keys, err := b.renderInviteItemsCategories(ctx, dmSess, inv.ID, cat, selected, "inv-dm-item-cat", lblBack, "inv-dm-back", lg)
 		if err != nil {
 			return err
-		}
-		if availableDiagnostics(cat, inv.Backends) {
-			diag, err := b.keys(ctx, dmSess, [][]choice{{diagnosticAction{Invite: inv.actionValue(), Slot: "invite_" + inv.ID}.button(lblDiagnostic, "diag-open")}})
-			if err != nil {
-				return err
-			}
-			keys = insertBeforeNav(keys, diag[0])
 		}
 		return b.edit(ctx, tg, q.Message.MessageID, text, keys)
 
