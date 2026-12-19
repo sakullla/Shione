@@ -325,14 +325,31 @@ func TestEmbeddedWebBundleAndLegacyDBUpgradeEndToEnd(t *testing.T) {
 		Targets: latencyTargets(target),
 	}
 
-	// Phase 1: Initialize DB with user preferences and group allocation, then close.
+	// Phase 1: Initialize DB with legacy 4-threshold user/instance report preferences
+	// and a legacy group allocation (no report_prefs), then close.
 	firstApp, err := Start(ctx, cfg)
 	if err != nil {
 		t.Fatalf("first start: %v", err)
 	}
+	if _, err := firstApp.Controller().SaveReportDefaults(ctx, "root", model.ReportPreferences{
+		Theme:             model.ReportThemePaper,
+		Style:             model.ReportStyleModern,
+		ColorPreset:       model.ColorPresetDefault,
+		LatencyThresholds: []int{60, 150, 300, 500},
+		SpeedThresholds:   []float64{10, 50, 150, 500},
+		Brand:             "LegacyInst",
+	}); err != nil {
+		t.Fatalf("save legacy report defaults: %v", err)
+	}
 	if _, err := firstApp.Controller().SaveUserPreferences(ctx, "alice", control.UserPreferences{
 		DefaultItems:    []string{engine.ItemTCPPing},
 		DefaultBackends: []string{firstApp.Config().Backend.ID},
+		ReportPrefs: model.ReportPreferences{
+			Theme:             model.ReportThemeDark,
+			ColorPreset:       model.ColorPresetVivid,
+			LatencyThresholds: []int{50, 120, 260, 450},
+			SpeedThresholds:   []float64{8, 40, 160, 400},
+		},
 	}); err != nil {
 		t.Fatalf("save prefs: %v", err)
 	}
@@ -389,14 +406,19 @@ PRAGMA user_version = 8;`); err != nil {
 		t.Fatalf("upgraded user_version = %d err=%v, want >= 10", postVer, err)
 	}
 
-	// Verify preserved user preferences and group allocation after DB upgrade.
+	// Verify preserved legacy 4-threshold user/instance preferences and legacy group (nil report_prefs) after DB upgrade.
+	instDefaults, err := app.Controller().LoadStoredReportDefaults(ctx)
+	if err != nil || instDefaults.Brand != "LegacyInst" || len(instDefaults.LatencyThresholds) != 4 || len(instDefaults.SpeedThresholds) != 4 {
+		t.Fatalf("legacy report defaults lost after DB upgrade: %+v err=%v", instDefaults, err)
+	}
 	prefs, err := app.Controller().GetUserPreferences(ctx, "alice")
-	if err != nil || len(prefs.DefaultItems) != 1 || prefs.DefaultItems[0] != engine.ItemTCPPing {
+	if err != nil || len(prefs.DefaultItems) != 1 || prefs.DefaultItems[0] != engine.ItemTCPPing ||
+		prefs.ReportPrefs.Theme != model.ReportThemeDark || len(prefs.ReportPrefs.LatencyThresholds) != 4 || len(prefs.ReportPrefs.SpeedThresholds) != 4 {
 		t.Fatalf("user preferences lost after DB upgrade: %+v err=%v", prefs, err)
 	}
 	groups, err := app.Controller().Groups(ctx, "root")
-	if err != nil || len(groups) != 1 || groups[0].ID != "-100777" || groups[0].Name != "Legacy Upgraded Group" {
-		t.Fatalf("group allocation lost after DB upgrade: %+v err=%v", groups, err)
+	if err != nil || len(groups) != 1 || groups[0].ID != "-100777" || groups[0].Name != "Legacy Upgraded Group" || groups[0].Policy.ReportPrefs != nil {
+		t.Fatalf("group allocation lost or mutated after DB upgrade: %+v err=%v", groups, err)
 	}
 
 	// Verify live embedded Web SPA bundle served by standalone binary.
@@ -455,13 +477,13 @@ PRAGMA user_version = 8;`); err != nil {
 			t.Fatalf("served CSS missing Clear Sky Prism token %q", tok)
 		}
 	}
-	for _, feat := range []string{"/v1/telegram/invites/", "返回测速", "平均延迟", "通过率"} {
+	for _, feat := range []string{"/v1/telegram/invites/", "返回测速", "平均延迟", "通过率", "latency_color", "speed_color", "scale_tiers", "实时视觉预览", "启用群独立外观"} {
 		if !strings.Contains(combinedJS.String(), feat) {
 			t.Fatalf("served JS missing expected feature %q", feat)
 		}
 	}
 
-	// Verify upgraded instance immediately runs a direct test end-to-end.
+	// Verify upgraded instance immediately runs a direct test end-to-end and renders PNG using legacy 4-threshold prefs.
 	var created model.TaskStatus
 	if code := postJSON(t, httpClient, app.ControlURL()+"/v1/tasks", "alice-token", control.SubmitRequest{
 		Direct: true,
@@ -476,5 +498,19 @@ PRAGMA user_version = 8;`); err != nil {
 	})
 	if final.State != model.TaskCompleted {
 		t.Fatalf("upgraded DB task state = %s failure=%+v", final.State, final.Failure)
+	}
+	pngReq, err := http.NewRequest(http.MethodGet, app.ControlURL()+"/v1/tasks/"+created.TaskID+"/report.png?scale=1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pngReq.Header.Set("Authorization", "Bearer alice-token")
+	pngResp, err := httpClient.Do(pngReq)
+	if err != nil {
+		t.Fatalf("GET upgraded legacy-prefs report.png: %v", err)
+	}
+	pngBody, _ := io.ReadAll(pngResp.Body)
+	_ = pngResp.Body.Close()
+	if pngResp.StatusCode != http.StatusOK || !bytes.HasPrefix(pngBody, []byte{0x89, 'P', 'N', 'G'}) {
+		t.Fatalf("upgraded legacy-prefs report.png failed: status=%d len=%d", pngResp.StatusCode, len(pngBody))
 	}
 }

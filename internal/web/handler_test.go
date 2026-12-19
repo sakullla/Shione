@@ -621,6 +621,22 @@ func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 		"reverse_targets",
 		"compat_reverse",
 		"miaospeed",
+		"latency_color",
+		"speed_color",
+		"scale_tiers",
+		"group_report_prefs",
+		"潮汐标准",
+		"经典热力",
+		"深海单色",
+		"高对比度",
+		"延迟单一色谱",
+		"速度单一色谱",
+		"7 档标准",
+		"9 档精细",
+		"实时视觉预览",
+		"report-visual-preview",
+		"启用群独立外观",
+		"群报告外观配置",
 	} {
 		if !strings.Contains(js, req) {
 			t.Errorf("compiled JS bundle missing expected feature/endpoint %q", req)
@@ -992,25 +1008,29 @@ func TestWebHandlerDirectLaunchProbesAndReportCustomization(t *testing.T) {
 		t.Fatalf("customized report PNG failed: code=%d type=%q len=%d", code, hdr.Get("Content-Type"), len(pngBytes))
 	}
 	for _, theme := range []string{"ocean", "paper"} {
-		themedPath := fmt.Sprintf("/v1/reports/%d/image.png?scale=1&theme=%s", created.ReportNumber, theme)
+		themedPath := fmt.Sprintf("/v1/reports/%d/image.png?scale=1&theme=%s&latency_color=emerald&speed_color=rose&scale_tiers=9", created.ReportNumber, theme)
 		code, hdr, pngBytes = do("GET", themedPath, nil, "")
 		if code != http.StatusOK || hdr.Get("Content-Type") != "image/png" || !bytes.HasPrefix(pngBytes, []byte{0x89, 'P', 'N', 'G'}) {
 			t.Fatalf("report PNG theme=%s failed: code=%d type=%q len=%d", theme, code, hdr.Get("Content-Type"), len(pngBytes))
 		}
 	}
 
-	// 4. Save and retrieve cross-device preferences including report_prefs.
+	// 4. Save and retrieve cross-device preferences including report_prefs (mono colors & 9-tier).
 	code, _, body = do("PUT", "/v1/preferences", map[string]any{
 		"last_items": []string{"latency.tcp"},
 		"report_prefs": map[string]any{
-			"scale":   2,
-			"theme":   "dark",
-			"brand":   "MyLab",
-			"sort_by": "latency_asc",
-			"mask_ip": true,
+			"scale":         2,
+			"theme":         "dark",
+			"brand":         "MyLab",
+			"sort_by":       "latency_asc",
+			"mask_ip":       true,
+			"color_preset":  "vivid",
+			"latency_color": "emerald",
+			"speed_color":   "rose",
+			"scale_tiers":   9,
 		},
 	}, me.CSRF)
-	if code != http.StatusOK || !bytes.Contains(body, []byte(`"MyLab"`)) {
+	if code != http.StatusOK || !bytes.Contains(body, []byte(`"MyLab"`)) || !bytes.Contains(body, []byte(`"latency_color":"emerald"`)) || !bytes.Contains(body, []byte(`"speed_color":"rose"`)) || !bytes.Contains(body, []byte(`"scale_tiers":9`)) {
 		t.Fatalf("save preferences failed: %d %s", code, body)
 	}
 
@@ -1044,14 +1064,20 @@ func TestWebHandlerDirectLaunchProbesAndReportCustomization(t *testing.T) {
 		t.Fatalf("create custom probe failed: %d %s", code, body)
 	}
 	code, _, body = do("PUT", "/v1/admin/settings/report", map[string]any{
-		"scale":        2,
-		"theme":        "dark",
-		"brand":        "ShioneQA",
-		"sort_by":      "unlocks_desc",
-		"hide_columns": []string{"protocol"},
-		"mask_ip":      true,
+		"scale":              2,
+		"theme":              "dark",
+		"brand":              "ShioneQA",
+		"sort_by":            "unlocks_desc",
+		"hide_columns":       []string{"protocol"},
+		"mask_ip":            true,
+		"color_preset":       "ocean_grad",
+		"latency_color":      "teal",
+		"speed_color":        "violet",
+		"scale_tiers":        9,
+		"latency_thresholds": []int{20, 40, 70, 110, 160, 240, 350, 500},
+		"speed_thresholds":   []float64{8, 16, 40, 80, 200, 400, 800, 1600},
 	}, me.CSRF)
-	if code != http.StatusOK || !bytes.Contains(body, []byte(`"ShioneQA"`)) {
+	if code != http.StatusOK || !bytes.Contains(body, []byte(`"ShioneQA"`)) || !bytes.Contains(body, []byte(`"latency_color":"teal"`)) || !bytes.Contains(body, []byte(`"scale_tiers":9`)) {
 		t.Fatalf("save report defaults failed: %d %s", code, body)
 	}
 
@@ -1345,9 +1371,28 @@ func TestAdminOverhaulEndpointsAndFieldPreservation(t *testing.T) {
 		"direct_image":     true,
 		"default_items":    []string{"latency.tcp"},
 		"default_backends": []string{"local-fixture"},
+		"report_prefs": map[string]any{
+			"theme":         "ocean",
+			"style":         "classic",
+			"color_preset":  "vivid",
+			"latency_color": "emerald",
+			"speed_color":   "rose",
+			"scale_tiers":   9,
+		},
 	}, me.CSRF)
-	if code != http.StatusOK || !bytes.Contains(body, []byte(`"direct_image":true`)) || !bytes.Contains(body, []byte(`"max_concurrency":3`)) || !bytes.Contains(body, []byte(`"default_items":["latency.tcp"]`)) || !bytes.Contains(body, []byte(`"default_backends":["local-fixture"]`)) {
+	if code != http.StatusOK || !bytes.Contains(body, []byte(`"direct_image":true`)) || !bytes.Contains(body, []byte(`"max_concurrency":3`)) || !bytes.Contains(body, []byte(`"default_items":["latency.tcp"]`)) || !bytes.Contains(body, []byte(`"default_backends":["local-fixture"]`)) || !bytes.Contains(body, []byte(`"latency_color":"emerald"`)) || !bytes.Contains(body, []byte(`"scale_tiers":9`)) {
 		t.Fatalf("save group policy failed: %d %s", code, body)
+	}
+	code, _ = do("PUT", "/v1/groups/-100999/policy", map[string]any{
+		"enabled":  true,
+		"backends": []string{"local-fixture"},
+		"limits":   map[string]any{"tasks": 20, "download_bytes": 1048576, "upload_bytes": 1048576},
+		"report_prefs": map[string]any{
+			"latency_color": "invalid_chip",
+		},
+	}, me.CSRF)
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid report_prefs on group policy, got %d", code)
 	}
 
 	// 3b. Personal space default_items & default_backends round-trip on PUT /v1/preferences.

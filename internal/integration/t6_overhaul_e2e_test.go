@@ -3,6 +3,7 @@ package integration
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"image/png"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -820,4 +822,350 @@ func TestTelegramMultiBackendGroupConcurrencyAndAlbumDeliveryEndToEnd(t *testing
 	if albumPhotos < 2 {
 		t.Fatalf("expected >= 2 crisp album PNG photos for 45-node auto-paged report, got %d (total items=%d)", albumPhotos, len(delivered))
 	}
+}
+
+// TestColorSystemGroupAppearanceSharesAndLegacyCompatEndToEnd verifies the
+// report color system end-to-end across standalone HTTP API, SQLite persistence,
+// group/personal precedence, monochrome OKLCH overrides, 7/9-tier switching,
+// read-only share isolation, and legacy preference backward compatibility.
+func TestColorSystemGroupAppearanceSharesAndLegacyCompatEndToEnd(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	proxy := newTestSocks5(t)
+	target := newTestTarget(t)
+
+	app, err := Start(ctx, Config{
+		Role:    RoleStandalone,
+		DataDir: dataDir,
+		Control: Control{
+			Listen:       "127.0.0.1:0",
+			Admins:       []string{"root"},
+			AutoDispatch: boolPtr(true),
+			APIAuth: APIAuth{
+				Mode: "bearer",
+				Tokens: map[string]string{
+					"root-token":   "root",
+					"alice-token":  "6001",
+					"member-token": "6002",
+				},
+			},
+		},
+		Users: []User{
+			{ID: "6001", Name: "AliceAdmin", Grant: true},
+			{ID: "6002", Name: "BobMember", Grant: true},
+		},
+		Targets: latencyTargets(target),
+		Backends: []Backend{
+			{ID: "edge-local", Name: "Edge Local", Kind: string(model.BackendLocal), State: string(model.BackendOnline), MaxConcurrentNodes: 4},
+		},
+	})
+	if err != nil {
+		t.Fatalf("start standalone app: %v", err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+
+	const groupA = "-100951"
+	const groupB = "-100952"
+
+	// 6001 is group admin of both groups; 6002 is non-admin member only.
+	app.Controller().SetGroupMemberVerifier(func(_ context.Context, groupID, tg string) (control.GroupMembership, error) {
+		if groupID != groupA && groupID != groupB {
+			return control.GroupMembership{}, nil
+		}
+		if tg == "6001" {
+			return control.GroupMembership{Member: true, Admin: true}, nil
+		}
+		if tg == "6002" {
+			return control.GroupMembership{Member: true, Admin: false}, nil
+		}
+		return control.GroupMembership{}, nil
+	})
+
+	for _, g := range []struct {
+		id   string
+		name string
+	}{
+		{groupA, "Color Group A"},
+		{groupB, "Color Group B"},
+	} {
+		if _, err := app.Controller().AllocateGroup(ctx, "root", control.GroupAllocation{
+			ID:       g.id,
+			Name:     g.name,
+			Enabled:  true,
+			Backends: []string{"edge-local"},
+			Limits:   control.GroupLimits{Tasks: 20, DownloadBytes: -1, UploadBytes: -1},
+		}); err != nil {
+			t.Fatalf("allocate %s: %v", g.id, err)
+		}
+	}
+
+	base := app.ControlURL()
+	client := &http.Client{Timeout: 30 * time.Second}
+
+	// 1. Instance defaults: paper + modern + default + 7 tiers.
+	if code := putJSON(t, client, base+"/v1/admin/settings/report", "root-token", model.ReportPreferences{
+		Theme:            model.ReportThemePaper,
+		Style:            model.ReportStyleModern,
+		ColorPreset:      model.ColorPresetDefault,
+		ScaleTiers:       model.ScaleTiersStandard,
+		Brand:            "InstColorBrand",
+		WatermarkEnabled: boolPtr(true),
+		WatermarkText:    "InstWM",
+		WatermarkOpacity: 12,
+	}, nil); code != http.StatusOK {
+		t.Fatalf("PUT /v1/admin/settings/report status = %d", code)
+	}
+
+	// 2. Non-admin member (6002) cannot configure Group A report_prefs -> 403.
+	if code := putJSON(t, client, base+"/v1/groups/"+groupA+"/policy", "member-token", control.GroupPolicy{
+		Enabled:          true,
+		Backends:         []string{"edge-local"},
+		Limits:           control.GroupLimits{Tasks: 20, DownloadBytes: -1, UploadBytes: -1},
+		AllowPublicShare: true,
+		ReportPrefs: &model.ReportPreferences{
+			Theme:        model.ReportThemeDark,
+			LatencyColor: model.MonoColorEmerald,
+		},
+	}, nil); code != http.StatusForbidden {
+		t.Fatalf("non-admin PUT group A report_prefs status = %d, want 403", code)
+	}
+
+	// 3. Group admin (6001) configures Group A with independent dark + classic + mono emerald/rose + 9 tiers + watermark.
+	if code := putJSON(t, client, base+"/v1/groups/"+groupA+"/policy", "alice-token", control.GroupPolicy{
+		Enabled:          true,
+		Backends:         []string{"edge-local"},
+		Limits:           control.GroupLimits{Tasks: 20, DownloadBytes: -1, UploadBytes: -1},
+		AllowPublicShare: true,
+		ReportPrefs: &model.ReportPreferences{
+			Theme:            model.ReportThemeDark,
+			Style:            model.ReportStyleClassic,
+			SpeedUnit:        model.SpeedUnitMbps,
+			ColorPreset:      model.ColorPresetVivid,
+			LatencyColor:     model.MonoColorEmerald,
+			SpeedColor:       model.MonoColorRose,
+			ScaleTiers:       model.ScaleTiersFine,
+			MaskIP:           boolPtr(false),
+			WatermarkEnabled: boolPtr(true),
+			WatermarkText:    "GroupA-WM",
+			WatermarkOpacity: 16,
+		},
+	}, nil); code != http.StatusOK {
+		t.Fatalf("PUT group A policy with report_prefs status = %d", code)
+	}
+	// Group B enables public share but leaves report_prefs nil (inherits instance default).
+	if code := putJSON(t, client, base+"/v1/groups/"+groupB+"/policy", "alice-token", control.GroupPolicy{
+		Enabled:          true,
+		Backends:         []string{"edge-local"},
+		Limits:           control.GroupLimits{Tasks: 20, DownloadBytes: -1, UploadBytes: -1},
+		AllowPublicShare: true,
+	}, nil); code != http.StatusOK {
+		t.Fatalf("PUT group B policy status = %d", code)
+	}
+
+	// Invalid group appearance payload is rejected with 400 and does not clobber saved config.
+	if code := putJSON(t, client, base+"/v1/groups/"+groupA+"/policy", "alice-token", control.GroupPolicy{
+		Enabled:          true,
+		Backends:         []string{"edge-local"},
+		Limits:           control.GroupLimits{Tasks: 20, DownloadBytes: -1, UploadBytes: -1},
+		AllowPublicShare: true,
+		ReportPrefs: &model.ReportPreferences{
+			ScaleTiers:        5,
+			LatencyThresholds: []int{300, 100},
+		},
+	}, nil); code != http.StatusBadRequest {
+		t.Fatalf("invalid group A report_prefs status = %d, want 400", code)
+	}
+
+	// Alice sets distinct personal preferences (ocean + minimal + mono sky/violet + 9 tiers).
+	if code := putJSON(t, client, base+"/v1/preferences", "alice-token", control.UserPreferences{
+		ReportPrefs: model.ReportPreferences{
+			Theme:        model.ReportThemeOcean,
+			Style:        model.ReportStyleMinimal,
+			LatencyColor: model.MonoColorSky,
+			SpeedColor:   model.MonoColorViolet,
+			ScaleTiers:   model.ScaleTiersFine,
+			Brand:        "AlicePersonal",
+		},
+	}, nil); code != http.StatusOK {
+		t.Fatalf("PUT /v1/preferences status = %d", code)
+	}
+
+	// 4. Verify catalog surfaces group_report_prefs strictly per group space.
+	var catA, catB, catP control.CatalogView
+	if code := getJSON(t, client, base+"/v1/catalog?group_id="+groupA, "alice-token", &catA); code != http.StatusOK {
+		t.Fatalf("GET catalog group A = %d", code)
+	}
+	if catA.GroupReportPrefs == nil || catA.GroupReportPrefs.Theme != model.ReportThemeDark ||
+		catA.GroupReportPrefs.LatencyColor != model.MonoColorEmerald || catA.GroupReportPrefs.SpeedColor != model.MonoColorRose ||
+		catA.GroupReportPrefs.ScaleTiers != model.ScaleTiersFine {
+		t.Fatalf("catalog group A group_report_prefs = %+v", catA.GroupReportPrefs)
+	}
+	if code := getJSON(t, client, base+"/v1/catalog?group_id="+groupB, "alice-token", &catB); code != http.StatusOK {
+		t.Fatalf("GET catalog group B = %d", code)
+	}
+	if catB.GroupReportPrefs != nil {
+		t.Fatalf("catalog group B group_report_prefs = %+v, want nil", catB.GroupReportPrefs)
+	}
+	if code := getJSON(t, client, base+"/v1/catalog", "alice-token", &catP); code != http.StatusOK {
+		t.Fatalf("GET catalog personal = %d", code)
+	}
+	if catP.GroupReportPrefs != nil {
+		t.Fatalf("catalog personal group_report_prefs = %+v, want nil", catP.GroupReportPrefs)
+	}
+
+	// 5. Run real tasks in Group A, Group B, and Personal space and compare rendered PNGs.
+	runTask := func(groupID string) model.TaskStatus {
+		t.Helper()
+		var created model.TaskStatus
+		if code := postJSON(t, client, base+"/v1/tasks", "alice-token", control.SubmitRequest{
+			Direct:   true,
+			GroupID:  groupID,
+			Backends: []string{"edge-local"},
+			Input:    control.InputRequest{Kind: model.InputNativeYAML, Value: workingOnlyYAML(proxy.Port())},
+			Items:    []string{engine.ItemTCPPing, engine.ItemDownload},
+		}, &created); code != http.StatusCreated {
+			t.Fatalf("submit task (group=%q) status = %d", groupID, code)
+		}
+		var st model.TaskStatus
+		waitFor(t, 30*time.Second, "task completed", func() bool {
+			return getJSON(t, client, base+"/v1/tasks/"+created.TaskID, "alice-token", &st) == http.StatusOK && st.State.Terminal()
+		})
+		if st.State != model.TaskCompleted {
+			t.Fatalf("task %s (group=%q) state = %s failure=%+v", created.TaskID, groupID, st.State, st.Failure)
+		}
+		return st
+	}
+
+	taskA := runTask(groupA)
+	taskB := runTask(groupB)
+	taskP := runTask("")
+
+	fetchPNG := func(route, token string) []byte {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, base+route, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", route, err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status=%d body=%s", route, resp.StatusCode, raw)
+		}
+		if _, err := png.DecodeConfig(bytes.NewReader(raw)); err != nil {
+			t.Fatalf("GET %s invalid PNG: %v", route, err)
+		}
+		return raw
+	}
+
+	pngA := fetchPNG("/v1/tasks/"+taskA.TaskID+"/report.png?scale=1", "alice-token")
+	pngB := fetchPNG("/v1/tasks/"+taskB.TaskID+"/report.png?scale=1", "alice-token")
+	pngP := fetchPNG("/v1/tasks/"+taskP.TaskID+"/report.png?scale=1", "alice-token")
+	pngAOverride := fetchPNG("/v1/tasks/"+taskA.TaskID+"/report.png?scale=1&latency_color=amber&speed_color=teal&scale_tiers=7", "alice-token")
+	pngAFollow := fetchPNG("/v1/tasks/"+taskA.TaskID+"/report.png?scale=1&latency_color=follow&speed_color=follow&scale_tiers=9", "alice-token")
+
+	if bytes.Equal(pngA, pngB) {
+		t.Fatal("Group A PNG (independent dark/mono/9T) should differ from Group B PNG (instance paper/7T)")
+	}
+	if bytes.Equal(pngA, pngP) {
+		t.Fatal("Group A PNG should differ from Alice personal PNG (ocean/minimal)")
+	}
+	if bytes.Equal(pngB, pngP) {
+		t.Fatal("Group B PNG (instance default) should not inherit Alice personal PNG")
+	}
+	if bytes.Equal(pngA, pngAOverride) {
+		t.Fatal("query ?latency_color=amber&speed_color=teal&scale_tiers=7 did not override Group A PNG")
+	}
+	if bytes.Equal(pngA, pngAFollow) {
+		t.Fatal("query ?latency_color=follow&speed_color=follow did not override Group A mono chips")
+	}
+
+	// 6. Read-only share isolation:
+	//    - Group A share reflects Group A theme/mono/9T while enforcing mask_ip=true
+	//    - Visitor query attempts to disable mask_ip or tamper watermark are ignored
+	//    - Group A share PNG differs from Group B share PNG
+	var shareA, shareB control.TaskShare
+	if code := postJSON(t, client, base+"/v1/tasks/"+taskA.TaskID+"/shares", "alice-token", control.CreateShareRequest{TTL: "24h"}, &shareA); code != http.StatusCreated {
+		t.Fatalf("create Group A share status = %d", code)
+	}
+	if code := postJSON(t, client, base+"/v1/tasks/"+taskB.TaskID+"/shares", "alice-token", control.CreateShareRequest{TTL: "24h"}, &shareB); code != http.StatusCreated {
+		t.Fatalf("create Group B share status = %d", code)
+	}
+
+	var svA, svB control.SharedTaskView
+	if code := getJSON(t, client, base+"/v1/shares/"+shareA.Token, "", &svA); code != http.StatusOK {
+		t.Fatalf("GET share A view status = %d", code)
+	}
+	if svA.ReportPrefs.Theme != model.ReportThemeDark ||
+		svA.ReportPrefs.LatencyColor != model.MonoColorEmerald ||
+		svA.ReportPrefs.SpeedColor != model.MonoColorRose ||
+		svA.ReportPrefs.ScaleTiers != model.ScaleTiersFine ||
+		svA.ReportPrefs.MaskIP == nil || !*svA.ReportPrefs.MaskIP {
+		t.Fatalf("share A ReportPrefs unexpected: %+v", svA.ReportPrefs)
+	}
+	if code := getJSON(t, client, base+"/v1/shares/"+shareB.Token, "", &svB); code != http.StatusOK {
+		t.Fatalf("GET share B view status = %d", code)
+	}
+	if svB.ReportPrefs.Theme != model.ReportThemePaper || svB.ReportPrefs.ScaleTiers != model.ScaleTiersStandard {
+		t.Fatalf("share B ReportPrefs = %+v, want instance paper/7T", svB.ReportPrefs)
+	}
+
+	sharePNGA := fetchPNG("/v1/shares/"+shareA.Token+"/report.png", "")
+	sharePNGATampered := fetchPNG("/v1/shares/"+shareA.Token+"/report.png?mask_ip=false&watermark_enabled=false&watermark_text=HACKED&watermark_opacity=1", "")
+	sharePNGB := fetchPNG("/v1/shares/"+shareB.Token+"/report.png", "")
+	if !bytes.Equal(sharePNGA, sharePNGATampered) {
+		t.Fatal("anonymous read-only share allowed tampering with mask_ip or watermark")
+	}
+	if bytes.Equal(sharePNGA, sharePNGB) {
+		t.Fatal("Group A share PNG should differ from Group B share PNG")
+	}
+
+	// 7. Disabling Group A independent appearance immediately falls back to instance defaults.
+	if code := putJSON(t, client, base+"/v1/groups/"+groupA+"/policy", "alice-token", control.GroupPolicy{
+		Enabled:          true,
+		Backends:         []string{"edge-local"},
+		Limits:           control.GroupLimits{Tasks: 20, DownloadBytes: -1, UploadBytes: -1},
+		AllowPublicShare: true,
+		ReportPrefs:      nil,
+	}, nil); code != http.StatusOK {
+		t.Fatalf("disable group A report_prefs status = %d", code)
+	}
+	catA = control.CatalogView{}
+	if code := getJSON(t, client, base+"/v1/catalog?group_id="+groupA, "alice-token", &catA); code != http.StatusOK || catA.GroupReportPrefs != nil {
+		t.Fatalf("catalog group A after disable: code=%d prefs=%+v, want nil", code, catA.GroupReportPrefs)
+	}
+	pngAFallback := fetchPNG("/v1/tasks/"+taskA.TaskID+"/report.png?scale=1", "alice-token")
+	if bytes.Equal(pngA, pngAFallback) {
+		t.Fatal("Group A PNG did not revert to instance defaults after disabling group report_prefs")
+	}
+
+	// 8. Legacy + corrupt preference compatibility directly from SQLite storage:
+	//    corrupt enum/threshold fields are sanitized cleanly while valid legacy 4-threshold prefs keep working.
+	rawDB, err := sql.Open("sqlite", filepath.Join(dataDir, "tideecho.db"))
+	if err != nil {
+		t.Fatalf("open sqlite for legacy/corrupt prefs test: %v", err)
+	}
+	defer rawDB.Close()
+	legacyCorruptPrefs := `{"report_prefs":{"theme":"paper","color_preset":"legacy_broken","latency_color":"neon","speed_color":"bad","scale_tiers":13,"latency_thresholds":[60,150,300,500],"speed_thresholds":[10,50,150,500],"brand":"LegacySafe"}}`
+	if _, err := rawDB.ExecContext(ctx, "UPDATE user_preferences SET prefs_json=? WHERE user_id=?", legacyCorruptPrefs, "6001"); err != nil {
+		t.Fatalf("inject legacy/corrupt user_preferences: %v", err)
+	}
+	var gotPrefs control.UserPreferences
+	if code := getJSON(t, client, base+"/v1/preferences", "alice-token", &gotPrefs); code != http.StatusOK {
+		t.Fatalf("GET /v1/preferences with legacy/corrupt payload status = %d", code)
+	}
+	if gotPrefs.ReportPrefs.Brand != "LegacySafe" ||
+		gotPrefs.ReportPrefs.LatencyColor != "" || gotPrefs.ReportPrefs.SpeedColor != "" ||
+		gotPrefs.ReportPrefs.ScaleTiers != 0 || gotPrefs.ReportPrefs.ColorPreset != "" ||
+		!slices.Equal(gotPrefs.ReportPrefs.LatencyThresholds, []int{60, 150, 300, 500}) ||
+		!slices.Equal(gotPrefs.ReportPrefs.SpeedThresholds, []float64{10, 50, 150, 500}) {
+		t.Fatalf("sanitized legacy/corrupt user preferences unexpected: %+v", gotPrefs.ReportPrefs)
+	}
+	_ = fetchPNG("/v1/tasks/"+taskP.TaskID+"/report.png?scale=1", "alice-token")
 }

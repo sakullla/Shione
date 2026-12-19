@@ -291,6 +291,13 @@ func TestGroupMiniAppGuestInviteEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.Policy.PrivateDetails = true
+	g.Policy.ReportPrefs = &model.ReportPreferences{
+		Theme:        model.ReportThemeDark,
+		Style:        model.ReportStyleClassic,
+		LatencyColor: model.MonoColorEmerald,
+		SpeedColor:   model.MonoColorRose,
+		ScaleTiers:   model.ScaleTiersFine,
+	}
 	if _, err := app.Controller().ConfigureGroup(ctx, "root", gid, g.Policy); err != nil {
 		t.Fatal(err)
 	}
@@ -379,14 +386,22 @@ func TestGroupMiniAppGuestInviteEndToEnd(t *testing.T) {
 		t.Fatalf("guest /v1/backends = %d, want 403", code)
 	}
 
-	// Guest fetches invite context, previews, and submits via /v1/telegram/invites/*.
+	// Guest fetches invite context (including effective group report_prefs), previews, and submits via /v1/telegram/invites/*.
 	var invCtx struct {
-		ID        string `json:"id"`
-		CanSubmit bool   `json:"can_submit"`
-		GroupID   string `json:"group_id"`
+		ID          string                  `json:"id"`
+		CanSubmit   bool                    `json:"can_submit"`
+		GroupID     string                  `json:"group_id"`
+		ReportPrefs model.ReportPreferences `json:"report_prefs"`
 	}
 	if code := doJSON("GET", "/v1/telegram/invites/"+inviteID, nil, &invCtx); code != http.StatusOK || !invCtx.CanSubmit || invCtx.GroupID != gid {
 		t.Fatalf("GET invite = %d ctx=%+v", code, invCtx)
+	}
+	if invCtx.ReportPrefs.Theme != model.ReportThemeDark ||
+		invCtx.ReportPrefs.Style != model.ReportStyleClassic ||
+		invCtx.ReportPrefs.LatencyColor != model.MonoColorEmerald ||
+		invCtx.ReportPrefs.SpeedColor != model.MonoColorRose ||
+		invCtx.ReportPrefs.ScaleTiers != model.ScaleTiersFine {
+		t.Fatalf("GET invite report_prefs = %+v, want group dark/classic/emerald/rose/9", invCtx.ReportPrefs)
 	}
 
 	var prev control.Preview
@@ -423,9 +438,23 @@ func TestGroupMiniAppGuestInviteEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pngRes.Body.Close()
-	if pngRes.StatusCode != http.StatusOK || pngRes.Header.Get("Content-Type") != "image/png" {
-		t.Fatalf("GET invite report.png = %d ct=%q", pngRes.StatusCode, pngRes.Header.Get("Content-Type"))
+	invitePNG, _ := io.ReadAll(pngRes.Body)
+	pngRes.Body.Close()
+	if pngRes.StatusCode != http.StatusOK || pngRes.Header.Get("Content-Type") != "image/png" || !bytes.HasPrefix(invitePNG, []byte{0x89, 'P', 'N', 'G'}) {
+		t.Fatalf("GET invite report.png = %d ct=%q len=%d", pngRes.StatusCode, pngRes.Header.Get("Content-Type"), len(invitePNG))
+	}
+	overrideReq, _ := http.NewRequest("GET", app.ControlURL()+"/v1/telegram/invites/"+inviteID+"/report.png?scale=1&latency_color=sky&speed_color=teal&scale_tiers=7", nil)
+	overrideRes, err := client.Do(overrideReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	overridePNG, _ := io.ReadAll(overrideRes.Body)
+	overrideRes.Body.Close()
+	if overrideRes.StatusCode != http.StatusOK || overrideRes.Header.Get("Content-Type") != "image/png" || !bytes.HasPrefix(overridePNG, []byte{0x89, 'P', 'N', 'G'}) {
+		t.Fatalf("GET invite overridden report.png = %d ct=%q len=%d", overrideRes.StatusCode, overrideRes.Header.Get("Content-Type"), len(overridePNG))
+	}
+	if bytes.Equal(invitePNG, overridePNG) {
+		t.Fatal("invite report.png query override (latency_color/speed_color/scale_tiers) did not change rendered PNG")
 	}
 
 	// Guest STILL has zero personal testing access after completing the invite!
