@@ -7,7 +7,7 @@ import {
   canSelectInviteBackends,
   extractPreviewFromSubmitError,
   reconcileInviteSelection,
-  restoredInviteDraft, restoredDraftBody, restoredDraftBlock,
+  restoredInviteDraft, restoredDraftBody, restoredDraftBlock, canRetryRestoredDraft, restoredDraftKey,
   shouldResyncInviteOnError,
   type InviteSyncContextLike,
 } from "./inviteSync.ts";
@@ -467,10 +467,29 @@ describe("resume a saved invite without re-importing the source", () => {
   });
   it("rejects stale, unauthorized, incomplete or already submitted drafts", () => {
     assert.equal(restoredInviteDraft(invite, "other"),null);
-    for (const overrides of [{role:"sponsor"},{state:"pending_confirm"},{state:"submitted"},{can_submit:false},{allow_pick:false},
+    for (const overrides of [{role:"sponsor",can_submit:false},{state:"pending_confirm"},{state:"submitted"},{can_submit:false},{allow_pick:false},
       {draft_revision:3},{draft_id:"wrong"},{draft_nodes:2},{diagnostic:"mtr_exit" as const},
       {draft_preview:undefined},{draft_preview:{...d,filtered:0}},{draft_preview:{...d,selected_backends:[]}}]) {
       assert.equal(restoredInviteDraft({...invite,...overrides},"i"),null);
+    }
+  });
+  it("accepts the sponsor only with a live self-claimed preview", () => {
+    const self = {...invite,role:"sponsor"};
+    assert.equal(restoredInviteDraft(self,"i"),d);
+    assert.equal(restoredInviteDraft({...self,can_submit:false},"i"),null);
+    assert.equal(restoredInviteDraft({...self,draft_preview:undefined},"i"),null);
+    const ordinary = {...d, params:{},selection:{offered:[],selected:["latency.tcp"]}};
+    assert.equal(restoredInviteDraft({...self,diagnostic:undefined,draft_preview:ordinary},"i"),ordinary);
+  });
+  it("allows manual retry only after rechecking an unchanged, live submission", () => {
+    const key = restoredDraftKey(d);
+    assert.equal(canRetryRestoredDraft(invite,"i",key,1000),true);
+    assert.equal(canRetryRestoredDraft(null,"i",key,1000),false);
+    assert.equal(canRetryRestoredDraft(invite,"other",key,1000),false);
+    assert.equal(canRetryRestoredDraft(invite,"i",key,Date.parse(invite.expires_at)),false);
+    for (const overrides of [{state:"submitted"},{state:"pending_confirm"},{can_submit:false},
+      {draft_revision:4,draft_preview:{...d,revision:4}}, {draft_preview:{...d,restrictions:["quota"]}}]) {
+      assert.equal(canRetryRestoredDraft({...invite,...overrides},"i",key,1000),false);
     }
   });
   it("blocks expired claims, revoked backends, changed targets and restricted previews", () => {

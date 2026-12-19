@@ -366,7 +366,8 @@ export function shouldResyncInviteOnError(
 // source or resubmit current form defaults when continuing on another device.
 export function restoredInviteDraft(invite: InviteContext | null, id: string): PreviewResponse | null {
   const draft = invite?.draft_preview;
-  if (!invite?.can_submit || invite.role !== "invitee" || invite.id !== id || !["open", "claimed"].includes(invite.state) ||
+  // A sponsor can be the verified claimant of their own invitation.
+  if (!invite?.can_submit || invite.id !== id || !["open", "claimed"].includes(invite.state) ||
       !draft?.draft_id || draft.draft_id !== invite.draft_id ||
       !Number.isInteger(draft.revision) || draft.revision < 1 || draft.revision !== invite.draft_revision ||
       !(draft.filtered > 0) || (invite.draft_nodes != null && invite.draft_nodes !== draft.filtered) ||
@@ -405,4 +406,15 @@ export function restoredDraftBody(draft: PreviewResponse) {
     backends: [...draft.selected_backends],
     ...(mode ? { diagnostic: mode } : {}),
   };
+}
+
+// Clear an uncertain submission only after a fresh GET confirms that exact
+// draft is still available. A successful check never submits a task.
+export function restoredDraftKey(draft: PreviewResponse) {
+  return JSON.stringify([draft.draft_id, draft.revision]);
+}
+
+export function canRetryRestoredDraft(fresh: InviteContext | null, id: string, key: string, now: number) {
+  const draft = restoredInviteDraft(fresh, id);
+  return Boolean(fresh && draft && restoredDraftKey(draft) === key && !restoredDraftBlock(fresh, draft, now));
 }

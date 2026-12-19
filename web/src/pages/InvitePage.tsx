@@ -43,6 +43,8 @@ import {
   canSelectInviteBackends,
   extractPreviewFromSubmitError,
   reconcileInviteSelection,
+  canRetryRestoredDraft,
+  restoredDraftKey,
   restoredDraftBlock,
   restoredDraftBody,
   restoredInviteDraft,
@@ -209,7 +211,8 @@ function InviteSession({
   const [previewConfigKey, setPreviewConfigKey] = useState("");
   const [previewing, setPreviewing] = useState(false);
   const [replaceDraft, setReplaceDraft] = useState(false);
-  const [rejectedDraft, setRejectedDraft] = useState("");
+  const [rejectedDraft, setRejectedDraft] = useState<{ key: string; uncertain: boolean } | null>(null);
+  const refreshingRef = useRef(false);
   const inviteRequest = useRef(0);
   const [previewError, setPreviewError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -279,6 +282,10 @@ function InviteSession({
             serverOffsetRef.current = parsed - Date.now();
           }
         }
+        const now = Date.now() + serverOffsetRef.current;
+        setRejectedDraft(previous =>
+          previous?.uncertain && canRetryRestoredDraft(data, cleanId, previous.key, now) ? null : previous
+        );
         expiredReloadedRef.current = false;
         setInvite(data);
         setLoadError(null);
@@ -886,7 +893,8 @@ function InviteSession({
   }
 
   async function refreshInviteConfig() {
-    if (refreshingInvite || submitting || releasing) return;
+    if (refreshingRef.current || submittingRef.current || releasingRef.current) return;
+    refreshingRef.current = true;
     previewSeqRef.current += 1;
     previewLock.current = null;
     setPreviewing(false);
@@ -901,6 +909,7 @@ function InviteSession({
         toast(t("已同步最新邀请配置。"), "ok");
       }
     } finally {
+      refreshingRef.current = false;
       setRefreshingInvite(false);
     }
   }
@@ -1208,10 +1217,12 @@ function InviteSession({
 
   const restored = !replaceDraft && !inputText && !preview
     ? restoredInviteDraft(invite, cleanId) : null;
-  const restoredKey = restored ? JSON.stringify([restored.draft_id, restored.revision]) : "";
+  const restoredKey = restored ? restoredDraftKey(restored) : "";
   const restoredError = restored && invite
-    ? rejectedDraft === restoredKey
-      ? t("这份草稿无法再次提交，请刷新邀请或更换输入。")
+    ? rejectedDraft?.key === restoredKey
+      ? rejectedDraft.uncertain
+        ? t("提交结果尚未确认，请刷新邀请后再试。")
+        : t("这份草稿无法再次提交，请刷新邀请或更换输入。")
       : restoredDraftBlock(invite, restored, syncedNowMs)
     : "";
   const effectiveMode = restored ? restored.params?.diagnostic || "" : diagnostic;
@@ -1305,7 +1316,9 @@ function InviteSession({
   }
 
   async function sendSubmission(submitBody: Record<string, unknown>, draftNodes?: number) {
-    if (!invite?.can_submit || submittingRef.current || releasingRef.current) return;
+    if (!invite?.can_submit || submittingRef.current || releasingRef.current || refreshingRef.current) return;
+    // Do not let a GET started before this POST restore the old action.
+    inviteRequest.current++;
     const reqConfigKey = currentConfigKey;
     // Invalidate any in-flight preview callback before starting atomic submit
     previewSeqRef.current += 1;
@@ -1364,9 +1377,18 @@ function InviteSession({
         });
         setInvite(null);
       } else if (restored) {
-        setRejectedDraft(restoredKey);
-        setPreviewError(err instanceof Error ? err.message : t("提交失败，请重试。"));
-        await loadInvite({ silent: true });
+        const uncertain = err instanceof ApiError && (err.status === 0 || err.status >= 500 || err.status === 429);
+        setRejectedDraft({ key: restoredKey, uncertain });
+        setPreviewError(uncertain ? t("上次提交结果未知，正在核对邀请状态。")
+          : err instanceof Error ? err.message : t("提交失败，请重试。"));
+        const fresh = await loadInvite({ silent: true });
+        if (uncertain && !unmountedRef.current) {
+          if (canRetryRestoredDraft(fresh, cleanId, restoredKey, Date.now() + serverOffsetRef.current)) {
+            setPreviewError(t("已确认草稿仍可提交，请手动重试。"));
+          } else {
+            setPreviewError(fresh ? "" : t("提交结果尚未确认，请刷新邀请后再试。"));
+          }
+        }
       } else if (err instanceof ApiError && (err.status === 0 || err.status === 504)) {
         setPreviewError(t("上次提交结果未知，正在核对邀请状态。"));
         await loadInvite({ silent: true });
@@ -1448,6 +1470,7 @@ function InviteSession({
     previewSeqRef.current += 1;
     previewLock.current = null;
     setPreviewing(false);
+    inviteRequest.current++;
     releasingRef.current = true;
     setReleasing(true);
     try {
@@ -2465,7 +2488,7 @@ function InviteSession({
             actions={
               <button
                 type="button"
-                disabled={refreshingInvite}
+                disabled={refreshingInvite || submitting || releasing}
                 onClick={refreshInviteConfig}
                 className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
               >

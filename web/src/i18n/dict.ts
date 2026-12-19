@@ -148,6 +148,8 @@ export const EN_DICT: Record<string, string> = {
   "邀请或领取时间已过，请刷新邀请。": "The invitation or claim expired. Refresh this invitation.",
   "原测速后端不可用，请刷新邀请或更换输入。": "The original backend is unavailable. Refresh this invitation or replace the input.",
   "这份草稿无法再次提交，请刷新邀请或更换输入。": "This draft cannot be submitted again. Refresh the invitation or replace the input.",
+  "提交结果尚未确认，请刷新邀请后再试。": "Submission status is unknown. Refresh the invitation before retrying.",
+  "已确认草稿仍可提交，请手动重试。": "The draft is still available. You can submit it again.",
   "继续上次的草稿": "Resume your saved draft",
   "将按以下条件提交已保存的节点，无需重新粘贴订阅。": "Submit the saved nodes with these settings. No need to paste your subscription again.",
   "预计流量": "Estimated transfer",
