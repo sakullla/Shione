@@ -6,11 +6,9 @@ import {
   Clock,
   Database,
   Globe,
-  HardDrive,
   Radio,
   Server,
   Shield,
-  Sparkles,
 } from "lucide-react";
 import { t } from "@/i18n";
 import { formatDateTime, retentionLabel } from "@/lib/format";
@@ -197,12 +195,8 @@ export function AdminOverview({
 
       {/* Getting Started Checklist */}
       <Card
-        title={
-          <span className="inline-flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-[var(--brand)]" />
-            {t("开箱检查清单")}
-          </span>
-        }
+        noPadding
+        title={t("开箱检查清单")}
         subtitle={t(
           "已完成 {0}/{1} 项核心准备，缺失项可一键直达配置。",
           completedSteps,
@@ -210,15 +204,15 @@ export function AdminOverview({
         )}
         actions={
           <div className="flex items-center gap-2.5 text-xs tabular-nums">
-            <div className="h-2 w-24 overflow-hidden rounded-full bg-[var(--surface-2)]">
+            <div className="h-1.5 w-20 overflow-hidden rounded-full bg-[var(--surface-2)]">
               <div
                 className="h-full rounded-full transition-[width] duration-300"
                 style={{
                   width: `${checklistPct}%`,
-                  background:
+                  backgroundColor:
                     completedSteps === checklist.length
                       ? "var(--ok)"
-                      : "linear-gradient(90deg, var(--brand), var(--brand-2))",
+                      : "var(--brand)",
                 }}
               />
             </div>
@@ -228,22 +222,16 @@ export function AdminOverview({
           </div>
         }
       >
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="divide-y divide-[var(--line)]">
           {checklist.map((item) => (
             <div
               key={item.id}
-              className={`flex flex-col justify-between gap-3.5 rounded-2xl border p-4 transition-all ${
-                item.ok
-                  ? "border-[var(--line)] bg-[var(--surface-2)]/35 hover:border-[var(--line-strong)]"
-                  : "border-[var(--warn-line)] bg-[var(--warn-soft)]/35"
-              }`}
+              className="flex flex-col justify-between gap-3 px-5 py-3.5 sm:flex-row sm:items-center sm:px-6"
             >
-              <div className="flex items-start gap-3">
+              <div className="flex min-w-0 flex-1 items-start gap-3">
                 <span
-                  className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-xl ${
-                    item.ok
-                      ? "bg-[var(--ok-soft)] text-[var(--ok)]"
-                      : "bg-[var(--warn-soft)] text-[var(--warn)]"
+                  className={`mt-0.5 shrink-0 ${
+                    item.ok ? "text-[var(--ok)]" : "text-[var(--warn)]"
                   }`}
                 >
                   {item.ok ? (
@@ -256,12 +244,12 @@ export function AdminOverview({
                   <div className="text-[13.5px] font-semibold text-[var(--ink)]">
                     {item.title}
                   </div>
-                  <p className="mt-1 break-words text-xs leading-relaxed text-[var(--muted)]">
+                  <p className="mt-0.5 break-words text-xs leading-relaxed text-[var(--muted)]">
                     {item.desc}
                   </p>
                 </div>
               </div>
-              <div className="flex justify-end">
+              <div className="flex shrink-0 justify-end">
                 <button
                   type="button"
                   onClick={() => navigateTo(item.target)}
@@ -279,12 +267,7 @@ export function AdminOverview({
       {/* Retention Details & Geo DB Status */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         <Card
-          title={
-            <span className="inline-flex items-center gap-2">
-              <HardDrive className="h-4 w-4 text-[var(--brand)]" />
-              {t("留存与清理状态")}
-            </span>
-          }
+          title={t("留存与清理状态")}
           actions={
             <button
               type="button"
@@ -297,13 +280,13 @@ export function AdminOverview({
           }
         >
           <dl className="grid grid-cols-2 gap-3 text-xs">
-            <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3.5 py-2.5">
+            <div className="rounded-lg bg-[var(--surface-2)]/45 px-3 py-2.5">
               <dt className="text-[11px] text-[var(--muted)]">{t("留存周期")}</dt>
               <dd className="mt-1 font-semibold text-[var(--ink)]">
                 {retentionLabel(retention?.days ?? 7)}
               </dd>
             </div>
-            <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3.5 py-2.5">
+            <div className="rounded-lg bg-[var(--surface-2)]/45 px-3 py-2.5">
               <dt className="text-[11px] text-[var(--muted)]">
                 {t("落盘 / 内存临时")}
               </dt>
@@ -311,7 +294,7 @@ export function AdminOverview({
                 {storedTasks} / {ephemeralTasks}
               </dd>
             </div>
-            <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3.5 py-2.5">
+            <div className="rounded-lg bg-[var(--surface-2)]/45 px-3 py-2.5">
               <dt className="text-[11px] text-[var(--muted)]">
                 {t("最早落盘记录")}
               </dt>
@@ -321,7 +304,7 @@ export function AdminOverview({
                   : "—"}
               </dd>
             </div>
-            <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3.5 py-2.5">
+            <div className="rounded-lg bg-[var(--surface-2)]/45 px-3 py-2.5">
               <dt className="text-[11px] text-[var(--muted)]">
                 {t("最近清理")}
               </dt>
@@ -339,12 +322,7 @@ export function AdminOverview({
         </Card>
 
         <Card
-          title={
-            <span className="inline-flex items-center gap-2">
-              <Database className="h-4 w-4 text-[var(--brand)]" />
-              {t("地理与 ASN 数据库状态")}
-            </span>
-          }
+          title={t("地理与 ASN 数据库状态")}
           actions={
             <Badge dot tone={geoReady ? "ok" : "warn"}>
               {geoLoadedCount}/{geoList.length}
@@ -356,11 +334,11 @@ export function AdminOverview({
               {t("暂无地理数据库状态上报。")}
             </p>
           ) : (
-            <div className="space-y-2.5">
+            <div className="divide-y divide-[var(--line)]">
               {geoList.map((g, i) => (
                 <div
                   key={`${g.kind}-${i}`}
-                  className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3.5 py-3 text-xs"
+                  className="py-2.5 text-xs first:pt-0 last:pb-0"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold uppercase tracking-wide text-[var(--ink)]">
@@ -379,7 +357,7 @@ export function AdminOverview({
                     </div>
                   </div>
                   <div
-                    className={`mt-1.5 truncate font-mono text-[11px] ${
+                    className={`mt-1 truncate font-mono text-[11px] ${
                       g.error && !g.source
                         ? "text-[var(--bad)]"
                         : "text-[var(--muted)]"

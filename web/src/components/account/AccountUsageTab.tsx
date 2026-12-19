@@ -67,10 +67,7 @@ function QuotaProgressRow({
             className="h-full rounded-full transition-[width] duration-300"
             style={{
               width: `${Math.max(m.pct > 0 ? 3 : 0, m.pct)}%`,
-              background:
-                m.tone === "ok"
-                  ? "linear-gradient(90deg, var(--brand), var(--brand-2))"
-                  : m.barColor,
+              backgroundColor: m.tone === "ok" ? "var(--brand)" : m.barColor,
             }}
           />
         )}
@@ -220,10 +217,7 @@ export function AccountUsageTab({
                       className="h-full rounded-full transition-[width] duration-300"
                       style={{
                         width: `${Math.max(m.pct > 0 ? 4 : 0, m.pct)}%`,
-                        background:
-                          m.tone === "ok"
-                            ? "linear-gradient(90deg, var(--brand), var(--brand-2))"
-                            : m.barColor,
+                        backgroundColor: m.tone === "ok" ? "var(--brand)" : m.barColor,
                       }}
                     />
                   )}
@@ -254,7 +248,7 @@ export function AccountUsageTab({
               {usage.backends!.map((b) => (
                 <div
                   key={b.id}
-                  className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-4 transition-colors hover:border-[var(--line-strong)]"
+                  className="rounded-xl bg-[var(--surface-2)]/40 p-4"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="min-w-0 break-words text-sm font-semibold text-[var(--ink)]">

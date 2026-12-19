@@ -784,7 +784,7 @@ export function InviteReportView({
 
       {/* Status & export strip when terminal */}
       {isTaskTerminal && (
-        <div className="card-surface flex flex-wrap items-center justify-between gap-2.5 rounded-2xl px-4 py-3 sm:px-5">
+        <div className="card-surface flex flex-wrap items-center justify-between gap-2.5 rounded-xl px-4 py-2.5 sm:px-5">
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone={statusTone(taskStatus.state)} dot>
               {statusLabel(taskStatus.state)}

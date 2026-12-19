@@ -659,11 +659,11 @@ export function AdminTesting({
             }
           >
             {targetPresetsOpen && (settings.target_presets || []).length > 0 && (
-              <div className="mb-4 grid grid-cols-1 gap-3.5 rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-4 sm:grid-cols-2">
+              <div className="mb-4 grid grid-cols-1 gap-3 rounded-xl bg-[var(--surface-2)]/35 p-3.5 sm:grid-cols-2">
                 {(settings.target_presets || []).map((preset) => (
                   <div
                     key={preset.id}
-                    className="flex flex-col justify-between rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-3.5 text-xs shadow-[var(--shadow-xs)]"
+                    className="flex flex-col justify-between rounded-xl border border-[var(--line)] bg-[var(--surface)] p-3.5 text-xs"
                   >
                     <div>
                       <div className="flex items-center justify-between gap-2">

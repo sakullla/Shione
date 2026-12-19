@@ -12,7 +12,6 @@ import {
   RefreshCw,
   Save,
   SlidersHorizontal,
-  Sparkles,
 } from "lucide-react";
 import { t } from "@/i18n";
 import { ReportThemePicker } from "@/components/ReportThemePicker";
@@ -194,6 +193,9 @@ export function PngStudioPanel({
     (isSingleNode || Boolean(onSavePrefs));
 
   const advancedCustomizedCount =
+    (pngScale !== 2 ? 1 : 0) +
+    (pngSortBy ? 1 : 0) +
+    (pngHideCols.length > 0 ? 1 : 0) +
     (normalizedPreset !== "default" ? 1 : 0) +
     (normalizedLatencyColor !== "follow" ? 1 : 0) +
     (normalizedSpeedColor !== "follow" ? 1 : 0) +
@@ -205,13 +207,8 @@ export function PngStudioPanel({
 
   const controlsBody = (
     <div className="space-y-4 text-xs">
-      {/* Tier 1: Quick Look */}
+      {/* Tier 1: Essential Controls (View, Theme, Style, Speed Unit, Page Size, IP Mask) */}
       <div className="space-y-3">
-        <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
-          <Sparkles className="h-3 w-3 text-[var(--brand)]" />
-          <span>{t("快速外观")}</span>
-        </div>
-
         {hasTopology && onPngViewModeChange && (
           <div className="space-y-1.5 font-medium text-[var(--ink-2)]">
             <span>{t("报告视图")}</span>
@@ -273,71 +270,6 @@ export function PngStudioPanel({
           </div>
         )}
 
-        {showSingleNodeControl && onPngSingleNodeViewChange && (
-          <div className="space-y-1.5 font-medium text-[var(--ink-2)]">
-            <div className="flex items-center justify-between gap-2">
-              <span>{t("单节点视图")}</span>
-              {!isSingleNode && (
-                <span className="text-[10.5px] font-normal text-[var(--muted)]">
-                  {t("单节点任务生效")}
-                </span>
-              )}
-            </div>
-            <SegmentedControl<SingleNodeView>
-              size="sm"
-              fullWidth
-              ariaLabel={t("单节点视图")}
-              value={normalizedSingleView}
-              onChange={onPngSingleNodeViewChange}
-              options={[
-                { value: "card", label: t("详单卡片") },
-                { value: "table", label: t("紧凑表格") },
-              ]}
-            />
-          </div>
-        )}
-      </div>
-
-      {/* Tier 2: Common Controls */}
-      <div className="space-y-3 border-t border-[var(--line)] pt-3.5">
-        <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
-          {t("常用控制")}
-        </div>
-
-        <div className="grid grid-cols-2 gap-2.5">
-          <label className="space-y-1 font-medium text-[var(--ink-2)]">
-            <span>{t("清晰度")}</span>
-            <Select
-              ariaLabel={t("清晰度")}
-              value={pngScale}
-              onChange={(v) => onPngScaleChange(v)}
-              className="py-1.5 text-xs"
-              options={[
-                { value: 2, label: "2x HiDPI" },
-                { value: 1, label: `1x ${t("标准")}` },
-              ]}
-            />
-          </label>
-          <label className="space-y-1 font-medium text-[var(--ink-2)]">
-            <span>{t("节点排序")}</span>
-            <Select
-              ariaLabel={t("节点排序")}
-              value={pngSortBy}
-              onChange={(v) => onPngSortByChange(v)}
-              className="py-1.5 text-xs"
-              options={[
-                { value: "", label: t("跟随任务默认") },
-                { value: "original", label: t("原始顺序") },
-                { value: "latency_asc", label: t("延迟从低到高") },
-                { value: "download_desc", label: t("下载速度从高到低") },
-                { value: "upload_desc", label: t("上传速度从高到低") },
-                { value: "unlocks_desc", label: t("解锁数量从多到少") },
-                { value: "name", label: t("节点名称") },
-              ]}
-            />
-          </label>
-        </div>
-
         {onPngPageSizeChange && pngPageSize !== undefined && (() => {
           const presetSizes = [20, 35, 50, 100];
           const sizes =
@@ -364,36 +296,9 @@ export function PngStudioPanel({
           );
         })()}
 
-        <div>
-          <span className="mb-1.5 block font-medium text-[var(--ink-2)]">
-            {t("隐藏列")}
-          </span>
-          <div className="flex flex-wrap gap-1.5">
-            {HIDEABLE_COLUMNS.map((col) => {
-              const active = pngHideCols.includes(col.id);
-              return (
-                <button
-                  key={col.id}
-                  type="button"
-                  aria-pressed={active}
-                  data-hide-col={col.id}
-                  onClick={() => onToggleHideCol(col.id)}
-                  className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
-                    active
-                      ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                      : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--ink)]"
-                  }`}
-                >
-                  {t(col.label)}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
         <div className="pt-0.5">
           {maskIPLocked ? (
-            <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/50 px-3 py-2 text-[11.5px] text-[var(--muted)]">
+            <div className="rounded-lg bg-[var(--surface-2)]/60 px-3 py-2 text-[11.5px] text-[var(--muted)]">
               {t("只读分享页已强制开启 IP 地址脱敏保护。")}
             </div>
           ) : (
@@ -406,7 +311,7 @@ export function PngStudioPanel({
         </div>
       </div>
 
-      {/* Tier 3: Collapsible Advanced */}
+      {/* Tier 2: Collapsed More Options (Scale, Sort, Columns, Single-Node View, Color Scales, Watermark, Custom Text) */}
       <div className="border-t border-[var(--line)] pt-3">
         <button
           type="button"
@@ -430,22 +335,109 @@ export function PngStudioPanel({
         </button>
 
         {advancedOpen && (
-          <div className="mt-3 space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-3">
+          <div className="mt-3 space-y-3.5 rounded-xl bg-[var(--surface-2)]/40 p-3">
+            <div className="grid grid-cols-2 gap-2.5">
+              <label className="space-y-1 font-medium text-[var(--ink-2)]">
+                <span>{t("清晰度")}</span>
+                <Select
+                  ariaLabel={t("清晰度")}
+                  value={pngScale}
+                  onChange={(v) => onPngScaleChange(v)}
+                  className="py-1.5 text-xs"
+                  options={[
+                    { value: 2, label: "2x HiDPI" },
+                    { value: 1, label: `1x ${t("标准")}` },
+                  ]}
+                />
+              </label>
+              <label className="space-y-1 font-medium text-[var(--ink-2)]">
+                <span>{t("节点排序")}</span>
+                <Select
+                  ariaLabel={t("节点排序")}
+                  value={pngSortBy}
+                  onChange={(v) => onPngSortByChange(v)}
+                  className="py-1.5 text-xs"
+                  options={[
+                    { value: "", label: t("跟随任务默认") },
+                    { value: "original", label: t("原始顺序") },
+                    { value: "latency_asc", label: t("延迟从低到高") },
+                    { value: "download_desc", label: t("下载速度从高到低") },
+                    { value: "upload_desc", label: t("上传速度从高到低") },
+                    { value: "unlocks_desc", label: t("解锁数量从多到少") },
+                    { value: "name", label: t("节点名称") },
+                  ]}
+                />
+              </label>
+            </div>
+
+            {showSingleNodeControl && onPngSingleNodeViewChange && (
+              <div className="space-y-1.5 font-medium text-[var(--ink-2)]">
+                <div className="flex items-center justify-between gap-2">
+                  <span>{t("单节点视图")}</span>
+                  {!isSingleNode && (
+                    <span className="text-[10.5px] font-normal text-[var(--muted)]">
+                      {t("单节点任务生效")}
+                    </span>
+                  )}
+                </div>
+                <SegmentedControl<SingleNodeView>
+                  size="sm"
+                  fullWidth
+                  ariaLabel={t("单节点视图")}
+                  value={normalizedSingleView}
+                  onChange={onPngSingleNodeViewChange}
+                  options={[
+                    { value: "card", label: t("详单卡片") },
+                    { value: "table", label: t("紧凑表格") },
+                  ]}
+                />
+              </div>
+            )}
+
+            <div>
+              <span className="mb-1.5 block font-medium text-[var(--ink-2)]">
+                {t("隐藏列")}
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {HIDEABLE_COLUMNS.map((col) => {
+                  const active = pngHideCols.includes(col.id);
+                  return (
+                    <button
+                      key={col.id}
+                      type="button"
+                      aria-pressed={active}
+                      data-hide-col={col.id}
+                      onClick={() => onToggleHideCol(col.id)}
+                      className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                        active
+                          ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                          : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--ink)]"
+                      }`}
+                    >
+                      {t(col.label)}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {onPngColorPresetChange && (
-              <ReportColorControls
-                mode="studio"
-                theme={pngTheme}
-                style={normalizedStyle}
-                speedUnit={pngSpeedUnit}
-                colorPreset={normalizedPreset}
-                onColorPresetChange={onPngColorPresetChange}
-                latencyColor={normalizedLatencyColor}
-                onLatencyColorChange={onPngLatencyColorChange || (() => {})}
-                speedColor={normalizedSpeedColor}
-                onSpeedColorChange={onPngSpeedColorChange || (() => {})}
-                scaleTiers={normalizedScaleTiers}
-                onScaleTiersChange={onPngScaleTiersChange || (() => {})}
-              />
+              <div className="border-t border-[var(--line)] pt-2.5">
+                <ReportColorControls
+                  mode="studio"
+                  theme={pngTheme}
+                  style={normalizedStyle}
+                  speedUnit={pngSpeedUnit}
+                  colorPreset={normalizedPreset}
+                  onColorPresetChange={onPngColorPresetChange}
+                  latencyColor={normalizedLatencyColor}
+                  onLatencyColorChange={onPngLatencyColorChange || (() => {})}
+                  speedColor={normalizedSpeedColor}
+                  onSpeedColorChange={onPngSpeedColorChange || (() => {})}
+                  scaleTiers={normalizedScaleTiers}
+                  onScaleTiersChange={onPngScaleTiersChange || (() => {})}
+                />
+              </div>
             )}
 
             {!hideWatermarkControls && onPngWatermarkEnabledChange && (

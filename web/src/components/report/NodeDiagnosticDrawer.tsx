@@ -41,7 +41,6 @@ import {
   DEFAULT_SPEED_UNIT,
   extractPeakSpeedMbps,
   formatSpeed,
-  formatSpeedCompact,
   formatSpeedDelta,
   rawValueToMbps,
   type SpeedUnit,
@@ -255,11 +254,13 @@ export function NodeDiagnosticDrawer({
                 </div>
               )}
             </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {row.protocol && (
-                <Badge tone="neutral">{row.protocol.toUpperCase()}</Badge>
-              )}
+            <div className="flex flex-wrap items-center gap-2 text-xs">
               <Badge tone={statusTone}>{statusText}</Badge>
+              {row.protocol && (
+                <span className="font-mono text-[11px] font-medium uppercase text-[var(--muted)]">
+                  {row.protocol}
+                </span>
+              )}
               {Number.isFinite(row.minLatency) && (
                 <LatencyBadge
                   ms={row.minLatency}
@@ -267,34 +268,13 @@ export function NodeDiagnosticDrawer({
                   colorScales={colorScales}
                 />
               )}
-              {row.maxDownload > 0 && (
+              {!Number.isFinite(row.minLatency) && row.maxDownload > 0 && (
                 <SpeedHeatBadge
                   mbps={row.maxDownload}
                   speedUnit={speedUnit}
                   compact
                   colorScales={colorScales}
                 />
-              )}
-              {row.peakDownload > row.maxDownload * 1.05 && (
-                <Badge tone="neutral" className="tabular-nums">
-                  {t("峰值")} {formatSpeedCompact(row.peakDownload, speedUnit)}
-                </Badge>
-              )}
-              {activeBackend && backends.length > 1 && !onSelectBackend && (
-                <Badge tone="brand">
-                  {backendNames?.[activeBackend] || activeBackend}
-                </Badge>
-              )}
-              {onSpeedUnitChange && (downloadMeas || uploadMeas) && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onSpeedUnitChange(speedUnit === "MB/s" ? "Mbps" : "MB/s")
-                  }
-                  className="rounded-full border border-[var(--line)] bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--ink-2)] transition-colors hover:border-[var(--brand-line)] hover:text-[var(--brand-ink)]"
-                >
-                  {speedUnit}
-                </button>
               )}
             </div>
           </div>
@@ -305,29 +285,51 @@ export function NodeDiagnosticDrawer({
     >
       {row && (
         <div className="space-y-4">
-          {/* Quick multi-backend switcher inside drawer */}
-          {backends.length > 1 && onSelectBackend && (
-            <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/50 p-1.5">
-              <span className="px-1.5 text-[11px] font-medium text-[var(--muted)]">
-                {t("测速后端")}
-              </span>
-              {backends.map((bid) => {
-                const active = bid === activeBackend;
-                return (
-                  <button
-                    key={bid}
-                    type="button"
-                    onClick={() => onSelectBackend(bid)}
-                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-all ${
-                      active
-                        ? "border border-[var(--line)] bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)]"
-                        : "border border-transparent text-[var(--muted)] hover:text-[var(--ink)]"
-                    }`}
-                  >
-                    {backendNames?.[bid] || bid}
-                  </button>
-                );
-              })}
+          {/* Quick multi-backend switcher & speed unit control inside drawer body */}
+          {((backends.length > 1 && onSelectBackend) ||
+            (onSpeedUnitChange && (downloadMeas || uploadMeas))) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--surface-2)]/55 px-2.5 py-1.5">
+              {backends.length > 1 && onSelectBackend ? (
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="px-1 text-[11px] font-medium text-[var(--muted)]">
+                    {t("测速后端")}
+                  </span>
+                  {backends.map((bid) => {
+                    const active = bid === activeBackend;
+                    return (
+                      <button
+                        key={bid}
+                        type="button"
+                        onClick={() => onSelectBackend(bid)}
+                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                          active
+                            ? "bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)]"
+                            : "text-[var(--muted)] hover:text-[var(--ink)]"
+                        }`}
+                      >
+                        {backendNames?.[bid] || bid}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <span className="text-[11px] text-[var(--muted)]">
+                  {activeBackend && backends.length > 1
+                    ? backendNames?.[activeBackend] || activeBackend
+                    : t("速度单位")}
+                </span>
+              )}
+              {onSpeedUnitChange && (downloadMeas || uploadMeas) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSpeedUnitChange(speedUnit === "MB/s" ? "Mbps" : "MB/s")
+                  }
+                  className="rounded-md bg-[var(--surface)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--brand-ink)] shadow-[var(--shadow-xs)]"
+                >
+                  {speedUnit}
+                </button>
+              )}
             </div>
           )}
 

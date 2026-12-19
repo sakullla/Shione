@@ -14,7 +14,6 @@ import {
   Edit3,
   Eye,
   EyeOff,
-  Gauge,
   Loader2,
   Network,
   Plus,
@@ -857,53 +856,29 @@ export function AdminBackends({
       </div>
 
       {/* Global Execution & Speed Limits */}
-      <section className="card-surface overflow-hidden rounded-2xl">
+      <section className="card-surface overflow-hidden rounded-xl">
         <button
           type="button"
           onClick={() => setLimitsOpen((v) => !v)}
           aria-expanded={limitsOpen}
-          className="flex w-full flex-wrap items-center justify-between gap-3 px-5 py-3.5 text-left transition-colors hover:bg-[var(--surface-2)]/40 sm:px-6"
+          className="flex w-full flex-wrap items-center justify-between gap-3 px-5 py-3.5 text-left transition-colors hover:bg-[var(--surface-2)]/35 sm:px-6"
         >
-          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-[var(--brand-soft)] text-[var(--brand)]">
-              <Gauge className="h-4 w-4" />
-            </span>
-            <span className="text-[13.5px] font-semibold text-[var(--ink)]">
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-[13.5px] font-semibold text-[var(--ink)]">
               {t("全局执行与测速参数")}
-            </span>
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
-              <Badge tone="neutral">
-                {t("并发上限 {0}", maxConcurrentTasks)}
-              </Badge>
-              <Badge tone="neutral">
-                {t("单次最多 {0} 个测速后端", maxBackends)}
-              </Badge>
-              <Badge tone="neutral">
+            </div>
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-[var(--muted)] tabular-nums">
+              <span>{t("并发上限 {0}", maxConcurrentTasks)}</span>
+              <span>· {t("单次最多 {0} 个测速后端", maxBackends)}</span>
+              <span>
+                ·{" "}
                 {probeIntervalSec > 0
                   ? t("巡检 {0}s", probeIntervalSec)
                   : t("巡检已暂停")}
-              </Badge>
-              <Badge tone="neutral">
-                {t(
-                  "下载 {0}s/{1}T (上限 {2}s/{3}T)",
-                  speedLimits.default_download_seconds || 15,
-                  speedLimits.default_download_threads || 1,
-                  speedLimits.max_download_seconds || "∞",
-                  speedLimits.max_download_threads || "∞"
-                )}
-              </Badge>
-              <Badge tone="neutral">
-                {t(
-                  "上传 {0}s/{1}T (上限 {2}s/{3}T)",
-                  speedLimits.default_upload_seconds || 15,
-                  speedLimits.default_upload_threads || 1,
-                  speedLimits.max_upload_seconds || "∞",
-                  speedLimits.max_upload_threads || "∞"
-                )}
-              </Badge>
+              </span>
             </div>
           </div>
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--surface-2)]/70 px-2.5 py-1 text-xs font-medium text-[var(--brand-ink)]">
+          <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[var(--brand-ink)]">
             {limitsOpen ? t("收起") : t("展开调整")}
             {limitsOpen ? (
               <ChevronUp className="h-3.5 w-3.5" />

@@ -281,11 +281,11 @@ function renderCompareValue(
 }
 
 const UNLOCK_BADGE_TONE: Record<Tone, string> = {
-  ok: "border-[var(--ok-line)] bg-[var(--ok-soft)] text-[var(--ok)]",
-  warn: "border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]",
-  bad: "border-[var(--bad-line)] bg-[var(--bad-soft)] text-[var(--bad)]",
-  info: "border-[var(--info-line)] bg-[var(--info-soft)] text-[var(--info)]",
-  neutral: "border-[var(--line)] bg-[var(--surface-2)]/80 text-[var(--muted)]",
+  ok: "bg-[var(--ok-soft)] text-[var(--ok)]",
+  warn: "bg-[var(--warn-soft)] text-[var(--warn)]",
+  bad: "bg-[var(--bad-soft)] text-[var(--bad)]",
+  info: "bg-[var(--info-soft)] text-[var(--info)]",
+  neutral: "bg-[var(--surface-2)]/75 text-[var(--muted)]",
 };
 
 const UNLOCK_DOT_TONE: Record<Tone, string> = {
@@ -331,13 +331,11 @@ function UnlockBadgeChip({
   const customPillStyle = isDNSUnlock
     ? {
         backgroundColor: chrome.dnsBg,
-        borderColor: chrome.dnsBorder,
         color: chrome.dnsFg,
       }
     : isServiceRestricted
       ? {
           backgroundColor: chrome.restrictedBg,
-          borderColor: chrome.restrictedBorder,
           color: chrome.restrictedFg,
         }
       : undefined;
@@ -350,7 +348,7 @@ function UnlockBadgeChip({
   return (
     <span
       title={titleText}
-      className={`inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-tight ${
+      className={`inline-flex max-w-full items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium leading-tight ${
         customPillStyle ? "" : UNLOCK_BADGE_TONE[cell.tone]
       }`}
       style={customPillStyle}
@@ -639,11 +637,24 @@ export function NodeResultsTable({
   }
 
   const columnToggleItems = useMemo<DropdownMenuItem[]>(() => {
+    const showCategorySection =
+      availableCategories.length > 1 && selectedItems.length > 4;
+    const categoryItems: DropdownMenuItem[] = showCategorySection
+      ? (["all", ...availableCategories] as ColumnCategory[]).map((cat) => ({
+          id: `cat-${cat}`,
+          label: t(CATEGORY_FILTER_LABELS[cat]),
+          active: categoryFilter === cat,
+          onSelect: () => setCategoryFilter(cat),
+        }))
+      : [];
+
     const list: DropdownMenuItem[] = [
+      ...categoryItems,
       {
         id: "col-protocol",
         label: t("协议"),
         active: showProtocolCol,
+        dividerBefore: showCategorySection,
         onSelect: () =>
           setHiddenCols((prev) =>
             prev.includes("__protocol__")
@@ -688,16 +699,21 @@ export function NodeResultsTable({
           ),
       })),
     ];
-    if (hiddenCols.length > 0) {
+    if (hiddenCols.length > 0 || categoryFilter !== "all") {
       list.push({
         id: "col-reset",
         label: t("恢复显示全部列"),
         dividerBefore: true,
-        onSelect: () => setHiddenCols([]),
+        onSelect: () => {
+          setHiddenCols([]);
+          setCategoryFilter("all");
+        },
       });
     }
     return list;
   }, [
+    availableCategories,
+    categoryFilter,
     selectedItems,
     itemLabels,
     hiddenCols,
@@ -874,7 +890,11 @@ export function NodeResultsTable({
               trigger={
                 <>
                   <Columns3 className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">{t("显示列")}</span>
+                  <span className="hidden sm:inline">
+                    {categoryFilter !== "all"
+                      ? t(CATEGORY_FILTER_LABELS[categoryFilter])
+                      : t("显示列")}
+                  </span>
                   {hiddenCols.length > 0 && (
                     <span className="rounded-full bg-[var(--brand-soft)] px-1.5 text-[10px] font-semibold text-[var(--brand-ink)] tabular-nums">
                       -{hiddenCols.length}
@@ -887,38 +907,9 @@ export function NodeResultsTable({
         </div>
       </div>
 
-      {/* Column Category Quick Filter Bar (when table has many columns across categories) */}
-      {!isCompare && availableCategories.length > 1 && selectedItems.length > 4 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--surface-2)]/30 px-4 py-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(["all", ...availableCategories] as ColumnCategory[]).map((cat) => {
-              const active = categoryFilter === cat;
-              return (
-                <button
-                  key={cat}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setCategoryFilter(cat)}
-                  className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                    active
-                      ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                      : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
-                  }`}
-                >
-                  {t(CATEGORY_FILTER_LABELS[cat])}
-                </button>
-              );
-            })}
-          </div>
-          <span className="hidden text-[11px] text-[var(--muted)] md:inline">
-            {t("点击表头可按任意列排序")}
-          </span>
-        </div>
-      )}
-
       {/* Compare Dimension Bar */}
       {isCompare && onCompareMetricChange && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--surface-2)]/35 px-4 py-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--surface-2)]/25 px-4 py-2">
           <div className="max-w-full overflow-x-auto">
             <SegmentedControl<CompareMetric>
               size="sm"
@@ -931,10 +922,6 @@ export function NodeResultsTable({
               }))}
             />
           </div>
-          <span className="hidden items-center gap-1.5 text-[11px] text-[var(--muted)] md:inline-flex">
-            <Award className="h-3.5 w-3.5 text-[var(--ok)]" />
-            {t("每行高亮最优测速后端；点击单元格查看该节点详情")}
-          </span>
         </div>
       )}
 

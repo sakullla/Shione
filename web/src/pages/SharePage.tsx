@@ -12,6 +12,7 @@ import {
   Languages,
   Loader2,
   Moon,
+  MoreHorizontal,
   RefreshCw,
   Shield,
   Sun,
@@ -83,6 +84,7 @@ import {
 import {
   AlertBanner,
   Badge,
+  DropdownMenu,
   EmptyState,
   SegmentedControl,
   Skeleton,
@@ -828,15 +830,9 @@ export function SharePage({ token }: { token: string }) {
                   <h1 className="truncate text-xl font-bold tracking-tight text-[var(--ink)]">
                     {titleText}
                   </h1>
-                  <Badge tone={statusTone(status.state)}>
+                  <Badge tone={statusTone(status.state)} dot={isActive}>
                     {statusLabel(status.state)}
                   </Badge>
-                  {isActive && (
-                    <Badge tone="info">
-                      <Activity className="h-3 w-3 animate-pulse" />
-                      {t("检测中（实时）")}
-                    </Badge>
-                  )}
                 </div>
                 <p className="mt-1 text-xs text-[var(--muted)] tabular-nums">
                   {formatDateTime(status.created_at)}
@@ -854,40 +850,6 @@ export function SharePage({ token }: { token: string }) {
 
               {isTerminal && (
                 <div className="flex flex-wrap items-center gap-2">
-                  {result && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const ok = await copyText(
-                            buildTextSummary(result, status.report_number, activeBackend)
-                          );
-                          toast(
-                            ok ? t("已复制文字摘要。") : t("复制失败"),
-                            ok ? "ok" : "error"
-                          );
-                        }}
-                        className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
-                      >
-                        <Copy className="h-3.5 w-3.5" />
-                        {t("复制摘要")}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          downloadTextFile(
-                            `shione-share-${cleanToken.slice(0, 8)}.csv`,
-                            buildCSV(result, speedUnit),
-                            "text/csv;charset=utf-8"
-                          )
-                        }
-                        className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
-                      >
-                        <FileSpreadsheet className="h-3.5 w-3.5" />
-                        {t("导出 CSV")}
-                      </button>
-                    </>
-                  )}
                   {viewMode !== "png" && (
                     <a
                       aria-disabled={pendingPng} href={pendingPng ? undefined : pngUrl}
@@ -898,6 +860,47 @@ export function SharePage({ token }: { token: string }) {
                       {t("下载 PNG")}
                     </a>
                   )}
+                  {result && (
+                    <DropdownMenu
+                      ariaLabel={t("更多操作")}
+                      align="right"
+                      minWidth={172}
+                      triggerClassName="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
+                      trigger={
+                        <>
+                          <MoreHorizontal className="h-4 w-4" />
+                          <span>{t("更多操作")}</span>
+                        </>
+                      }
+                      items={[
+                        {
+                          id: "share-copy-summary",
+                          label: t("复制摘要"),
+                          icon: <Copy className="h-3.5 w-3.5" />,
+                          onSelect: async () => {
+                            const ok = await copyText(
+                              buildTextSummary(result, status.report_number, activeBackend)
+                            );
+                            toast(
+                              ok ? t("已复制文字摘要。") : t("复制失败"),
+                              ok ? "ok" : "error"
+                            );
+                          },
+                        },
+                        {
+                          id: "share-export-csv",
+                          label: t("导出 CSV"),
+                          icon: <FileSpreadsheet className="h-3.5 w-3.5" />,
+                          onSelect: () =>
+                            downloadTextFile(
+                              `shione-share-${cleanToken.slice(0, 8)}.csv`,
+                              buildCSV(result, speedUnit),
+                              "text/csv;charset=utf-8"
+                            ),
+                        },
+                      ]}
+                    />
+                  )}
                 </div>
               )}
             </div>
@@ -906,11 +909,14 @@ export function SharePage({ token }: { token: string }) {
               <LiveProgressBanner status={status} streamMode={streamMode} />
             )}
 
-            <AlertBanner tone="info">
-              {t(
-                "当前正在查看脱敏只读分享报告：所有 IP 地址、原始节点配置与订阅来源均已自动隐藏。"
-              )}
-            </AlertBanner>
+            <p className="flex items-center gap-1.5 text-xs text-[var(--muted)]">
+              <Shield className="h-3.5 w-3.5 shrink-0 text-[var(--brand-ink)]" />
+              <span>
+                {t(
+                  "当前正在查看脱敏只读分享报告：所有 IP 地址、原始节点配置与订阅来源均已自动隐藏。"
+                )}
+              </span>
+            </p>
 
             {viewMode !== "diagnostic" && (
               <ReportKpiStrip

@@ -2,8 +2,11 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   Check,
+  ChevronDown,
+  ChevronUp,
   Loader2,
   Pin,
+  Plus,
   RotateCcw,
   Save,
   Server,
@@ -44,6 +47,7 @@ export function AccountDefaultsEditor({
     () => [...(catalog?.preferences?.default_backends || [])]
   );
   const [defaultItemSearch, setDefaultItemSearch] = useState("");
+  const [itemsPickerOpen, setItemsPickerOpen] = useState(false);
   const [savingDefaults, setSavingDefaults] = useState(false);
 
   useEffect(() => {
@@ -273,7 +277,7 @@ export function AccountDefaultsEditor({
             items={backendPickerItems}
             selectedIds={defaultBackendsDraft}
             onToggle={toggleDefaultBackend}
-            alwaysShowToolbar
+            compactThreshold={8}
             columns={3}
             maxHeightClass="max-h-60"
             leadingSlot={
@@ -325,16 +329,36 @@ export function AccountDefaultsEditor({
                     )}
               </p>
             </div>
-            {defaultItemsDraft.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {defaultItemsDraft.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setDefaultItemsDraft([])}
+                  className="btn-ghost inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  {t("恢复系统默认")}
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setDefaultItemsDraft([])}
-                className="btn-ghost inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                aria-expanded={itemsPickerOpen}
+                onClick={() => setItemsPickerOpen((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium transition-colors ${
+                  itemsPickerOpen
+                    ? "border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                    : "btn-secondary"
+                }`}
               >
-                <RotateCcw className="h-3.5 w-3.5" />
-                {t("恢复系统默认")}
+                <Plus className="h-3.5 w-3.5" />
+                <span>{t("自选检测项")}</span>
+                {itemsPickerOpen ? (
+                  <ChevronUp className="h-3.5 w-3.5 text-[var(--brand)]" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5 text-[var(--muted)]" />
+                )}
               </button>
-            )}
+            </div>
           </div>
 
           {/* Quick Preset Fill Bar */}
@@ -351,7 +375,7 @@ export function AccountDefaultsEditor({
                   onClick={() =>
                     setDefaultItemsDraft([...(preset.items || [])])
                   }
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--line-strong)] bg-[var(--surface)] px-3 py-1 text-xs font-medium text-[var(--ink-2)] transition-all hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)]/55 hover:text-[var(--brand-ink)]"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--surface)] px-3 py-1 text-xs font-medium text-[var(--ink-2)] transition-colors hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)]/55 hover:text-[var(--brand-ink)]"
                 >
                   <span className="text-[var(--brand)]">
                     {presetIcon(preset.id)}
@@ -373,7 +397,7 @@ export function AccountDefaultsEditor({
                 return (
                   <span
                     key={id}
-                    className="inline-flex items-center gap-1 rounded-full border border-[var(--brand-line)] bg-[var(--brand-soft)]/65 px-2.5 py-0.5 text-xs font-medium text-[var(--brand-ink)]"
+                    className="inline-flex items-center gap-1 rounded-full bg-[var(--brand-soft)]/70 px-2.5 py-0.5 text-xs font-medium text-[var(--brand-ink)]"
                   >
                     <span>{item?.label || id}</span>
                     <button
@@ -394,105 +418,107 @@ export function AccountDefaultsEditor({
             </div>
           )}
 
-          {/* Categorized Checklist */}
-          <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-4">
-            <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[var(--ink)]">
-                {t("勾选默认测试项目")}
-              </span>
-              <SearchInput
-                size="sm"
-                value={defaultItemSearch}
-                onChange={setDefaultItemSearch}
-                placeholder={t("搜索检测项名称或 ID…")}
-                containerClassName="w-full sm:w-64"
-              />
-            </div>
+          {/* Expandable Categorized Checklist */}
+          {itemsPickerOpen && (
+            <div className="rounded-xl bg-[var(--surface-2)]/40 p-4">
+              <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--ink)]">
+                  {t("勾选默认测试项目")}
+                </span>
+                <SearchInput
+                  size="sm"
+                  value={defaultItemSearch}
+                  onChange={setDefaultItemSearch}
+                  placeholder={t("搜索检测项名称或 ID…")}
+                  containerClassName="w-full sm:w-64"
+                />
+              </div>
 
-            <div className="space-y-4">
-              {groupedDefaultItems.map(([cat, list]) => {
-                const enabledList = list.filter((it) => it.enabled);
-                const pickedCount = list.filter((it) =>
-                  defaultItemsDraft.includes(it.id)
-                ).length;
-                return (
-                  <div key={cat}>
-                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
-                        {t(CATEGORY_LABELS[cat] || cat)}{" "}
-                        <span className="font-normal tabular-nums">
-                          ({pickedCount}/{enabledList.length})
+              <div className="space-y-4">
+                {groupedDefaultItems.map(([cat, list]) => {
+                  const enabledList = list.filter((it) => it.enabled);
+                  const pickedCount = list.filter((it) =>
+                    defaultItemsDraft.includes(it.id)
+                  ).length;
+                  return (
+                    <div key={cat}>
+                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                          {t(CATEGORY_LABELS[cat] || cat)}{" "}
+                          <span className="font-normal tabular-nums">
+                            ({pickedCount}/{enabledList.length})
+                          </span>
                         </span>
-                      </span>
-                      <div className="flex items-center gap-2.5 text-[11px]">
-                        {enabledList.length > 0 &&
-                          pickedCount < enabledList.length && (
+                        <div className="flex items-center gap-2.5 text-[11px]">
+                          {enabledList.length > 0 &&
+                            pickedCount < enabledList.length && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDefaultItemsDraft((prev) => {
+                                    const set = new Set(prev);
+                                    for (const it of enabledList) {
+                                      set.add(it.id);
+                                    }
+                                    return Array.from(set);
+                                  })
+                                }
+                                className="font-medium text-[var(--brand-ink)] hover:underline"
+                              >
+                                {t("全选")}
+                              </button>
+                            )}
+                          {pickedCount > 0 && (
                             <button
                               type="button"
-                              onClick={() =>
-                                setDefaultItemsDraft((prev) => {
-                                  const set = new Set(prev);
-                                  for (const it of enabledList) {
-                                    set.add(it.id);
-                                  }
-                                  return Array.from(set);
-                                })
-                              }
-                              className="font-medium text-[var(--brand-ink)] hover:underline"
+                              onClick={() => {
+                                const drop = new Set(list.map((it) => it.id));
+                                setDefaultItemsDraft((prev) =>
+                                  prev.filter((id) => !drop.has(id))
+                                );
+                              }}
+                              className="font-medium text-[var(--muted)] hover:text-[var(--bad)]"
                             >
-                              {t("全选")}
+                              {t("清空")}
                             </button>
                           )}
-                        {pickedCount > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const drop = new Set(list.map((it) => it.id));
-                              setDefaultItemsDraft((prev) =>
-                                prev.filter((id) => !drop.has(id))
-                              );
-                            }}
-                            className="font-medium text-[var(--muted)] hover:text-[var(--bad)]"
-                          >
-                            {t("清空")}
-                          </button>
-                        )}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {list.map((item) => {
+                          const checked = defaultItemsDraft.includes(item.id);
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              aria-pressed={checked}
+                              disabled={!item.enabled && !checked}
+                              onClick={() => toggleDefaultItem(item)}
+                              title={
+                                item.enabled
+                                  ? item.description || ""
+                                  : item.reason || t("当前不可用")
+                              }
+                              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                                checked
+                                  ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                                  : item.enabled
+                                    ? "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
+                                    : "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)] opacity-55"
+                              }`}
+                            >
+                              {checked && <Check className="h-3 w-3" />}
+                              <span>{item.label}</span>
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {list.map((item) => {
-                        const checked = defaultItemsDraft.includes(item.id);
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            aria-pressed={checked}
-                            disabled={!item.enabled && !checked}
-                            onClick={() => toggleDefaultItem(item)}
-                            title={
-                              item.enabled
-                                ? item.description || ""
-                                : item.reason || t("当前不可用")
-                            }
-                            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-all ${
-                              checked
-                                ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] shadow-[var(--shadow-xs)]"
-                                : item.enabled
-                                  ? "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
-                                  : "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)] opacity-55"
-                            }`}
-                          >
-                            {checked && <Check className="h-3 w-3" />}
-                            <span>{item.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          )}
         </div>
 
         {/* Save Footer */}

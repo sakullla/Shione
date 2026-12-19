@@ -240,10 +240,10 @@ export function DiagnosticWorkspace({
   return (
     <section
       aria-label={t("诊断主画布")}
-      className="diag-canvas space-y-4 rounded-2xl p-3.5 sm:p-5"
+      className="card-surface overflow-hidden rounded-xl"
     >
       {/* Workspace Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--line)] pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--line)] px-4 py-3 sm:px-5">
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone="brand">
             <Activity className="h-3 w-3" />
@@ -253,14 +253,10 @@ export function DiagnosticWorkspace({
             {t("{0} 个节点", counts.total)}
           </span>
           {!isSingleNode && (counts.ok > 0 || counts.issues > 0) && (
-            <div className="flex items-center gap-1.5 text-[11px] tabular-nums">
-              {counts.ok > 0 && (
-                <Badge tone="ok">{t("正常 {0}", counts.ok)}</Badge>
-              )}
-              {counts.issues > 0 && (
-                <Badge tone="warn">{t("异常 {0}", counts.issues)}</Badge>
-              )}
-            </div>
+            <span className="text-xs text-[var(--muted)] tabular-nums">
+              · {t("正常 {0}", counts.ok)}
+              {counts.issues > 0 ? ` / ${t("异常 {0}", counts.issues)}` : ""}
+            </span>
           )}
           {isActive && (
             <Badge tone="info" dot>
@@ -296,15 +292,15 @@ export function DiagnosticWorkspace({
       <div
         className={
           isSingleNode
-            ? "space-y-4"
-            : "grid grid-cols-1 gap-4 lg:grid-cols-[264px_minmax(0,1fr)] lg:items-start xl:grid-cols-[288px_minmax(0,1fr)]"
+            ? "p-4 sm:p-5"
+            : "grid grid-cols-1 divide-y divide-[var(--line)] lg:grid-cols-[260px_minmax(0,1fr)] lg:divide-x lg:divide-y-0 xl:grid-cols-[280px_minmax(0,1fr)]"
         }
       >
         {/* Multi-node switcher sidebar / top panel */}
         {!isSingleNode && (
           <aside
             aria-label={t("诊断节点列表")}
-            className="diag-card space-y-2.5 rounded-2xl p-2.5 lg:sticky lg:top-20"
+            className="space-y-2.5 bg-[var(--surface-2)]/25 p-3 lg:sticky lg:top-20"
           >
             <div className="flex items-center justify-between gap-2 px-1">
               <span className="text-xs font-semibold text-[var(--ink)]">
@@ -339,7 +335,7 @@ export function DiagnosticWorkspace({
               </div>
             )}
 
-            <div className="max-h-56 space-y-1 overflow-y-auto pr-0.5 lg:max-h-[calc(100vh-15rem)]">
+            <div className="max-h-56 space-y-0.5 overflow-y-auto pr-0.5 lg:max-h-[calc(100vh-15rem)]">
               {filteredRows.length === 0 ? (
                 <p className="px-2 py-4 text-center text-xs text-[var(--muted)]">
                   {t("没有匹配的节点")}
@@ -355,10 +351,10 @@ export function DiagnosticWorkspace({
                       type="button"
                       onClick={() => onSelectNodeId(row.nodeId)}
                       aria-current={selected ? "true" : undefined}
-                      className={`w-full rounded-xl border px-2.5 py-2 text-left transition-colors ${
+                      className={`w-full rounded-lg px-2.5 py-2 text-left transition-colors ${
                         selected
-                          ? "border-[var(--brand)] bg-[var(--brand-soft)]/70 shadow-[var(--shadow-xs)]"
-                          : "border-transparent bg-transparent hover:border-[var(--line)] hover:bg-[var(--diag-surface-subtle)]"
+                          ? "bg-[var(--brand-soft)]/80 text-[var(--ink)]"
+                          : "bg-transparent hover:bg-[var(--surface-2)]/70"
                       }`}
                     >
                       <div className="flex items-center gap-2">
@@ -375,7 +371,7 @@ export function DiagnosticWorkspace({
                           {preview}
                         </span>
                         {row.protocol && (
-                          <span className="shrink-0 rounded bg-[var(--surface-2)]/80 px-1 py-0.5 font-mono text-[9.5px] uppercase text-[var(--muted)]">
+                          <span className="shrink-0 font-mono text-[10px] uppercase text-[var(--muted)]">
                             {row.protocol}
                           </span>
                         )}
@@ -389,15 +385,17 @@ export function DiagnosticWorkspace({
         )}
 
         {/* Primary Diagnostic Canvas */}
-        <div className="min-w-0 space-y-4">
+        <div className={isSingleNode ? "min-w-0 space-y-4" : "min-w-0 space-y-4 p-4 sm:p-5"}>
           {/* Active Node Header Strip */}
-          <div className="diag-card flex flex-wrap items-center justify-between gap-2.5 rounded-2xl px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--line)] pb-3">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <h2 className="min-w-0 break-words text-[15px] font-semibold text-[var(--ink)]">
                 <FlagText text={activeRow.name} size="md" />
               </h2>
               {activeRow.protocol && (
-                <Badge tone="neutral">{activeRow.protocol.toUpperCase()}</Badge>
+                <span className="font-mono text-[11px] font-medium uppercase text-[var(--muted)]">
+                  {activeRow.protocol}
+                </span>
               )}
               <Badge tone={activeStatus.tone} dot>
                 {activeStatus.label}
@@ -411,7 +409,7 @@ export function DiagnosticWorkspace({
 
             <div className="flex flex-wrap items-center gap-1.5">
               {!isSingleNode && (
-                <div className="flex items-center gap-0.5 rounded-lg border border-[var(--line)] bg-[var(--diag-surface-subtle)] p-0.5 font-mono text-[11px] tabular-nums text-[var(--muted)]">
+                <div className="flex items-center gap-0.5 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/55 p-0.5 font-mono text-[11px] tabular-nums text-[var(--muted)]">
                   <button
                     type="button"
                     disabled={activeIndex <= 0}
@@ -450,7 +448,7 @@ export function DiagnosticWorkspace({
                   type="button"
                   onClick={() => onToggleReview(!reviewExpanded)}
                   aria-expanded={reviewExpanded}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                     reviewExpanded
                       ? "btn-primary"
                       : "btn-secondary border-[var(--brand-line)] text-[var(--brand-ink)]"
@@ -465,7 +463,7 @@ export function DiagnosticWorkspace({
                 <button
                   type="button"
                   onClick={() => onOpenNodeDrawer(activeRow.nodeId)}
-                  className="btn-ghost inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                  className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
                   title={t("打开节点完整信息抽屉")}
                 >
                   <PanelRightOpen className="h-3.5 w-3.5" />
@@ -477,7 +475,7 @@ export function DiagnosticWorkspace({
 
           {/* Inline Re-Diagnostic Review & Launch Panel (TaskDetailPage only) */}
           {reviewExpanded && renderDiagnosticAction && (
-            <div className="diag-card space-y-3 rounded-2xl border-[var(--diag-border-strong)] p-4">
+            <div className="space-y-3 rounded-xl border border-[var(--line-strong)] bg-[var(--surface-2)]/30 p-4">
               <div className="flex items-center justify-between gap-2 border-b border-[var(--line)] pb-2.5">
                 <div className="space-y-0.5">
                   <h3 className="text-sm font-semibold text-[var(--ink)]">
@@ -515,7 +513,7 @@ export function DiagnosticWorkspace({
               wide={isSingleNode}
             />
           ) : activeRow.queued || activeRow.inProgress || isActive ? (
-            <div className="diag-card flex flex-col items-center justify-center gap-2.5 rounded-2xl px-4 py-10 text-center">
+            <div className="flex flex-col items-center justify-center gap-2.5 rounded-xl bg-[var(--surface-2)]/35 px-4 py-10 text-center">
               <Loader2 className="h-5 w-5 animate-spin text-[var(--brand)]" />
               <p className="text-sm font-medium text-[var(--ink)]">
                 {activeRow.queued
@@ -527,7 +525,7 @@ export function DiagnosticWorkspace({
               </p>
             </div>
           ) : (
-            <div className="diag-card space-y-2 rounded-2xl px-4 py-6">
+            <div className="space-y-2 rounded-xl bg-[var(--surface-2)]/35 px-4 py-6">
               <div className="flex items-center gap-2 text-sm font-semibold text-[var(--warn)]">
                 <AlertTriangle className="h-4 w-4 shrink-0" />
                 <span>{t("该节点未返回诊断观测数据")}</span>

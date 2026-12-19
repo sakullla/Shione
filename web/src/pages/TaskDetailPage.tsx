@@ -1220,15 +1220,9 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         title={
           <span className="inline-flex flex-wrap items-center gap-2">
             <span>{titleText}</span>
-            <Badge tone={statusTone(status.state)}>
+            <Badge tone={statusTone(status.state)} dot={isActive}>
               {statusLabel(status.state)}
             </Badge>
-            {isActive && (
-              <Badge tone="info">
-                <Activity className="h-3 w-3 animate-pulse" />
-                {t("检测中（实时）")}
-              </Badge>
-            )}
           </span>
         }
         subtitle={`${formatDateTime(status.created_at)} · ${(
@@ -1258,7 +1252,16 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
             </button>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
-              {canManageShares && (
+              {canExportNodes ? (
+                <button
+                  type="button"
+                  onClick={() => setExportModalOpen(true)}
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium"
+                >
+                  <PackageOpen className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
+                  {t("导出可用节点")}
+                </button>
+              ) : canManageShares ? (
                 <button
                   type="button"
                   onClick={() => setShareModalOpen(true)}
@@ -1267,18 +1270,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
                   <Share2 className="h-3.5 w-3.5 text-[var(--brand)]" />
                   {t("分享")}
                 </button>
-              )}
-
-              {canExportNodes && (
-                <button
-                  type="button"
-                  onClick={() => setExportModalOpen(true)}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl border-[var(--brand-line)] bg-[var(--brand-soft)]/50 px-3.5 py-2 text-xs font-semibold text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
-                >
-                  <PackageOpen className="h-3.5 w-3.5" />
-                  {t("导出可用节点")}
-                </button>
-              )}
+              ) : null}
 
               {viewMode !== "png" && (
                 <a
@@ -1296,7 +1288,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
                 align="right"
                 minWidth={196}
                 items={moreMenuItems}
-                triggerClassName="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium"
+                triggerClassName="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
                 trigger={
                   <>
                     <MoreHorizontal className="h-4 w-4" />

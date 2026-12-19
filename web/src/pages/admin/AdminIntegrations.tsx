@@ -69,13 +69,13 @@ export function AdminIntegrations({
   const { toast } = useToast();
 
   const activeTab: IntegrationTab =
-    subTab === "telegram"
-      ? "telegram"
+    subTab === "all"
+      ? "all"
       : subTab === "substore"
         ? "substore"
         : subTab === "compat"
           ? "compat"
-          : "all";
+          : "telegram";
 
   // Telegram Bot state
   const [tg, setTg] = useState<TelegramSettings>({
@@ -314,13 +314,8 @@ export function AdminIntegrations({
         <SegmentedControl<IntegrationTab>
           ariaLabel={t("集成模块切换")}
           value={activeTab}
-          onChange={(next) => onSubTabChange?.(next === "all" ? "" : next)}
+          onChange={(next) => onSubTabChange?.(next === "telegram" ? "" : next)}
           options={[
-            {
-              value: "all",
-              label: t("全部集成"),
-              icon: <Layers className="h-3.5 w-3.5" />,
-            },
             {
               value: "telegram",
               label: "Telegram Bot",
@@ -335,6 +330,11 @@ export function AdminIntegrations({
               value: "compat",
               label: t("Koipy 兼容入口"),
               icon: <Radio className="h-3.5 w-3.5" />,
+            },
+            {
+              value: "all",
+              label: t("全部集成"),
+              icon: <Layers className="h-3.5 w-3.5" />,
             },
           ]}
         />

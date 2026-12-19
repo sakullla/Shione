@@ -3,6 +3,8 @@ import {
   AlertCircle,
   ArrowLeft,
   Check,
+  ChevronDown,
+  ChevronUp,
   Eye,
   FileText,
   Gauge,
@@ -12,6 +14,7 @@ import {
   Lock,
   Palette,
   Pin,
+  Plus,
   RotateCcw,
   Save,
   Server,
@@ -161,6 +164,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
   const [quickPresets, setQuickPresets] = useState<QuickPreset[]>([]);
   const [maxBackends, setMaxBackends] = useState<number>(0);
   const [itemSearch, setItemSearch] = useState("");
+  const [itemsPickerOpen, setItemsPickerOpen] = useState(false);
   const [instanceReportDefaults, setInstanceReportDefaults] =
     useState<ReportPreferences>({});
   const [customReportEnabled, setCustomReportEnabled] = useState(false);
@@ -781,7 +785,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                   selectedIds={policy.backends}
                   onToggle={toggleBackend}
                   onChangeSelected={setEnabledBackends}
-                  alwaysShowToolbar
+                  compactThreshold={8}
                   itemRole="checkbox"
                   columns={3}
                   maxHeightClass="max-h-60"
@@ -826,7 +830,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                   })}
                   selectedIds={defaultBackends}
                   onToggle={toggleDefaultBackend}
-                  alwaysShowToolbar
+                  compactThreshold={8}
                   columns={3}
                   maxHeightClass="max-h-60"
                   leadingSlot={
@@ -898,6 +902,26 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                   {t("恢复系统默认")}
                 </button>
               )}
+              {offeredItems.length > 0 && (
+                <button
+                  type="button"
+                  aria-expanded={itemsPickerOpen}
+                  onClick={() => setItemsPickerOpen((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium transition-colors ${
+                    itemsPickerOpen
+                      ? "border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                      : "btn-secondary"
+                  }`}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{t("自选检测项")}</span>
+                  {itemsPickerOpen ? (
+                    <ChevronUp className="h-3.5 w-3.5 text-[var(--brand)]" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5 text-[var(--muted)]" />
+                  )}
+                </button>
+              )}
             </div>
           }
         >
@@ -964,7 +988,8 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
             )}
 
             {offeredItems.length > 0 ? (
-              <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-4">
+              itemsPickerOpen && (
+                <div className="rounded-xl bg-[var(--surface-2)]/40 p-4">
                 <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[var(--ink)]">
                     {t("勾选群默认测试项目")}
@@ -1075,6 +1100,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                   })}
                 </div>
               </div>
+              )
             ) : (
               <p className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 px-3.5 py-2.5 text-xs text-[var(--muted)]">
                 {t(
