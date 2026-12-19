@@ -38,6 +38,8 @@ type inviteRecord struct {
 	RecipientName       string
 	GroupTitle          string
 	ClaimedBy           int64
+	ClaimGeneration     int64
+	DraftConfig         string
 	ClaimedName         string
 	ClaimExpires        int64
 	PresetKind          string // "quick", "rule", "custom"
@@ -65,7 +67,8 @@ type inviteAccessError struct {
 
 func (e *inviteAccessError) Error() string { return e.Message }
 
-const inviteColumns = `id,recipient,expires,claimed,sponsor_name,recipient_name,group_title,claimed_by,claimed_name,claim_expires,preset_kind,preset_id,preset_name,allow_pick,backends,items,require_confirm,personal_group_report,state,draft_id,draft_rev,draft_nodes,task_id,invitee_chat,card_synced_state`
+const inviteColumns = inviteInsertColumns + ",claim_generation,draft_config"
+const inviteInsertColumns = `id,recipient,expires,claimed,sponsor_name,recipient_name,group_title,claimed_by,claimed_name,claim_expires,preset_kind,preset_id,preset_name,allow_pick,backends,items,require_confirm,personal_group_report,state,draft_id,draft_rev,draft_nodes,task_id,invitee_chat,card_synced_state`
 
 func scanInvite(row interface{ Scan(...any) error }) (inviteRecord, error) {
 	var inv inviteRecord
@@ -79,7 +82,7 @@ func scanInvite(row interface{ Scan(...any) error }) (inviteRecord, error) {
 		&allowPick, &backendsRaw, &itemsRaw,
 		&reqConfirm, &personalReport,
 		&inv.State, &inv.DraftID, &inv.DraftRev, &inv.DraftNodes,
-		&inv.TaskID, &inv.InviteeChat, &inv.CardSyncedState,
+		&inv.TaskID, &inv.InviteeChat, &inv.CardSyncedState, &inv.ClaimGeneration, &inv.DraftConfig,
 	)
 	if err != nil {
 		return inviteRecord{}, err
@@ -144,7 +147,7 @@ func (b *Bot) insertInvite(ctx context.Context, inv inviteRecord) error {
 	if inv.State == "" {
 		inv.State = inviteStateOpen
 	}
-	_, err := b.db.ExecContext(ctx, `INSERT INTO tg_invites(`+inviteColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
+	_, err := b.db.ExecContext(ctx, `INSERT INTO tg_invites(`+inviteInsertColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
 		inv.ID, inv.Recipient, inv.Expires, inv.Claimed,
 		inv.SponsorName, inv.RecipientName, inv.GroupTitle,
 		inv.ClaimedBy, inv.ClaimedName, inv.ClaimExpires,
@@ -158,14 +161,33 @@ func (b *Bot) insertInvite(ctx context.Context, inv inviteRecord) error {
 }
 
 func (b *Bot) updateInviteConfig(ctx context.Context, inv inviteRecord) error {
-	_, err := b.db.ExecContext(ctx, `UPDATE tg_invites SET recipient=?,recipient_name=?,claimed_by=?,claimed_name=?,claim_expires=?,preset_kind=?,preset_id=?,preset_name=?,allow_pick=?,backends=?,items=?,require_confirm=?,personal_group_report=?,state=?,draft_id='',draft_rev=0,draft_nodes=0 WHERE id=? AND state IN (?,?)`,
+	res, err := b.db.ExecContext(ctx, `UPDATE tg_invites SET claim_generation=claim_generation+1,recipient=?,recipient_name=?,claimed_by=?,claimed_name=?,claim_expires=?,preset_kind=?,preset_id=?,preset_name=?,allow_pick=?,backends=?,items=?,require_confirm=?,personal_group_report=?,state=?,draft_id='',draft_rev=0,draft_nodes=0 WHERE id=? AND state IN (?,?) AND claimed<>-2 AND claim_generation=? AND draft_id=?`,
 		inv.Recipient, inv.RecipientName, inv.ClaimedBy, inv.ClaimedName, inv.ClaimExpires,
 		inv.PresetKind, inv.PresetID, inv.PresetName,
 		boolInt(inv.AllowPick), encodeStringSlice(inv.Backends), encodeStringSlice(inv.Items),
 		boolInt(inv.RequireConfirm), boolInt(inv.PersonalGroupReport), inv.State, inv.ID,
-		inviteStateOpen, inviteStateClaimed,
+		inviteStateOpen, inviteStateClaimed, inv.ClaimGeneration, inv.DraftID,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return inviteChanged()
+	}
+	return nil
+}
+
+func inviteChanged() error {
+	return &inviteAccessError{Code: "conflict", Message: "邀请已处理或状态已变更"}
+}
+
+// A late preview can share a continuation with a newer claimant. Only remove
+// the exact unsubmitted draft created by the superseded operation.
+func (b *Bot) dropInviteDraft(ctx context.Context, actor, id, draft string) {
+	if draft == "" {
+		return
+	}
+	_, _ = b.db.ExecContext(context.WithoutCancel(ctx), `DELETE FROM drafts WHERE actor=? AND id=? AND task_id='' AND json_extract(snapshot,'$.Request.continuation_id')=? AND NOT EXISTS(SELECT 1 FROM tg_invites WHERE id=? AND draft_id=?)`, actor, draft, id, id, draft)
 }
 
 func (b *Bot) clearInviteActiveSlots(ctx context.Context, id string) {
@@ -386,7 +408,7 @@ func backendNamesSummary(cat control.CatalogView, ids []string) string {
 // retry has feedback.
 func (b *Bot) groupOnboardingCard(ctx context.Context, m *Message, l lang, reqErr error, sensitive []int64) error {
 	for _, msg := range sensitive {
-		if err := b.queueSensitiveDelete(ctx, m.Chat.ID, msg, m.From.ID); err != nil {
+		if err := b.queueSensitiveDelete(ctx, m.Chat.ID, msg, sourceAuthor(m, msg)); err != nil {
 			return err
 		}
 	}
@@ -1369,7 +1391,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 			newLaunch.ID, newLaunch.Actor, newLaunch.TGID, newLaunch.Chat, newLaunch.Thread, newLaunch.Card, newLaunch.GroupID, b.now().Add(launchLife).Unix()); txErr != nil {
 			return txErr
 		}
-		if _, txErr = tx.ExecContext(ctx, `INSERT INTO tg_invites(`+inviteColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		if _, txErr = tx.ExecContext(ctx, `INSERT INTO tg_invites(`+inviteInsertColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			newInv.ID, newInv.Recipient, newInv.Expires, newInv.Claimed,
 			newInv.SponsorName, newInv.RecipientName, newInv.GroupTitle,
 			newInv.ClaimedBy, newInv.ClaimedName, newInv.ClaimExpires,
@@ -1455,7 +1477,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		if err := b.updateInviteConfig(ctx, inv); err != nil {
 			return err
 		}
-		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
+		b.dropInviteDraft(ctx, ln.Actor, inv.ID, inv.DraftID)
 		b.answerAsync(ctx, q.ID)
 		return b.syncGroupInviteCard(ctx, ln, inv, lg)
 
@@ -1535,7 +1557,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 			sponsorSess.Items = slices.Clone(next)
 			_ = b.saveSession(ctx, sponsorSess, false)
 		}
-		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
+		b.dropInviteDraft(ctx, ln.Actor, inv.ID, inv.DraftID)
 		b.answerAsync(ctx, q.ID)
 		sess := &session{Actor: ln.Actor, TGID: ln.TGID, ChatID: ln.Chat, ThreadID: ln.Thread, lang: lg}
 		text, keys, err := b.renderInviteItemsCategoryDetail(ctx, sess, inv.ID, cat, next, catID, page, "inv-item-cat", "inv-item-toggle", "inv-items", lblBackInvite, "inv-back", lg)
@@ -1564,7 +1586,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		if err := b.updateInviteConfig(ctx, inv); err != nil {
 			return err
 		}
-		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
+		b.dropInviteDraft(ctx, ln.Actor, inv.ID, inv.DraftID)
 		_ = b.answer(ctx, q.ID, tr(lg, "✅ 已切换方案"))
 		return b.syncGroupInviteCard(ctx, ln, inv, lg)
 
@@ -1591,7 +1613,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		if err := b.updateInviteConfig(ctx, inv); err != nil {
 			return err
 		}
-		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
+		b.dropInviteDraft(ctx, ln.Actor, inv.ID, inv.DraftID)
 		_ = b.answer(ctx, q.ID, tr(lg, "✅ 已切换方案"))
 		return b.syncGroupInviteCard(ctx, ln, inv, lg)
 
@@ -1656,7 +1678,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		if err := b.updateInviteConfig(ctx, inv); err != nil {
 			return err
 		}
-		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
+		b.dropInviteDraft(ctx, ln.Actor, inv.ID, inv.DraftID)
 		b.answerAsync(ctx, q.ID)
 		text, keys, err := b.renderInviteBackendsAdjust(ctx, ln, inv, lg, atoi(pageStr))
 		if err != nil {
@@ -1686,7 +1708,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		if err := b.updateInviteConfig(ctx, inv); err != nil {
 			return err
 		}
-		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
+		b.dropInviteDraft(ctx, ln.Actor, inv.ID, inv.DraftID)
 		if prevClaimedBy > 0 {
 			b.clearInviteActiveSlotForUser(ctx, prevClaimedBy, inv.ID)
 		}
@@ -1752,7 +1774,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		if err := b.updateInviteConfig(ctx, inv); err != nil {
 			return err
 		}
-		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
+		b.dropInviteDraft(ctx, ln.Actor, inv.ID, inv.DraftID)
 		return b.syncGroupInviteCard(ctx, ln, inv, lg)
 
 	case "inv-toggle-pick":
@@ -1760,7 +1782,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		if err := b.updateInviteConfig(ctx, inv); err != nil {
 			return err
 		}
-		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
+		b.dropInviteDraft(ctx, ln.Actor, inv.ID, inv.DraftID)
 		if inv.AllowPick {
 			_ = b.answer(ctx, q.ID, tr(lg, "✅ 已允许受邀人自选方案与检测项"))
 		} else {
@@ -1773,7 +1795,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		if err := b.updateInviteConfig(ctx, inv); err != nil {
 			return err
 		}
-		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
+		b.dropInviteDraft(ctx, ln.Actor, inv.ID, inv.DraftID)
 		b.answerAsync(ctx, q.ID)
 		return b.syncGroupInviteCard(ctx, ln, inv, lg)
 
@@ -1880,6 +1902,8 @@ func (b *Bot) claimInvite(ctx context.Context, id string, tg int64, name string,
 	if err := b.verifyInviteActors(ctx, ln, tg, true); err != nil {
 		return inv, ln, err
 	}
+	now = b.now()
+	nowUnix = now.Unix()
 	if inv.Recipient > 0 && inv.Recipient != tg {
 		return inv, ln, &inviteAccessError{Code: "wrong_recipient", Message: "此邀请已定向发给其他群成员，不属于你"}
 	}
@@ -1897,21 +1921,23 @@ func (b *Bot) claimInvite(ctx context.Context, id string, tg int64, name string,
 		leaseUntil := now.Add(inviteClaimLease).Unix()
 		prevClaimer := inv.ClaimedBy
 		wasSameClaimer := inv.State == inviteStateClaimed && inv.ClaimedBy == tg && inv.ClaimExpires > nowUnix
-		res, err := b.db.ExecContext(ctx, `UPDATE tg_invites
-			SET state=?, claimed_by=?, claimed_name=?, claim_expires=?, claimed=?, invitee_chat=?,
-				draft_id=CASE WHEN claimed_by<>? THEN '' ELSE draft_id END,
-				draft_rev=CASE WHEN claimed_by<>? THEN 0 ELSE draft_rev END,
-				draft_nodes=CASE WHEN claimed_by<>? THEN 0 ELSE draft_nodes END
-			WHERE id=? AND recipient=0 AND expires>?
-			  AND (state=? OR (state=? AND (claimed_by=? OR claim_expires<=?)))`,
+		var draftID string
+		var draftRev, draftNodes int
+		if wasSameClaimer {
+			draftID, draftRev, draftNodes = inv.DraftID, inv.DraftRev, inv.DraftNodes
+		}
+		current, err := scanInvite(b.db.QueryRowContext(ctx, `UPDATE tg_invites
+            SET state=?, claimed_by=?, claimed_name=?, claim_expires=?, claimed=?, invitee_chat=?,
+                claim_generation=claim_generation+?,draft_id=?,draft_rev=?,draft_nodes=?
+            WHERE id=? AND recipient=0 AND expires>? AND claimed<>-2 AND claim_generation=? AND draft_id=?
+              AND (state=? OR (state=? AND (claimed_by=? OR claim_expires<=?))) RETURNING `+inviteColumns,
 			inviteStateClaimed, tg, name, leaseUntil, leaseUntil, tg,
-			tg, tg, tg,
-			inv.ID, nowUnix, inviteStateOpen, inviteStateClaimed, tg, nowUnix,
-		)
-		if err != nil {
+			boolInt(!wasSameClaimer), draftID, draftRev, draftNodes,
+			inv.ID, nowUnix, inv.ClaimGeneration, inv.DraftID, inviteStateOpen, inviteStateClaimed, tg, nowUnix))
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return inv, ln, err
 		}
-		if n, _ := res.RowsAffected(); n != 1 {
+		if err != nil {
 			latest, _, _ := b.readInvite(ctx, id)
 			var exp *time.Time
 			if latest.ClaimExpires > nowUnix {
@@ -1920,21 +1946,13 @@ func (b *Bot) claimInvite(ctx context.Context, id string, tg int64, name string,
 			}
 			return latest, ln, &inviteAccessError{Code: "claimed_by_other", Message: "此开放邀请正由其他群成员填写中，请稍后再试", ClaimExpiresAt: exp}
 		}
-		if prevClaimer != 0 && prevClaimer != tg {
-			// Lease handover to a new member: drop the prior claimer's unsubmitted
-			// private subscription draft and clear only the prior claimer's DM slot.
-			_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
-			b.clearInviteActiveSlotForUser(ctx, prevClaimer, inv.ID)
-			inv.DraftID = ""
-			inv.DraftRev = 0
-			inv.DraftNodes = 0
+		if !wasSameClaimer {
+			b.dropInviteDraft(ctx, ln.Actor, inv.ID, inv.DraftID)
+			if prevClaimer != 0 && prevClaimer != tg {
+				b.clearInviteActiveSlotForUser(ctx, prevClaimer, inv.ID)
+			}
 		}
-		inv.State = inviteStateClaimed
-		inv.ClaimedBy = tg
-		inv.ClaimedName = name
-		inv.ClaimExpires = leaseUntil
-		inv.Claimed = leaseUntil
-		inv.InviteeChat = tg
+		inv = current
 		if !wasSameClaimer && ln.Chat < 0 {
 			b.syncGroupInviteCardAsync(ctx, ln, inv, b.langOf(ctx, ln.TGID))
 		}
@@ -1946,10 +1964,14 @@ func (b *Bot) claimInvite(ctx context.Context, id string, tg int64, name string,
 		if inv.RecipientName != "" && (name == "" || name == strconv.FormatInt(tg, 10)) {
 			name = inv.RecipientName
 		}
-		_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET claimed_by=?,claimed_name=?,invitee_chat=? WHERE id=?", tg, name, tg, inv.ID)
-		inv.ClaimedBy = tg
-		inv.ClaimedName = name
-		inv.InviteeChat = tg
+		current, err := scanInvite(b.db.QueryRowContext(ctx, "UPDATE tg_invites SET claimed_by=?,claimed_name=?,invitee_chat=? WHERE id=? AND recipient=? AND state=? AND claimed<>-2 AND claim_generation=? AND expires>? RETURNING "+inviteColumns, tg, name, tg, inv.ID, tg, inviteStateOpen, inv.ClaimGeneration, b.now().Unix()))
+		if errors.Is(err, sql.ErrNoRows) {
+			return inv, ln, inviteChanged()
+		}
+		if err != nil {
+			return inv, ln, err
+		}
+		inv = current
 	}
 	return inv, ln, nil
 }
@@ -1963,15 +1985,15 @@ func (b *Bot) releaseInvite(ctx context.Context, id string, tg int64) (inviteRec
 	}
 	if inv.Recipient == 0 && inv.State == inviteStateClaimed && inv.ClaimedBy == tg {
 		res, err := b.db.ExecContext(ctx, `UPDATE tg_invites
-			SET state=?, claimed_by=0, claimed_name='', claim_expires=0, claimed=0, draft_id='', draft_rev=0, draft_nodes=0
-			WHERE id=? AND recipient=0 AND state=? AND claimed_by=?`,
-			inviteStateOpen, inv.ID, inviteStateClaimed, tg,
+			SET state=?, claimed_by=0, claimed_name='', claim_expires=0, claimed=0, claim_generation=claim_generation+1, draft_id='', draft_rev=0, draft_nodes=0
+			WHERE id=? AND recipient=0 AND state=? AND claimed_by=? AND claimed<>-2 AND claim_generation=? AND draft_id=?`,
+			inviteStateOpen, inv.ID, inviteStateClaimed, tg, inv.ClaimGeneration, inv.DraftID,
 		)
 		if err != nil {
 			return inv, ln, err
 		}
 		if n, _ := res.RowsAffected(); n == 1 {
-			_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
+			b.dropInviteDraft(ctx, ln.Actor, inv.ID, inv.DraftID)
 			inv.State = inviteStateOpen
 			inv.ClaimedBy = 0
 			inv.ClaimedName = ""
@@ -1982,8 +2004,9 @@ func (b *Bot) releaseInvite(ctx context.Context, id string, tg int64) (inviteRec
 			_ = b.syncGroupInviteCard(ctx, ln, inv, b.langOf(ctx, ln.TGID))
 		}
 	} else if inv.Recipient == tg && inv.State == inviteStateOpen {
-		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
-		_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET draft_id='', draft_rev=0, draft_nodes=0 WHERE id=? AND state=?", inv.ID, inviteStateOpen)
+		if err := b.resetInviteDraft(ctx, ln, inv, tg); err != nil {
+			return inv, ln, err
+		}
 		inv.DraftID = ""
 		inv.DraftRev = 0
 		inv.DraftNodes = 0
@@ -1991,16 +2014,27 @@ func (b *Bot) releaseInvite(ctx context.Context, id string, tg int64) (inviteRec
 	return inv, ln, nil
 }
 
+// Match the live lease as well as the preview the caller actually saw.
+// A repeat claim by the same user after release starts a new generation.
+const currentInviteDraft = ` WHERE id=? AND state IN ('open','claimed') AND claimed<>-2 AND expires>? AND claimed_by=? AND claim_generation=? AND draft_id=? AND draft_rev=? AND (recipient=? OR (recipient=0 AND claim_expires>?))`
+
+func (b *Bot) resetInviteDraft(ctx context.Context, ln launch, inv inviteRecord, tg int64) error {
+	now := b.now().Unix()
+	res, err := b.db.ExecContext(ctx, `UPDATE tg_invites SET claim_generation=claim_generation+1,draft_id='',draft_rev=0,draft_nodes=0`+currentInviteDraft, inv.ID, now, tg, inv.ClaimGeneration, inv.DraftID, inv.DraftRev, tg, now)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return inviteChanged()
+	}
+	b.dropInviteDraft(ctx, ln.Actor, inv.ID, inv.DraftID)
+	return nil
+}
+
 func (b *Bot) resolveInviteExecution(ctx context.Context, ln launch, inv inviteRecord, overrideKind, overrideID string, overrideBackends ...[]string) (cat control.CatalogView, items []string, backends []string, params *control.Params, presetKind, presetID, presetName string, err error) {
 	cat, err = b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, nil)
 	if err != nil {
 		return
-	}
-	onlineSet := make(map[string]bool, len(cat.Backends))
-	for _, bk := range cat.Backends {
-		if bk.State != model.BackendOffline {
-			onlineSet[bk.ID] = true
-		}
 	}
 	var requestedBackends []string
 	if len(overrideBackends) > 0 && len(overrideBackends[0]) > 0 {
@@ -2008,15 +2042,12 @@ func (b *Bot) resolveInviteExecution(ctx context.Context, ln launch, inv inviteR
 	} else {
 		requestedBackends = inv.Backends
 	}
-	backends = filterKnownBackends(requestedBackends, cat.Backends)
-	var usable []string
-	for _, id := range backends {
-		if onlineSet[id] {
-			usable = append(usable, id)
-		}
-	}
-	if len(usable) == 0 && len(overrideBackends) == 0 {
+	usable := filterOnlineBackends(requestedBackends, cat.Backends)
+	if len(requestedBackends) == 0 {
 		usable = resolvedSpaceBackends(cat)
+	} else if !equalStringSets(usable, requestedBackends) {
+		err = &inviteAccessError{Code: "backend_offline", Message: "指定后端离线或已移除，请重新选择后端。"}
+		return
 	}
 	if len(usable) == 0 {
 		if hasOnlineBackend(cat) {
@@ -2068,17 +2099,11 @@ func (b *Bot) resolveInviteExecution(ctx context.Context, ln launch, inv inviteR
 				items = slices.Clone(r.Items)
 				p := r.Params
 				params = &p
-				if len(overrideBackends) == 0 {
-					if rb := filterKnownBackends(r.Backends, cat.Backends); len(rb) > 0 {
-						var onlineRB []string
-						for _, id := range rb {
-							if onlineSet[id] {
-								onlineRB = append(onlineRB, id)
-							}
-						}
-						if len(onlineRB) > 0 {
-							backends = onlineRB
-						}
+				if len(requestedBackends) == 0 && len(r.Backends) > 0 {
+					backends = filterOnlineBackends(r.Backends, cat.Backends)
+					if !equalStringSets(backends, r.Backends) {
+						err = &inviteAccessError{Code: "backend_offline", Message: "指定后端离线或已移除，请重新选择后端。"}
+						return
 					}
 				}
 				break
@@ -2088,7 +2113,7 @@ func (b *Bot) resolveInviteExecution(ctx context.Context, ln launch, inv inviteR
 		if presetID == "" {
 			var defItems []string
 			presetKind, presetID, presetName, defItems = defaultSpacePreset(cat)
-			if presetKind == "custom" && len(defItems) > 0 {
+			if len(defItems) > 0 {
 				items = defItems
 			}
 		}
@@ -2109,13 +2134,8 @@ func (b *Bot) resolveInviteExecution(ctx context.Context, ln launch, inv inviteR
 			}
 		}
 	}
-	if len(items) == 0 && presetKind != "custom" {
-		// Fall back to all offered enabled items if preset items aren't available.
-		for _, it := range cat.Items {
-			if it.Enabled {
-				items = append(items, it.ID)
-			}
-		}
+	if (len(items) == 0 && presetKind != "custom") || (inv.AllowPick && overrideID != "" && (presetKind != overrideKind || presetID != overrideID)) {
+		err = &inviteAccessError{Code: "preset_unavailable", Message: "指定方案已失效，请重新选择方案。"}
 	}
 	return
 }
@@ -2199,6 +2219,9 @@ func (b *Bot) previewClaimedInviteInput(ctx context.Context, inv inviteRecord, l
 		effKind, effID, effName string
 		err                     error
 	)
+	if inv.AllowPick && opts.ItemsSet {
+		inv.PresetKind, inv.PresetID, inv.PresetName = "custom", "custom", "自定义检测项"
+	}
 	if len(overrideBackends) > 0 {
 		cat, items, backends, params, effKind, effID, effName, err = b.resolveInviteExecution(ctx, ln, inv, opts.PresetKind, opts.PresetID, overrideBackends)
 	} else {
@@ -2280,13 +2303,53 @@ func (b *Bot) previewClaimedInviteInput(ctx context.Context, inv inviteRecord, l
 				inv.Items = slices.Clone(items)
 			}
 		}
-		inv.DraftID = p.DraftID
-		inv.DraftRev = p.Revision
-		inv.DraftNodes = p.Filtered
-		_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET draft_id=?,draft_rev=?,draft_nodes=? WHERE id=?",
-			inv.DraftID, inv.DraftRev, inv.DraftNodes, inv.ID)
+		config, _ := json.Marshal(inviteDraftConfig{effKind, effID, effName})
+		now := b.now().Unix()
+		res, err := b.db.ExecContext(ctx, `UPDATE tg_invites SET draft_id=?,draft_rev=?,draft_nodes=?,draft_config=?`+currentInviteDraft,
+			p.DraftID, p.Revision, p.Filtered, string(config), inv.ID, now, tg, inv.ClaimGeneration, inv.DraftID, inv.DraftRev, tg, now)
+		if err != nil {
+			b.dropInviteDraft(ctx, ln.Actor, inv.ID, p.DraftID)
+			return control.Preview{}, inv, ln, err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			b.dropInviteDraft(ctx, ln.Actor, inv.ID, p.DraftID)
+			return control.Preview{}, inv, ln, inviteChanged()
+		}
+		b.dropInviteDraft(ctx, ln.Actor, inv.ID, inv.DraftID)
+		inv.DraftID, inv.DraftRev, inv.DraftNodes, inv.DraftConfig = p.DraftID, p.Revision, p.Filtered, string(config)
+	} else {
+		b.dropInviteDraft(ctx, ln.Actor, inv.ID, p.DraftID)
 	}
 	return p, inv, ln, nil
+}
+
+type inviteDraftConfig struct{ Kind, ID, Name string }
+
+func (b *Bot) currentInvitePreview(ctx context.Context, ln launch, inv inviteRecord, tg int64) (control.Preview, error) {
+	if inv.DraftID == "" {
+		return control.Preview{}, inviteChanged()
+	}
+	p, err := b.ctrl.Draft(ctx, ln.Actor, inv.DraftID)
+	if err != nil || p.Revision != inv.DraftRev || p.DraftID != inv.DraftID {
+		return control.Preview{}, inviteChanged()
+	}
+	now := b.now().Unix()
+	var ok int
+	if err = b.db.QueryRowContext(ctx, "SELECT 1 FROM tg_invites"+currentInviteDraft, inv.ID, now, tg, inv.ClaimGeneration, inv.DraftID, inv.DraftRev, tg, now).Scan(&ok); err != nil {
+		return control.Preview{}, inviteChanged()
+	}
+	return p, nil
+}
+
+func applyInvitePreview(inv *inviteRecord, p control.Preview) {
+	var cfg inviteDraftConfig
+	if json.Unmarshal([]byte(inv.DraftConfig), &cfg) == nil {
+		inv.PresetKind, inv.PresetID, inv.PresetName = cfg.Kind, cfg.ID, cfg.Name
+	}
+	inv.Backends = slices.Clone(p.SelectedBackends)
+	if inv.PresetKind == "custom" {
+		inv.Items = slices.Clone(p.Selection.Selected)
+	}
 }
 
 func (b *Bot) commitInviteDraft(ctx context.Context, id string, tg int64, name string, draftID string, draftRev int) (inviteRecord, launch, model.TaskStatus, error) {
@@ -2297,7 +2360,7 @@ func (b *Bot) commitInviteDraft(ctx context.Context, id string, tg int64, name s
 	if inv.DraftID == "" || strings.TrimSpace(draftID) == "" {
 		return inv, ln, model.TaskStatus{}, &inviteAccessError{Code: "invalid_request", Message: "请先预览有效节点后再提交"}
 	}
-	p, err := b.ctrl.ContinuationDraft(ctx, ln.Actor, inv.ID)
+	p, err := b.currentInvitePreview(ctx, ln, inv, tg)
 	if err != nil {
 		return inv, ln, model.TaskStatus{}, &inviteAccessError{Code: "invalid_request", Message: "请先预览有效节点后再提交"}
 	}
@@ -2318,10 +2381,9 @@ func (b *Bot) commitInviteDraft(ctx context.Context, id string, tg int64, name s
 	if inv.RequireConfirm {
 		res, err := b.db.ExecContext(ctx, `UPDATE tg_invites
 			SET state=?, draft_id=?, draft_rev=?, draft_nodes=?, claimed=-1, claimed_by=?, claimed_name=?, invitee_chat=?
-			WHERE id=? AND state IN (?,?) AND expires>?
-			  AND (recipient=? OR (recipient=0 AND claimed_by=?))`,
+			`+currentInviteDraft,
 			inviteStatePendingConfirm, p.DraftID, p.Revision, p.Filtered, tg, name, tg,
-			inv.ID, inviteStateOpen, inviteStateClaimed, nowUnix, tg, tg,
+			inv.ID, nowUnix, tg, inv.ClaimGeneration, inv.DraftID, inv.DraftRev, tg, nowUnix,
 		)
 		if err != nil {
 			return inv, ln, model.TaskStatus{}, err
@@ -2364,10 +2426,8 @@ func (b *Bot) commitInviteDraft(ctx context.Context, id string, tg int64, name s
 	// Direct launch mode: acquire atomic commit lock so concurrent clicks produce at most 1 task.
 	lockRes, err := b.db.ExecContext(ctx, `UPDATE tg_invites
 		SET claimed=-2, claimed_by=?, claimed_name=?, invitee_chat=?
-		WHERE id=? AND state IN (?,?) AND expires>?
-		  AND claimed<>-2 AND claimed<>-1
-		  AND (recipient=? OR (recipient=0 AND claimed_by=?))`,
-		tg, name, tg, inv.ID, inviteStateOpen, inviteStateClaimed, nowUnix, tg, tg,
+		`+currentInviteDraft,
+		tg, name, tg, inv.ID, nowUnix, tg, inv.ClaimGeneration, inv.DraftID, inv.DraftRev, tg, nowUnix,
 	)
 	if err != nil {
 		return inv, ln, model.TaskStatus{}, err
@@ -2434,17 +2494,21 @@ func (b *Bot) sweepInvites(ctx context.Context) {
 		}
 		leaseRows.Close()
 		for _, id := range ids {
+			previous, priorLaunch, readErr := b.readInvite(ctx, id)
+			if readErr != nil {
+				continue
+			}
 			res, uErr := b.db.ExecContext(ctx, `UPDATE tg_invites
-				SET state=?, claimed_by=0, claimed_name='', claim_expires=0, claimed=0, draft_id='', draft_rev=0, draft_nodes=0
-				WHERE id=? AND recipient=0 AND state=? AND claim_expires>0 AND claim_expires<=?`,
-				inviteStateOpen, id, inviteStateClaimed, nowUnix)
+				SET state=?, claimed_by=0, claimed_name='', claim_expires=0, claimed=0, claim_generation=claim_generation+1, draft_id='', draft_rev=0, draft_nodes=0
+				WHERE id=? AND recipient=0 AND state=? AND claim_expires>0 AND claim_expires<=? AND claimed<>-2 AND claim_generation=? AND draft_id=?`,
+				inviteStateOpen, id, inviteStateClaimed, nowUnix, previous.ClaimGeneration, previous.DraftID)
 			if uErr != nil {
 				continue
 			}
 			if n, _ := res.RowsAffected(); n == 1 {
 				b.clearInviteActiveSlots(ctx, id)
 				if inv, ln, rErr := b.readInvite(ctx, id); rErr == nil {
-					_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, id)
+					b.dropInviteDraft(ctx, priorLaunch.Actor, id, previous.DraftID)
 					_ = b.syncGroupInviteCard(ctx, ln, inv, b.langOf(ctx, ln.TGID))
 				}
 			}
@@ -2620,6 +2684,7 @@ func (b *Bot) inviteGuidanceCard(ctx context.Context, actor string, tg int64, ln
 }
 
 func (b *Bot) invitePreviewConfirmCard(ctx context.Context, actor string, tg int64, ln launch, inv inviteRecord, p control.Preview, filter model.Filter, lg lang) (string, keyboard, error) {
+	applyInvitePreview(&inv, p)
 	cat, _ := b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
 	nodeText := trf(lg, "%d 个有效节点", p.Filtered)
 	if p.Valid != p.Filtered {
@@ -2645,15 +2710,20 @@ func (b *Bot) invitePreviewConfirmCard(ctx context.Context, actor string, tg int
 		cta = lblSubmitSponsorConfirm
 	}
 	rows := [][]choice{
-		{{cta, "inv-dm-confirm", inv.ID}},
+		{{cta, "inv-dm-confirm", inv.ID + "|" + draftVersion(p.DraftID, p.Revision)}},
 	}
 	if inv.AllowPick {
 		rows = append(rows, []choice{{lblPresets, "inv-dm-presets", inv.ID}, {lblPickItems, "inv-dm-items", inv.ID}})
 	}
-	rows = append(rows,
-		[]choice{{lblKeywordFilter, "inv-dm-filter", inv.ID}, {lblResend, "inv-dm-resend", inv.ID}},
-		[]choice{{lblAbandonInvite, "inv-dm-abandon", inv.ID}},
-	)
+	// A Mini App draft can be confirmed or used as the starting selection
+	// for new input. Keyword filtering needs matching local input.
+	current, _ := b.loadSession(ctx, actor, tg, "invite_"+inv.ID)
+	if current != nil && current.Input != nil && current.DraftID == p.DraftID && current.Revision == p.Revision {
+		rows = append(rows, []choice{{lblKeywordFilter, "inv-dm-filter", inv.ID}, {lblResend, "inv-dm-resend", inv.ID}})
+	} else {
+		rows = append(rows, []choice{{lblResend, "inv-dm-resend", inv.ID}})
+	}
+	rows = append(rows, []choice{{lblAbandonInvite, "inv-dm-abandon", inv.ID}})
 	dmSess := &session{Actor: actor, TGID: tg, ChatID: tg, Key: "invite_" + inv.ID, lang: lg}
 	keys, err := b.keys(ctx, dmSess, rows)
 	return text, keys, err
@@ -2676,6 +2746,24 @@ func (b *Bot) openInvite(ctx context.Context, actor string, tg int64, payload st
 		slot = "invite_" + legacyMode + "_" + inv.ID
 	}
 	dmSess := &session{Key: slot, Actor: actor, TGID: tg, ChatID: tg, Launch: inv.ID, lang: lg}
+	if inv.DraftID != "" {
+		if p, pErr := b.currentInvitePreview(ctx, ln, inv, tg); pErr == nil && p.Filtered > 0 {
+			previous, _ := b.loadSession(ctx, actor, tg, slot)
+			dmSess.restorePreview(p)
+			if previous != nil && previous.DraftID == p.DraftID && previous.Revision == p.Revision {
+				dmSess.Input = previous.Input
+			}
+			if err = b.saveSession(ctx, dmSess, true); err != nil {
+				return err
+			}
+			text, keys, kErr := b.invitePreviewConfirmCard(ctx, actor, tg, ln, inv, p, p.Filter, lg)
+			if kErr != nil {
+				return kErr
+			}
+			_, err = b.client.sendCard(ctx, tg, 0, text, keys)
+			return err
+		}
+	}
 	if err = b.saveSession(ctx, dmSess, true); err != nil {
 		return err
 	}
@@ -2848,6 +2936,19 @@ func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) err
 		_ = b.saveSession(ctx, dmSess, true)
 	}
 	p, updatedInv, updatedLn, pErr := b.previewClaimedInviteInput(ctx, inv, ln, tg, input, opts)
+	if conflict := inviteSelectionConflict(pErr); conflict != nil {
+		dmSess.Input = &input
+		dmSess.DraftID, dmSess.Revision = "", 0
+		if err = b.saveSession(ctx, dmSess, true); err != nil {
+			return err
+		}
+		body, keys, kErr := b.inviteSelectionCard(ctx, dmSess, inv, conflict)
+		if kErr != nil {
+			return kErr
+		}
+		_, err = b.client.replyCard(ctx, tg, 0, body, keys, m.MessageID)
+		return err
+	}
 	if pErr != nil || p.Filtered == 0 {
 		return b.reply(ctx, tg, formatInputFailure(lg, p, pErr))
 	}
@@ -2857,8 +2958,14 @@ func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) err
 		if updatedInv.RequireConfirm {
 			// Custom item picker for self-invite: transition to pending_confirm so
 			// "在工作台继续" (?startapp=launch_<id>) passes lookupLaunch cleanly.
-			_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET state=?, claimed=-1, draft_id=?, draft_rev=?, draft_nodes=? WHERE id=? AND state IN (?,?)",
-				inviteStatePendingConfirm, p.DraftID, p.Revision, p.Filtered, inv.ID, inviteStateOpen, inviteStateClaimed)
+			now := b.now().Unix()
+			res, updateErr := b.db.ExecContext(ctx, `UPDATE tg_invites SET state=?,claimed=-1`+currentInviteDraft, inviteStatePendingConfirm, inv.ID, now, tg, updatedInv.ClaimGeneration, p.DraftID, p.Revision, tg, now)
+			if updateErr != nil {
+				return updateErr
+			}
+			if n, _ := res.RowsAffected(); n != 1 {
+				return b.reply(ctx, tg, tr(lg, toastExpired))
+			}
 			sponsorSess.Launch = updatedLn.ID
 			sponsorSess.restorePreview(p)
 			sponsorSess.Items = []string{}
@@ -2920,6 +3027,26 @@ func (b *Bot) receiveInvite(ctx context.Context, m *Message, payload string) err
 	}
 	_, err = b.client.replyCard(ctx, tg, 0, cardText, keys, m.MessageID)
 	return err
+}
+
+func inviteSelectionConflict(err error) *inviteAccessError {
+	var conflict *inviteAccessError
+	if errors.As(err, &conflict) && (conflict.Code == "backend_offline" || conflict.Code == "preset_unavailable") {
+		return conflict
+	}
+	return nil
+}
+
+const retryInvitePreview = "🔄 重新检查"
+
+func (b *Bot) inviteSelectionCard(ctx context.Context, s *session, inv inviteRecord, conflict *inviteAccessError) (string, keyboard, error) {
+	rows := [][]choice{{{retryInvitePreview, "inv-dm-back", inv.ID}}}
+	if inv.AllowPick && conflict.Code == "preset_unavailable" {
+		rows = append(rows, []choice{{lblPresets, "inv-dm-presets", inv.ID}})
+	}
+	rows = append(rows, []choice{{lblResend, "inv-dm-resend", inv.ID}, {lblAbandonInvite, "inv-dm-abandon", inv.ID}})
+	keys, err := b.keys(ctx, s, rows)
+	return tr(s.lang, conflict.Message) + "\n" + tr(s.lang, "已保留输入，尚未开测。请在发起人调整配置后重新检查。"), keys, err
 }
 
 func (b *Bot) inviteSubmittedReceipt(ctx context.Context, committedInv inviteRecord, committedLn launch, lg lang) (string, keyboard) {
@@ -3127,6 +3254,12 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 					return err
 				}
 				return b.edit(ctx, tg, q.Message.MessageID, text, keys)
+			} else if conflict := inviteSelectionConflict(pErr); conflict != nil {
+				body, keys, kErr := b.inviteSelectionCard(ctx, dmSess, inv, conflict)
+				if kErr != nil {
+					return kErr
+				}
+				return b.edit(ctx, tg, q.Message.MessageID, body, keys)
 			}
 		}
 		text, keys, err := b.inviteGuidanceCard(ctx, actor, tg, ln, displayInv, lg)
@@ -3297,6 +3430,12 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 					return err
 				}
 				return b.edit(ctx, tg, q.Message.MessageID, text, keys)
+			} else if conflict := inviteSelectionConflict(pErr); conflict != nil {
+				body, keys, kErr := b.inviteSelectionCard(ctx, dmSess, inv, conflict)
+				if kErr != nil {
+					return kErr
+				}
+				return b.edit(ctx, tg, q.Message.MessageID, body, keys)
 			}
 		}
 		text, keys, err := b.inviteGuidanceCard(ctx, actor, tg, ln, displayInv, lg)
@@ -3315,13 +3454,14 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 		return b.reply(ctx, tg, tr(lg, "🔍 请发送筛选关键词，格式：[包含] [排除]（仅排除时用 * 占位，发送「清除」可重置）。"))
 
 	case "inv-dm-resend":
+		if err := b.resetInviteDraft(ctx, ln, inv, tg); err != nil {
+			return toast(toastExpired)
+		}
 		dmSess.Pending = ""
 		dmSess.Input = nil
 		dmSess.DraftID = ""
 		dmSess.Revision = 0
 		_ = b.saveSession(ctx, dmSess, true)
-		_ = b.ctrl.ClearContinuationDraft(ctx, ln.Actor, inv.ID)
-		_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET draft_id='',draft_rev=0,draft_nodes=0 WHERE id=? AND state IN (?,?)", inv.ID, inviteStateOpen, inviteStateClaimed)
 		_ = b.answer(ctx, q.ID, tr(lg, "🔁 请重新发送订阅或文件"))
 		text, keys, err := b.inviteGuidanceCard(ctx, actor, tg, ln, displayInv, lg)
 		if err != nil {
@@ -3330,6 +3470,9 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 		return b.edit(ctx, tg, q.Message.MessageID, text, keys)
 
 	case "inv-dm-confirm":
+		if inv.DraftID == "" || extra != draftVersion(inv.DraftID, inv.DraftRev) {
+			return toast("🔄 草稿已更新，请使用最新卡片")
+		}
 		committedInv, committedLn, _, submitErr := b.commitInviteDraft(ctx, inv.ID, tg, displayUserName(q.From), inv.DraftID, inv.DraftRev)
 		if submitErr != nil {
 			var accErr *inviteAccessError
@@ -3352,6 +3495,24 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 
 // --- Invitee Single-Task Report Rendering Helpers ---
 
+// Every upload, including after album rejection, gets a fresh identity
+// and membership check. The cached render alone never grants access.
+func (b *Bot) checkInviteeUpload(ctx context.Context, sponsor string, tg int64, task string) error {
+	ctx = context.WithValue(ctx, uncachedMembershipKey{}, true)
+	ctx = context.WithValue(ctx, membershipLookupKey{}, membershipLookup{})
+	inv, ln, _, err := b.authorizeInviteTask(ctx, "", task, tg)
+	if err != nil || ln.Actor != sponsor || inv.State != inviteStateSubmitted || ln.Task != task {
+		return &inviteAccessError{Code: "forbidden", Message: "🚫 群成员身份或群策略已变更，无法查看报告"}
+	}
+	if err := b.verifyInviteActors(ctx, ln, tg, false); err != nil {
+		return err
+	}
+	if group, err := b.ctrl.ResultGroupID(ctx, sponsor, task); err != nil || group != ln.GroupID {
+		return &inviteAccessError{Code: "forbidden", Message: "🚫 群成员身份或群策略已变更，无法查看报告"}
+	}
+	return nil
+}
+
 func (b *Bot) sendInviteeSinglePage(ctx context.Context, sponsorActor string, inviteeChat, replyTo int64, res control.TaskResult, page int) error {
 	lg := b.langOf(ctx, inviteeChat)
 	opts, size, _, err := b.reportOptions(ctx, sponsorActor, res, lg)
@@ -3366,75 +3527,29 @@ func (b *Bot) sendInviteeSinglePage(ctx context.Context, sponsorActor string, in
 	if err != nil {
 		return err
 	}
+	if err := b.checkInviteeUpload(ctx, sponsorActor, inviteeChat, res.TaskID); err != nil {
+		return b.reply(ctx, inviteeChat, tr(lg, "🚫 群成员身份或群策略已变更，无法查看报告"))
+	}
 	_, err = b.client.sendPage(ctx, inviteeChat, reportFilename(res, page, p.Total), p.PNG, reportCaption(lg, res, p, opts.SpeedUnit), replyTo)
 	if err != nil {
-		return b.reply(ctx, inviteeChat, tr(lg, "❌ 报告未送达，可稍后再试"))
+		return b.reply(ctx, inviteeChat, manualDeliveryMessage(lg, &manualUploadError{cause: err}))
 	}
 	return nil
 }
 
 func (b *Bot) sendInviteeAllPages(ctx context.Context, sponsorActor string, inviteeChat, replyTo int64, res control.TaskResult) error {
 	lg := b.langOf(ctx, inviteeChat)
-	opts, size, total, err := b.reportOptions(ctx, sponsorActor, res, lg)
-	if err != nil {
-		return err
-	}
-	const maxMediaGroup = 10
-	batch := make([]mediaItem, 0, min(total, maxMediaGroup))
-	flush := func() error {
-		if len(batch) == 0 {
-			return nil
-		}
-		if len(batch) > 1 {
-			_, sendErr := b.client.sendMediaGroup(ctx, inviteeChat, batch, 0, replyTo)
-			if sendErr == nil {
-				clear(batch)
-				batch = batch[:0]
-				replyTo = 0
-				return nil
-			}
-			var api *APIError
-			if !errors.As(sendErr, &api) || !(api.Code == 400 || api.Code == 413 || (api.Code == 429 && api.RetryAfter == 0)) {
-				return sendErr
-			}
-		}
-		for _, item := range batch {
-			if _, sendErr := b.client.sendPage(ctx, inviteeChat, item.Filename, item.Data, item.Caption, replyTo); sendErr != nil {
-				return sendErr
-			}
-			replyTo = 0
-		}
-		clear(batch)
-		batch = batch[:0]
+	err := b.deliverCheckedPages(ctx, sponsorActor, inviteeChat, replyTo, res, func() error {
+		return b.checkInviteeUpload(ctx, sponsorActor, inviteeChat, res.TaskID)
+	})
+	if err == nil {
 		return nil
 	}
-	for i := 0; i < total; i++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		p, err := report.RenderPage(res.ResultSet, model.NewPage(i, size, len(res.NodeOrder)), opts)
-		if err != nil {
-			return err
-		}
-		asPhoto := shouldSendAsPhoto(p.PNG, inviteeChat < 0)
-		if len(batch) > 0 && asPhoto != batch[0].AsPhoto {
-			if err := flush(); err != nil {
-				return b.reply(ctx, inviteeChat, tr(lg, "❌ 报告未完全送达，可点选单页重新获取"))
-			}
-		}
-		batch = append(batch, mediaItem{
-			Filename: reportFilename(res, p.Index+1, p.Total),
-			Data:     p.PNG,
-			Caption:  reportCaption(lg, res, p, opts.SpeedUnit),
-			AsPhoto:  asPhoto,
-		})
-		if len(batch) == maxMediaGroup || i+1 == total {
-			if err := flush(); err != nil {
-				return b.reply(ctx, inviteeChat, tr(lg, "❌ 报告未完全送达，可点选单页重新获取"))
-			}
-		}
+	var access *inviteAccessError
+	if errors.As(err, &access) {
+		return b.reply(ctx, inviteeChat, tr(lg, "🚫 群成员身份或群策略已变更，无法查看报告"))
 	}
-	return nil
+	return b.reply(ctx, inviteeChat, manualDeliveryMessage(lg, err))
 }
 
 // sendInviteePagesCard sends the invitee the same page picker the task owner

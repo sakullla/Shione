@@ -32,20 +32,20 @@ type inviteBackendSummary struct {
 }
 
 type inviteContextResponse struct {
-	ID                  string                 `json:"id"`
-	State               string                 `json:"state"`
-	Role                string                 `json:"role"`
-	CanSubmit           bool                   `json:"can_submit"`
-	GroupID             string                 `json:"group_id"`
-	GroupTitle          string                 `json:"group_title"`
-	SponsorName         string                 `json:"sponsor_name"`
-	RecipientID         int64                  `json:"recipient_id"`
-	RecipientName       string                 `json:"recipient_name,omitempty"`
-	QuotaScope          string                 `json:"quota_scope"`
-	QuotaLabel          string                 `json:"quota_label"`
-	PersonalGroupReport bool                   `json:"personal_group_report"`
-	RequireConfirm      bool                   `json:"require_confirm"`
-	AllowPick           bool                   `json:"allow_pick"`
+	ID                   string                  `json:"id"`
+	State                string                  `json:"state"`
+	Role                 string                  `json:"role"`
+	CanSubmit            bool                    `json:"can_submit"`
+	GroupID              string                  `json:"group_id"`
+	GroupTitle           string                  `json:"group_title"`
+	SponsorName          string                  `json:"sponsor_name"`
+	RecipientID          int64                   `json:"recipient_id"`
+	RecipientName        string                  `json:"recipient_name,omitempty"`
+	QuotaScope           string                  `json:"quota_scope"`
+	QuotaLabel           string                  `json:"quota_label"`
+	PersonalGroupReport  bool                    `json:"personal_group_report"`
+	RequireConfirm       bool                    `json:"require_confirm"`
+	AllowPick            bool                    `json:"allow_pick"`
 	Preset               invitePresetOption      `json:"preset"`
 	AvailablePresets     []invitePresetOption    `json:"available_presets,omitempty"`
 	Backends             []inviteBackendSummary  `json:"backends"`
@@ -53,18 +53,18 @@ type inviteContextResponse struct {
 	MaxBackends          int                     `json:"max_backends,omitempty"`
 	BackendSelectionMode string                  `json:"backend_selection_mode,omitempty"`
 	Items                []string                `json:"items,omitempty"`
-	OfferedItems        []model.TestItem        `json:"offered_items,omitempty"`
-	Speed               *control.SpeedEffective `json:"speed,omitempty"`
-	Filter              model.Filter            `json:"filter"`
-	FilterLocked        bool                   `json:"filter_locked"`
-	ExpiresAt           time.Time              `json:"expires_at"`
-	ClaimExpiresAt      *time.Time             `json:"claim_expires_at,omitempty"`
-	ServerNow           time.Time              `json:"server_now"`
-	DraftID             string                 `json:"draft_id,omitempty"`
-	DraftRevision       int                    `json:"draft_revision,omitempty"`
-	DraftNodes          int                     `json:"draft_nodes,omitempty"`
-	TaskID              string                  `json:"task_id,omitempty"`
-	ReportPrefs         model.ReportPreferences `json:"report_prefs,omitempty"`
+	OfferedItems         []model.TestItem        `json:"offered_items,omitempty"`
+	Speed                *control.SpeedEffective `json:"speed,omitempty"`
+	Filter               model.Filter            `json:"filter"`
+	FilterLocked         bool                    `json:"filter_locked"`
+	ExpiresAt            time.Time               `json:"expires_at"`
+	ClaimExpiresAt       *time.Time              `json:"claim_expires_at,omitempty"`
+	ServerNow            time.Time               `json:"server_now"`
+	DraftID              string                  `json:"draft_id,omitempty"`
+	DraftRevision        int                     `json:"draft_revision,omitempty"`
+	DraftNodes           int                     `json:"draft_nodes,omitempty"`
+	TaskID               string                  `json:"task_id,omitempty"`
+	ReportPrefs          model.ReportPreferences `json:"report_prefs,omitempty"`
 }
 
 type invitePreviewRequest struct {
@@ -133,7 +133,7 @@ func writeInviteAccessErr(w http.ResponseWriter, err error) {
 			status = http.StatusNotFound
 		case "expired", "canceled":
 			status = http.StatusGone
-		case "used", "claimed_by_other", "conflict":
+		case "used", "claimed_by_other", "conflict", "backend_offline", "preset_unavailable":
 			status = http.StatusConflict
 		case "invalid_request":
 			status = http.StatusBadRequest
@@ -199,6 +199,18 @@ func (b *Bot) authenticateInviteCaller(r *http.Request, auth func(*http.Request)
 }
 
 func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord, role string, canSubmit bool) inviteContextResponse {
+	var resumedFilter model.Filter
+	if !canSubmit && inv.State == inviteStateClaimed {
+		inv.DraftID, inv.DraftRev, inv.DraftNodes = "", 0, 0
+	}
+	if canSubmit && inv.DraftID != "" && (inv.State == inviteStateOpen || inv.State == inviteStateClaimed) {
+		if p, err := b.currentInvitePreview(ctx, ln, inv, inv.ClaimedBy); err == nil {
+			applyInvitePreview(&inv, p)
+			resumedFilter = p.Filter
+		} else {
+			inv.DraftID, inv.DraftRev, inv.DraftNodes = "", 0, 0
+		}
+	}
 	cat, _ := b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
 	backends := make([]inviteBackendSummary, 0, len(inv.Backends))
 	availableBackends := make([]inviteBackendSummary, 0, len(cat.Backends))
@@ -243,7 +255,7 @@ func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord
 			}
 			backends = append(backends, inviteBackendSummary{ID: bk.ID, Name: name, State: string(bk.State)})
 		} else {
-			backends = append(backends, inviteBackendSummary{ID: id, Name: id, State: string(model.BackendOnline)})
+			backends = append(backends, inviteBackendSummary{ID: id, Name: id, State: string(model.BackendOffline)})
 		}
 	}
 
@@ -298,6 +310,7 @@ func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord
 	}
 
 	var filter model.Filter
+	filter = resumedFilter
 	filterLocked := false
 	if sponsorSess, err := b.loadSession(ctx, ln.Actor, ln.TGID, ln.ID); err == nil && !sponsorSess.Filter.Empty() {
 		filter = sponsorSess.Filter
@@ -324,20 +337,20 @@ func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord
 
 	speedEff := cat.Speed.Combined
 	resp := inviteContextResponse{
-		ID:                  inv.ID,
-		State:               inv.State,
-		Role:                role,
-		CanSubmit:           canSubmit,
-		GroupID:             strconv.FormatInt(ln.Chat, 10),
-		GroupTitle:          inv.GroupTitle,
-		SponsorName:         inv.SponsorName,
-		RecipientID:         inv.Recipient,
-		RecipientName:       inv.RecipientName,
-		QuotaScope:          quotaScope,
-		QuotaLabel:          quotaLbl,
-		PersonalGroupReport: personalGroupReport,
-		RequireConfirm:      inv.RequireConfirm,
-		AllowPick:           inv.AllowPick,
+		ID:                   inv.ID,
+		State:                inv.State,
+		Role:                 role,
+		CanSubmit:            canSubmit,
+		GroupID:              strconv.FormatInt(ln.Chat, 10),
+		GroupTitle:           inv.GroupTitle,
+		SponsorName:          inv.SponsorName,
+		RecipientID:          inv.Recipient,
+		RecipientName:        inv.RecipientName,
+		QuotaScope:           quotaScope,
+		QuotaLabel:           quotaLbl,
+		PersonalGroupReport:  personalGroupReport,
+		RequireConfirm:       inv.RequireConfirm,
+		AllowPick:            inv.AllowPick,
 		Preset:               presetOpt,
 		AvailablePresets:     available,
 		Backends:             backends,
@@ -345,17 +358,17 @@ func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord
 		MaxBackends:          maxBackendsOf(cat),
 		BackendSelectionMode: selectionMode,
 		Items:                slices.Clone(inv.Items),
-		OfferedItems:        slices.Clone(cat.Items),
-		Speed:               &speedEff,
-		Filter:              filter,
-		FilterLocked:        filterLocked,
-		ExpiresAt:           time.Unix(inv.Expires, 0),
-		ServerNow:           b.now(),
-		DraftID:             inv.DraftID,
-		DraftRevision:       inv.DraftRev,
-		DraftNodes:          inv.DraftNodes,
-		TaskID:              inv.TaskID,
-		ReportPrefs:         reportPrefs,
+		OfferedItems:         slices.Clone(cat.Items),
+		Speed:                &speedEff,
+		Filter:               filter,
+		FilterLocked:         filterLocked,
+		ExpiresAt:            time.Unix(inv.Expires, 0),
+		ServerNow:            b.now(),
+		DraftID:              inv.DraftID,
+		DraftRevision:        inv.DraftRev,
+		DraftNodes:           inv.DraftNodes,
+		TaskID:               inv.TaskID,
+		ReportPrefs:          reportPrefs,
 	}
 	if inv.ClaimExpires > 0 && inv.State == inviteStateClaimed {
 		t := time.Unix(inv.ClaimExpires, 0)
@@ -574,8 +587,8 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 			return
 		}
 		if len(req.Backends) > 0 {
-			if invCheck, lnCheck, rErr := b.readInvite(ctx, id); rErr == nil && invCheck.DraftID == req.DraftID {
-				if draft, dErr := b.ctrl.ContinuationDraft(ctx, lnCheck.Actor, invCheck.ID); dErr == nil && len(draft.SelectedBackends) > 0 && !equalStringSets(req.Backends, draft.SelectedBackends) {
+			if invCheck, lnCheck, rErr := b.readInvite(ctx, id); rErr == nil && invCheck.ClaimedBy == tgID && invCheck.DraftID == req.DraftID {
+				if draft, dErr := b.currentInvitePreview(ctx, lnCheck, invCheck, tgID); dErr == nil && len(draft.SelectedBackends) > 0 && !equalStringSets(req.Backends, draft.SelectedBackends) {
 					writeInviteError(w, http.StatusConflict, "conflict", "测速后端已变更，请重新预览后再提交")
 					return
 				}

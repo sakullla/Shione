@@ -23,6 +23,18 @@ func (b *Bot) scheduleBotDelete(ctx context.Context, chat, msg int64, delay time
 	return err
 }
 
+// A reply belongs to its author. Do not send its cleanup warning to
+// the member who ran the command, including for anonymous senders.
+func sourceAuthor(m *Message, id int64) int64 {
+	if m.ReplyTo != nil && m.ReplyTo.MessageID == id {
+		m = m.ReplyTo
+	}
+	if m.From == nil || m.From.IsBot || m.SenderChat != nil {
+		return 0
+	}
+	return m.From.ID
+}
+
 // queueSensitiveDelete queues a user message that carries subscription input
 // for deletion now. Without delete permission the submitter is told privately
 // (warn=1), like every other group source message.

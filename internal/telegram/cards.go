@@ -82,6 +82,12 @@ func (b *Bot) keys(ctx context.Context, s *session, rows [][]choice) (keyboard, 
 				"gs-toggle-quota", "gs-clear-filter", "gs-reset-params", "group-cancel":
 				version = 0 // Task, invitation and top-level navigation actions recheck access cleanly across refreshes/binding.
 			}
+			if item.command == "gs-run" || item.command == "gs-pick-backend" {
+				sourceID, _, _ := strings.Cut(item.value, "|")
+				if err = tx.QueryRowContext(ctx, "SELECT revision FROM tg_group_sources WHERE id=? AND chat=?", sourceID, s.ChatID).Scan(&version); err != nil {
+					return nil, err
+				}
+			}
 			_, err = tx.ExecContext(ctx, `INSERT INTO tg_actions(id,actor,tgid,chat,thread,slot,version,command,value,expires) VALUES(?,?,?,?,?,?,?,?,?,?)`, key, s.Actor, s.TGID, s.ChatID, s.ThreadID, s.Key, version, item.command, item.value, b.now().Add(24*time.Hour).Unix())
 			if err != nil {
 				return nil, err
@@ -167,6 +173,7 @@ func (b *Bot) botName(ctx context.Context) (string, error) {
 // Reuse one membership lookup while building a single card or authorizing a
 // single upload. Further updates and deliveries use a fresh context.
 type membershipLookupKey struct{}
+type uncachedMembershipKey struct{}
 type membershipLookup struct {
 	group, tg string
 	lookup    func() (control.GroupMembership, error)
@@ -192,7 +199,7 @@ func (b *Bot) fetchMembership(ctx context.Context, group, tg string) (control.Gr
 		return control.GroupMembership{}, err
 	}
 	key := memberCacheKey{group: group, tg: tg}
-	if b.memberCacheTTL > 0 {
+	if b.memberCacheTTL > 0 && ctx.Value(uncachedMembershipKey{}) == nil {
 		now := b.now()
 		b.memberCacheMu.Lock()
 		if entry, ok := b.memberCache[key]; ok {
@@ -353,7 +360,7 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 			}
 		}
 		if replyImportable(m) {
-			if delErr := b.queueSensitiveDelete(ctx, m.Chat.ID, m.ReplyTo.MessageID, m.From.ID); delErr != nil {
+			if delErr := b.queueSensitiveDelete(ctx, m.Chat.ID, m.ReplyTo.MessageID, sourceAuthor(m, m.ReplyTo.MessageID)); delErr != nil {
 				return delErr
 			}
 		}

@@ -174,7 +174,7 @@ func (b *Bot) handleGroupSubInfo(ctx context.Context, m *Message, actor, groupID
 		_ = b.queueGroupCommand(ctx, m.Chat.ID, m.MessageID, m.From.ID)
 	}
 	if m.ReplyTo != nil && (replyURL != "" || replyImportable(m)) {
-		if err := b.queueSensitiveDelete(ctx, m.Chat.ID, m.ReplyTo.MessageID, m.From.ID); err != nil {
+		if err := b.queueSensitiveDelete(ctx, m.Chat.ID, m.ReplyTo.MessageID, sourceAuthor(m, m.ReplyTo.MessageID)); err != nil {
 			return err
 		}
 	}

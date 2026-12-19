@@ -168,7 +168,12 @@ func (b *Bot) storedGroupDeliveryFailureNote(ctx context.Context, d delivery, l 
 	if reason == "permission" || reason == "机器人缺少发图或发文件权限" {
 		return tr(l, "⚠️ 自动发图失败 · 机器人缺少发图或发文件权限，授权后可点下方「群内发原图」补发")
 	}
-	var page int
+	var page, total int
+	if _, e := fmt.Sscanf(reason, "第 %d 页待取/%d", &page, &total); e == nil && page > 0 && total > 1 {
+		if receipts := b.pageReceipts(ctx, d, l, total); receipts != "" {
+			return receipts + "\n" + groupDeliveryFailureNote(l, state, page, nil)
+		}
+	}
 	if _, e := fmt.Sscanf(reason, "第 %d 页待取", &page); e == nil && page > 0 {
 		return groupDeliveryFailureNote(l, state, page, nil)
 	}
@@ -207,6 +212,9 @@ func (b *Bot) recordPageFailure(ctx context.Context, d delivery, baseCard string
 		state = "uncertain"
 	}
 	reason := fmt.Sprintf("第 %d 页待取", page)
+	if total > 1 {
+		reason += fmt.Sprintf("/%d", total)
+	}
 	if isTelegramPermissionError(cause) {
 		reason = "机器人缺少发图或发文件权限"
 	}
@@ -231,9 +239,8 @@ func (b *Bot) recordPageFailure(ctx context.Context, d delivery, baseCard string
 			note = tr(l, "等待核实群成员身份")
 		}
 		if total > 1 {
-			var sent int
-			if b.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM tg_pages WHERE task=? AND chat=? AND state='sent' AND page<=?", d.Task, d.Chat, total).Scan(&sent) == nil {
-				note = trf(l, "原图已送达 %d/%d 页", sent, total) + "\n" + note
+			if receipts := b.pageReceipts(ctx, d, l, total); receipts != "" {
+				note = receipts + "\n" + note
 			}
 		}
 		b.updateDeliveryCardFailure(ctx, d, baseCard+"\n"+note, l)
@@ -967,7 +974,7 @@ func (b *Bot) sendSinglePage(ctx context.Context, s *session, task string, page 
 	}
 	_, err = b.client.sendPage(ctx, s.ChatID, reportFilename(res, page, p.Total), p.PNG, reportCaption(l, res, p, opts.SpeedUnit), s.replyTo)
 	if err != nil {
-		return b.reply(ctx, s.ChatID, "❌ 报告未送达，可再点「获取报告」")
+		return b.reply(ctx, s.ChatID, manualDeliveryMessage(l, &manualUploadError{cause: err}))
 	}
 	return nil
 }
@@ -985,12 +992,16 @@ func (b *Bot) sendAllPages(ctx context.Context, s *session, task string) error {
 		if errors.As(err, &reqErr) {
 			return b.sessionErrorCard(ctx, s, err)
 		}
-		return b.reply(ctx, s.ChatID, "❌ 报告未完全送达，可点选单页重新获取")
+		return b.reply(ctx, s.ChatID, manualDeliveryMessage(s.lang, err))
 	}
 	return nil
 }
 
 func (b *Bot) deliverReportPages(ctx context.Context, actor string, chatID, replyTo int64, result control.TaskResult) error {
+	return b.deliverCheckedPages(ctx, actor, chatID, replyTo, result, func() error { return b.checkPrivateReportAccess(ctx, actor, chatID, result.TaskID) })
+}
+
+func (b *Bot) deliverCheckedPages(ctx context.Context, actor string, chatID, replyTo int64, result control.TaskResult, check func() error) error {
 	if len(result.NodeOrder) == 0 && result.Failure == nil {
 		return b.reply(ctx, chatID, "📭 任务没有可渲染的节点")
 	}
@@ -1001,8 +1012,15 @@ func (b *Bot) deliverReportPages(ctx context.Context, actor string, chatID, repl
 	}
 	const maxMediaGroup = 10
 	batch := make([]mediaItem, 0, min(total, maxMediaGroup))
+	states := make([]string, total)
+	start := 0
 	flush := func() error {
-		err := b.sendReportBatch(ctx, actor, chatID, replyTo, result.TaskID, batch)
+		err := b.sendCheckedBatch(ctx, chatID, replyTo, batch, check, states[start:start+len(batch)])
+		start += len(batch)
+		var upload *manualUploadError
+		if errors.As(err, &upload) {
+			upload.states = states
+		}
 		clear(batch)
 		batch = batch[:0]
 		replyTo = 0
@@ -1038,28 +1056,40 @@ func (b *Bot) deliverReportPages(ctx context.Context, actor string, chatID, repl
 }
 
 func (b *Bot) sendReportBatch(ctx context.Context, actor string, chatID, replyTo int64, task string, batch []mediaItem) error {
+	return b.sendCheckedBatch(ctx, chatID, replyTo, batch, func() error { return b.checkPrivateReportAccess(ctx, actor, chatID, task) }, make([]string, len(batch)))
+}
+
+func (b *Bot) sendCheckedBatch(ctx context.Context, chatID, replyTo int64, batch []mediaItem, check func() error, states []string) error {
 	if len(batch) > 1 {
-		if err := b.checkPrivateReportAccess(ctx, actor, chatID, task); err != nil {
+		if err := check(); err != nil {
 			return err
 		}
 		_, err := b.client.sendMediaGroup(ctx, chatID, batch, 0, replyTo)
 		if err == nil {
+			for i := range states {
+				states[i] = "sent"
+			}
 			return nil
 		}
 		// A missing receipt or broken connection can mean Telegram already
 		// delivered the album. Only split batches on a definite rejection.
 		var api *APIError
 		if !errors.As(err, &api) || !(api.Code == 400 || api.Code == 413 || api.Code == 429 && api.RetryAfter == 0) {
-			return err
+			for i := range states {
+				states[i], _ = deliveryFault(err)
+			}
+			return &manualUploadError{cause: err, states: states}
 		}
 	}
-	for _, item := range batch {
-		if err := b.checkPrivateReportAccess(ctx, actor, chatID, task); err != nil {
+	for i, item := range batch {
+		if err := check(); err != nil {
 			return err
 		}
 		if _, err := b.client.sendPage(ctx, chatID, item.Filename, item.Data, item.Caption, replyTo); err != nil {
-			return err
+			states[i], _ = deliveryFault(err)
+			return &manualUploadError{cause: err, states: states}
 		}
+		states[i] = "sent"
 		replyTo = 0
 	}
 	return nil

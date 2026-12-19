@@ -99,6 +99,7 @@ func (b *Bot) openDelivery() error {
 	// card and tgid let an expired staged input close its scope card and
 	// report an undeletable source to the initiator.
 	if err = ensureTableColumns(tx, "tg_group_sources", [][2]string{
+		{"revision", "INTEGER NOT NULL DEFAULT 1"},
 		{"card", "INTEGER NOT NULL DEFAULT 0"},
 		{"tgid", "INTEGER NOT NULL DEFAULT 0"},
 	}); err != nil {
@@ -108,6 +109,8 @@ func (b *Bot) openDelivery() error {
 		{"sponsor_name", "TEXT NOT NULL DEFAULT ''"},
 		{"recipient_name", "TEXT NOT NULL DEFAULT ''"},
 		{"group_title", "TEXT NOT NULL DEFAULT ''"},
+		{"claim_generation", "INTEGER NOT NULL DEFAULT 0"},
+		{"draft_config", "TEXT NOT NULL DEFAULT ''"},
 		{"claimed_by", "INTEGER NOT NULL DEFAULT 0"},
 		{"claimed_name", "TEXT NOT NULL DEFAULT ''"},
 		{"claim_expires", "INTEGER NOT NULL DEFAULT 0"},

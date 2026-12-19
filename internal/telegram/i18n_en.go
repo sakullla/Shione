@@ -3,6 +3,14 @@ package telegram
 // enDict translates the Chinese source phrases of this package to English.
 // TestEnglishCatalogCoversSources keeps it complete.
 var enDict = map[string]string{
+	"第 %d 页待取/%d": "Page %d pending of %d",
+	"🔄 重新检查": "🔄 Check again",
+	"已保留输入，尚未开测。请在发起人调整配置后重新检查。": "Your input is saved. No test has started. Check again after the sender updates the setup.",
+	"指定后端离线或已移除，请重新选择后端。": "A selected backend is offline or no longer available. Choose a backend again.",
+	"指定方案已失效，请重新选择方案。": "The selected preset is unavailable. Choose a different preset.",
+	"已送达 %s": "Delivered %s",
+	"不确定 %s": "Unconfirmed %s",
+	"待处理 %s": "Pending %s",
 	"⌛ 规则已不存在，请先切换方案。": "⌛ This rule no longer exists. Choose a different preset first.",
 	"⚠️ 原图送达不确定，请先核对聊天记录再补发。": "⚠️ Delivery is uncertain. Check this chat before requesting the report again.",
 	"不带订阅发起邀请，在私聊或工作台提交。请先核对额度和发图范围。": "Omit the subscription to start an invite. Check the quota and audience, then submit in DM or the Mini App.",

@@ -464,7 +464,7 @@ func (b *Bot) queueGroupInputDelete(ctx context.Context, m *Message, source int6
 		return b.queueGroupCommand(ctx, m.Chat.ID, m.MessageID, m.From.ID)
 	}
 	if source > 0 && replyImportable(m) {
-		if err := b.queueSensitiveDelete(ctx, m.Chat.ID, source, m.From.ID); err != nil {
+		if err := b.queueSensitiveDelete(ctx, m.Chat.ID, source, sourceAuthor(m, source)); err != nil {
 			return err
 		}
 	}
@@ -815,7 +815,7 @@ func (b *Bot) saveGroupSource(ctx context.Context, chat int64, id string, staged
 	if err != nil {
 		return err
 	}
-	_, err = b.db.ExecContext(ctx, "UPDATE tg_group_sources SET input=? WHERE id=? AND chat=?", string(raw), id, chat)
+	_, err = b.db.ExecContext(ctx, "UPDATE tg_group_sources SET revision=revision+1,input=? WHERE id=? AND chat=?", string(raw), id, chat)
 	return err
 }
 
@@ -1380,47 +1380,37 @@ func (b *Bot) handleGroupSourceAction(ctx context.Context, q *CallbackQuery, a a
 		return b.edit(ctx, a.Chat, q.Message.MessageID, text, keys)
 	}
 
-	if a.Command == "gs-run" {
-		raw, command, source, err := b.claimGroupSource(ctx, a.Chat, sourceID)
-		if err != nil {
-			return err
-		}
-		if raw == "" {
-			var existingTask string
-			if b.db.QueryRowContext(ctx, "SELECT task FROM tg_launches WHERE chat=? AND thread=? AND card=?", a.Chat, a.Thread, q.Message.MessageID).Scan(&existingTask) == nil && existingTask != "" {
-				return toast("✅ 任务已受理，进度见当前卡片")
+	if a.Command == "gs-run" || a.Command == "gs-pick-backend" {
+		// Compare the card revision in the same statement that reads its input.
+		var raw string
+		var command, source int64
+		err := b.db.QueryRowContext(ctx, `UPDATE tg_group_sources SET expires=max(expires,?)
+ WHERE id=? AND chat=? AND expires>? AND revision=? AND card=? AND tgid=?
+ RETURNING input,command,source`, b.now().Add(groupSourceClaim).Unix(), sourceID, a.Chat, b.now().Unix(), a.Version, q.Message.MessageID, a.TGID).Scan(&raw, &command, &source)
+		if errors.Is(err, sql.ErrNoRows) {
+			var active bool
+			if e := b.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tg_group_sources WHERE id=? AND chat=? AND expires>?)", sourceID, a.Chat, b.now().Unix()).Scan(&active); e != nil || active {
+				return toast(toastExpired)
 			}
-			b.answerAsync(ctx, q.ID)
-			return b.closeGroupCard(ctx, a.Chat, q.Message.MessageID, b.expiredSourceText(ctx, l))
-		}
-		staged, err := decodeStagedGroupInput(raw)
-		if err != nil {
-			return err
-		}
-		if staged.MultiSelect && len(staged.Backends) == 0 {
-			return toast("🖥 请至少选择 1 个在线后端")
-		}
-		staged.MultiSelect = false
-		return runStaged(staged, command, source)
-	}
-
-	if a.Command == "gs-pick-backend" {
-		raw, command, source, err := b.claimGroupSource(ctx, a.Chat, sourceID)
-		if err != nil {
-			return err
-		}
-		if raw == "" {
-			// The original card may now carry a submitted task. An old
-			// backend button must never turn it back into an expiry notice.
 			if b.isDeliveryCard(ctx, a.Chat, q.Message.MessageID) {
 				return toast("✅ 任务已受理，进度见当前卡片")
 			}
 			b.answerAsync(ctx, q.ID)
 			return b.closeGroupCard(ctx, a.Chat, q.Message.MessageID, b.expiredSourceText(ctx, l))
 		}
+		if err != nil {
+			return err
+		}
 		staged, err := decodeStagedGroupInput(raw)
 		if err != nil {
 			return err
+		}
+		if a.Command == "gs-run" {
+			if staged.MultiSelect && len(staged.Backends) == 0 {
+				return toast("🖥 请至少选择 1 个在线后端")
+			}
+			staged.MultiSelect = false
+			return runStaged(staged, command, source)
 		}
 		cat, cErr := b.ctrl.LightCatalog(ctx, actor, staged.effectiveGroupID(a.Chat), nil)
 		if cErr != nil {
