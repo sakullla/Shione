@@ -225,6 +225,7 @@ func (c *Controller) actionTask(ctx context.Context, actor, id string, stop bool
 }
 
 type TaskSummary struct {
+	Diagnostic bool            `json:"-"`
 	Progress   model.Progress  `json:"progress"`
 	State      model.TaskState `json:"state"`
 	Nodes      int             `json:"nodes"`
@@ -243,7 +244,7 @@ func (c *Controller) Summary(ctx context.Context, actor, id string) (TaskSummary
 	if err != nil {
 		return TaskSummary{}, err
 	}
-	summary := TaskSummary{Progress: rec.Task.Progress, State: rec.Task.State, Nodes: len(rec.Nodes)}
+	summary := TaskSummary{Diagnostic: rec.Params.Diagnostic != "", Progress: rec.Task.Progress, State: rec.Task.State, Nodes: len(rec.Nodes)}
 	summary.Progress.Backends = nil
 	measurements, err := c.store.loadMeasurements(id)
 	if err != nil {

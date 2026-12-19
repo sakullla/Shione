@@ -28,7 +28,7 @@ func (*diagnosticExecutor) Cancel(context.Context, string, string, int) (worker.
 func testObservation() *diagnostics.Observation {
 	got, zero, ms := 4, 0, 30.0
 	noReply, loss, last, best, worst, std := 100., 20., 31., 27., 33., 2.2
-	dst := diagnostics.Hop{Number: 2, Sent: 5, Received: &got, Avg: &ms, Loss: &loss, Last: &last, Best: &best, Worst: &worst, StdDev: &std, Responders: []string{"H2"}}
+	dst := diagnostics.Hop{Country: "JP", ASN: 2497, Number: 2, Sent: 5, Received: &got, Avg: &ms, Loss: &loss, Last: &last, Best: &best, Worst: &worst, StdDev: &std, Responders: []string{"H2"}}
 	entry := diagnostics.Segment{Requested: 5, Side: "entry", Origin: "backend", Target: "secret", Address: "192.0.2.7", Condition: "hidden", Family: 4, Protocol: "icmp", Rounds: 5, Started: time.Now().Unix(), State: "reached", Hops: []diagnostics.Hop{{Number: 1, Sent: 5, Received: &zero, Loss: &noReply}, dst}, Destination: &dst}
 	exit := diagnostics.Segment{Requested: 5, Side: "exit", Origin: "probe", Target: "office", Family: 4, Protocol: "icmp", Started: entry.Started, State: "probe_unavailable"}
 	return &diagnostics.Observation{Mode: diagnostics.Both, Segments: []diagnostics.Segment{entry, exit}}
@@ -73,6 +73,7 @@ var diagnosticYAML = strings.ReplaceAll(nativeYAML, "127.0.0.1", "192.0.2.7")
 func TestDiagnosticFromPreview(t *testing.T) {
 	e := diagnosticEnv(t)
 	e.send(200, "/preview "+diagnosticYAML)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblAdjust)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "高级测试")
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "两段对照")
 	review := e.api.cardAt(t, 200, 0)
@@ -178,7 +179,12 @@ func TestDiagnosticFromReport(t *testing.T) {
 	card := func() sentMessage { return e.api.cardAt(t, 200, 0) }
 	click := func(text string) { e.click(t, 200, card(), text) }
 	initial := card().ID
+	if rows := card().Markup.Rows; len(rows) != 3 || len(rows[1]) != 2 || len(rows[2]) != 2 {
+		t.Fatal("unexpected ordinary test shortcuts", rows)
+	}
 	click(lblDiagnostic)
+	click("更多诊断")
+	click(lblBack)
 	click("返回原报告")
 	if card().ID != initial || len(e.tasks("200")) != 1 {
 		t.Fatal(card().Text)
@@ -323,6 +329,7 @@ func TestDiagnosticInviteDM(t *testing.T) {
 	}
 	e.send(301, "/start invite_"+id)
 	click := func(text string) { e.click(t, 301, e.api.cardAt(t, 301, 0), text) }
+	click(lblPickItems)
 	click(lblDiagnostic)
 	click("两段对照")
 	e.send(301, diagnosticYAML)
@@ -371,10 +378,12 @@ func TestDiagnosticSummary(t *testing.T) {
 	if s := check(&diagnostics.Observation{Mode: diagnostics.Loaded, Idle: idle, Load: &diagnostics.Distribution{Count: 2, Median: &load}, Delta: &delta}, "↓", "增量 60.0 ms"); strings.Contains(s, "↑") {
 		t.Fatal(s)
 	}
-	check(&diagnostics.Observation{Mode: diagnostics.HTTP, Reused: true, HTTPState: "redirect", HTTPStatus: 302, Phases: map[string]float64{"ttfb": 35}}, "首个请求", "重定向", "复用连接", "DNS 不可见", "总首字节 35.0 ms")
+	if text := check(&diagnostics.Observation{Mode: diagnostics.HTTP, Reused: true, HTTPState: "redirect", HTTPStatus: 302, Phases: map[string]float64{"ttfb": 35}}, "首个请求", "重定向", "复用连接", "总首字节 35.0 ms"); strings.Contains(text, "DNS") {
+		t.Fatal(text)
+	}
 	o := testObservation()
 	*o.Segments[0].Destination.Received = 5
-	check(o, "中间跳可能限制回复", "未响应 0.0%")
+	check(o, "中间跳可能限制回复", "未响应 0.0%", "🇯🇵 日本 AS2497")
 	o.Mode = "trace_both"
 	if s := check(o, "终点回复 5/5"); strings.Contains(s, "%") {
 		t.Fatal(s)
@@ -407,6 +416,7 @@ func TestDiagnosticFallbackCards(t *testing.T) {
 	e := diagnosticEnv(t)
 	e.send(200, "/preview "+diagnosticYAML)
 	card := func() sentMessage { return e.api.cardAt(t, 200, 0) }
+	e.click(t, 200, card(), lblAdjust)
 	preview := card()
 	e.api.mu.Lock()
 	e.api.failEdit = true
@@ -442,7 +452,8 @@ func TestDiagnosticFallbackCards(t *testing.T) {
 	if len(e.tasks("200")) != 0 {
 		t.Fatal("confirmed after back")
 	}
-	e.click(t, 200, restored, lblDiagnostic)
+	e.click(t, 200, restored, lblAdjust)
+	e.click(t, 200, card(), lblDiagnostic)
 	e.click(t, 200, card(), "两段对照")
 	confirm = card()
 	e.click(t, 200, confirm, lblStartDiagnostic)
@@ -487,6 +498,7 @@ func TestDiagnosticSelfInviteReload(t *testing.T) {
 		t.Fatal("missing self invitation link")
 	}
 	e.send(200, "/start invite_"+id)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblPickItems)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), lblDiagnostic)
 	e.click(t, 200, e.api.cardAt(t, 200, 0), "两段对照")
 	e.send(200, diagnosticYAML)

@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { Select } from "@/components/ui";
 import { CommandPalette } from "@/components/CommandPalette";
+import { StarGlint } from "@/components/AnimeVisuals";
 import { t } from "@/i18n";
 import { useApp } from "@/context/AppContext";
 import {
@@ -190,7 +191,7 @@ export function Shell({
   const paletteTooltip = `${t("命令面板")} (${isMac ? "⌘K" : "Ctrl+K"})`;
 
   return (
-    <div className="flex min-h-screen flex-col bg-[var(--bg)] text-[var(--ink)]">
+    <div className="tide-backdrop flex min-h-screen flex-col bg-[var(--bg)] text-[var(--ink)]">
       <a
         href="#content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-xl focus:border focus:border-[var(--brand-line)] focus:bg-[var(--surface)] focus:px-3.5 focus:py-2 focus:text-xs focus:font-medium focus:text-[var(--ink)] focus:shadow-[var(--shadow-md)]"
@@ -200,6 +201,7 @@ export function Shell({
 
       {/* Dual-Mode Floating Crystal Navigation Bar */}
       <header className="nav-glass sticky top-0 z-30 border-b border-[var(--line)]">
+        <div aria-hidden="true" className="prism-ribbon opacity-90" />
         <div className="mx-auto flex h-14 w-full max-w-[1380px] items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
           {isAdminMode ? (
             /* Admin Workspace Header Left: One-click Return + Workspace Context */
@@ -243,13 +245,21 @@ export function Shell({
               </div>
             </div>
           ) : (
-            /* Workspace identity */
+            /* Daily Testing Header Left: Crystalline Brand Lockup */
             <div className="flex min-w-0 items-center gap-2.5">
               <a
                 href="#home"
                 className="group flex shrink-0 items-center gap-2.5 rounded-xl py-1 pr-1.5"
               >
                 <span className="relative flex shrink-0">
+                  <span
+                    aria-hidden="true"
+                    className="absolute -inset-1 rounded-xl opacity-0 blur-md transition-opacity duration-200 group-hover:opacity-75"
+                    style={{
+                      background:
+                        "linear-gradient(135deg, var(--brand), var(--brand-2))",
+                    }}
+                  />
                   <img
                     src="/assets/mark.svg"
                     alt=""
@@ -267,6 +277,7 @@ export function Shell({
                     Shione
                   </span>
                   <span className="hidden items-center gap-0.5 rounded-md border border-[var(--brand-line)] bg-[var(--brand-soft)] px-1.5 py-px font-mono text-[10px] font-semibold tracking-wider text-[var(--brand-ink)] sm:inline-flex">
+                    <StarGlint className="h-2.5 w-2.5" />
                     汐音
                   </span>
                 </span>
@@ -274,11 +285,11 @@ export function Shell({
             </div>
           )}
 
-          {/* Primary navigation */}
+          {/* Daily Testing Header Center: Crystalline Capsule Navigation */}
           {!isAdminMode && (
             <nav
               aria-label={t("主导航")}
-              className="hidden shrink-0 items-center gap-1 md:flex"
+              className="hidden items-center gap-1 rounded-full border border-[var(--line-strong)] bg-[var(--surface-2)]/75 p-1 shadow-[var(--shadow-xs)] md:flex"
             >
               {dailyNavItems.map((item) => {
                 const active = route.page === item.id;
@@ -287,9 +298,9 @@ export function Shell({
                     key={item.id}
                     href={item.href}
                     aria-current={active ? "page" : undefined}
-                    className={`relative inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                    className={`relative inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[13px] font-semibold transition-all duration-150 ${
                       active
-                        ? "bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                        ? "bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)] ring-1 ring-[var(--brand-line)]"
                         : "text-[var(--ink-2)] hover:text-[var(--ink)]"
                     }`}
                   >
@@ -376,7 +387,7 @@ export function Shell({
               {theme === "dark" ? (
                 <Sun aria-hidden="true" className="h-4 w-4 text-amber-300" />
               ) : (
-                <Moon aria-hidden="true" className="h-4 w-4 text-[var(--muted)]" />
+                <Moon aria-hidden="true" className="h-4 w-4 text-indigo-500" />
               )}
             </button>
 
@@ -384,7 +395,7 @@ export function Shell({
               href="#account"
               title={displayName}
               aria-label={displayName}
-              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--brand)] text-xs font-bold text-[var(--brand-on)] ring-2 ring-[var(--surface)] transition-transform hover:scale-[1.06] sm:inline-flex"
+              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[var(--brand)] via-[var(--brand-2)] to-[var(--brand-3)] text-xs font-bold text-white shadow-[0_2px_10px_-2px_var(--brand-glow)] ring-2 ring-[var(--surface)] transition-transform hover:scale-[1.06] sm:inline-flex"
             >
               {avatarChar}
             </a>
@@ -425,7 +436,7 @@ export function Shell({
       {/* Mobile Native-Feel Solid-Frosted Bottom Dock */}
       <nav
         aria-label={t("主导航")}
-        className="safe-bottom fixed inset-x-0 bottom-0 z-40 flex border-t border-[var(--line)] bg-[var(--surface)]/96 px-2  md:hidden"
+        className="safe-bottom fixed inset-x-0 bottom-0 z-40 flex border-t border-[var(--line)] bg-[var(--surface)]/96 px-2 shadow-[0_-8px_24px_-12px_rgba(0,0,0,0.35)] backdrop-blur-md md:hidden"
       >
         {mobileNavItems.map((item) => {
           const active = route.page === item.id;

@@ -59,7 +59,7 @@ function WorkspaceRouter() {
 
   if (stage === "loading") {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[var(--bg)] p-6 text-sm text-[var(--muted)]">
+      <div className="flex tide-backdrop min-h-screen items-center justify-center bg-[var(--bg)] p-6 text-sm text-[var(--muted)]">
         <div className="card-surface flex flex-col items-center gap-3.5 rounded-3xl px-8 py-7 text-center">
           <div className="relative">
             <img
@@ -85,7 +85,7 @@ function WorkspaceRouter() {
 
   if (stage === "mini-error") {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[var(--bg)] p-6">
+      <div className="flex tide-backdrop min-h-screen items-center justify-center bg-[var(--bg)] p-6">
         <div className="card-surface max-w-md rounded-2xl p-6 text-center text-sm">
           <p className="text-[var(--ink)]">{miniError}</p>
           <a

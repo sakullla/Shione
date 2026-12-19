@@ -1174,8 +1174,15 @@ func liveStatusView(l lang, view control.TaskStatusView, now time.Time) string {
 	if qLine := queuePositionFact(l, status.State, status.QueuePosition, status.QueueLength); qLine != "" {
 		block = append(block, qLine)
 	}
-	block = append(block, taskScopeLines(l, view)...)
+	if !terminal {
+		block = append(block, taskScopeLines(l, view)...)
+	}
 	var facts []string
+	if terminal && len(status.Backends) == 1 {
+		if names := statusLocations(l, status); names != "" {
+			facts = append(facts, esc(names))
+		}
+	}
 	if p.NodesTotal > 0 {
 		facts = append(facts, trf(l, "节点 %d/%d", p.NodesDone, p.NodesTotal))
 	}
@@ -1191,7 +1198,11 @@ func liveStatusView(l lang, view control.TaskStatusView, now time.Time) string {
 	case !terminal:
 		block = append(block, tr(l, "等待后端开始"))
 	}
-	block = append(block, formatBackendRunLines(l, status, view.BackendRuns)...)
+	if !terminal || len(status.Backends) != 1 || len(view.BackendRuns) > 1 || (len(view.BackendRuns) == 1 && view.BackendRuns[0].Failure != nil) {
+		block = append(block, formatBackendRunLines(l, status, view.BackendRuns)...)
+	} else if len(view.BackendRuns) == 1 {
+		block = append(block, backendNoticeLines(l, view.BackendRuns[0].Notices)...)
+	}
 	if p.Failed > 0 || p.Skipped > 0 {
 		block = append(block, fact(l, "异常", trf(l, "失败 %d · 跳过 %d", p.Failed, p.Skipped)))
 	}
@@ -1939,8 +1950,9 @@ const helpZH = `<b>❓ 汐音 · 使用帮助</b>
 · 命令直测：<code>/test</code> [#方案] 链接 [包含] [排除] 支持筛选与参数覆盖（<code>?s=&amp;include=&amp;sort=&amp;d=&amp;t=&amp;mode=parallel|pipeline|serial</code>）。
 · 场景快捷：<code>/speed</code> 下载测速 · <code>/uspeed</code> 上传测速 · <code>/topo</code> 拓扑分析 · <code>/re</code> 覆写复测上次任务。
 · 实用工具：<code>/subinfo</code>（<code>/traffic</code>）查询订阅流量与到期 · <code>/checkslave</code> 查看可见后端健康与延迟。
+· <code>/bgp AS13335</code> 查询 BGP 路由。
 · 显式预检：发送 <code>/preview</code> 链接/文件 可先查看节点预览与微调后再开测。
-· 后端已启用诊断时，从预览或报告点「高级测试」，核对分段、目标和额度后再点「开始诊断」。
+· 高级测试在预览的「调整」或已完成的报告中，需后端支持。
 
 <b>📋 任务与报告</b>
 <code>/tasks</code>　最近任务、进度与报告；终态卡支持一键复测、换后端重测与换方案重测

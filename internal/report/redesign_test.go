@@ -540,14 +540,8 @@ func TestStructuredTwoLineFooterMetaOmissionAndMasking(t *testing.T) {
 	if strings.Contains(l1ZH, "203.0.113.5") || strings.Contains(l1ZH, "198.51.100.8") {
 		t.Errorf("ZH footer line 1 leaked raw IP under MaskIP=true: %q", l1ZH)
 	}
-	// Page 1 omits redundant timestamp (already shown in top-right header); keeps brand, custom note, and disclaimer.
-	for _, want := range []string{"Shione · CustomNote", "测试结果仅供参考"} {
-		if !strings.Contains(zhMeta.line2Left, want) {
-			t.Errorf("ZH footer line 2 missing %q: %q", want, zhMeta.line2Left)
-		}
-	}
-	if strings.Contains(zhMeta.line2Left, "2026-12-18 12:30 UTC") {
-		t.Errorf("page 1 ZH footer line 2 should omit redundant top-bar timestamp: %q", zhMeta.line2Left)
+	if zhMeta.line2Left != "Shione · CustomNote" {
+		t.Errorf("unexpected footer text: %q", zhMeta.line2Left)
 	}
 	// Continuation final page retains timestamp in footer line 2 since continuation top bar omits it.
 	contView := fullView

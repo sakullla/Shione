@@ -211,47 +211,26 @@ func TestReportFailurePrivacyAndTimeoutPrecedence(t *testing.T) {
 	}
 }
 
-func TestRenderedLegendFollowsResolvedThresholds(t *testing.T) {
+func TestCompactFooterAndInlineScale(t *testing.T) {
 	face, err := loadedFont()
 	if err != nil {
 		t.Fatal(err)
 	}
 	v := comparisonView()
+	v.Meta = &model.ReportMeta{HasElapsed: true, ElapsedSeconds: 12}
 	for _, opts := range []Options{
+		{Theme: model.ReportThemeDark, ScaleTiers: model.ScaleTiersFine},
 		{Theme: model.ReportThemeLight, ScaleTiers: model.ScaleTiersStandard},
-		{Theme: model.ReportThemeDark, ScaleTiers: model.ScaleTiersFine, SpeedUnit: model.SpeedUnitMbps},
-		{Theme: model.ReportThemeOcean, SpeedThresholds: []float64{0.25, 0.75, 1, 2, 3, 8.25, 62.5, 750}},
 	} {
 		pal := paletteForOptions(opts)
-		img := image.NewRGBA(image.Rect(0, 0, 720, 160))
-		c := sheetCanvas{img: img, face: face, pal: pal}
-		h := drawScaleLegend(c, v, 720, 0, "zh", opts.effectiveSpeedUnit())
-		if h < 24 || h > img.Bounds().Dy() {
-			t.Fatalf("legend height %d", h)
+		for i, value := range pal.grading.speedThresholds {
+			if pal.speedHeatCell(value).bar != pal.grading.speedCells[i+1].bar {
+				t.Fatalf("wrong inline color at %f", value)
+			}
 		}
-		if cr := wcagContrastRatio(pal.muted, pal.paper); cr < 4.5 {
-			t.Fatalf("legend on %s contrast %.2f", opts.Theme, cr)
-		}
-		for i, cell := range pal.grading.speedCells {
-			value := 0.0
-			if i > 0 {
-				value = pal.grading.speedThresholds[i-1]
-			}
-			if got := pal.speedHeatCell(value); got.bar != cell.bar {
-				t.Errorf("value %.6f uses wrong swatch", value)
-			}
-			found := false
-			for y := 9; y < h; y += 22 {
-				for x := matrixMargin; x < 720-matrixMargin; x++ {
-					if img.RGBAAt(x, y) == cell.bar {
-						found = true
-						break
-					}
-				}
-			}
-			if !found {
-				t.Errorf("theme=%s missing legend swatch %d", opts.Theme, i)
-			}
+		pm := preparePanels(face, v, false, opts)
+		if len(pm.footer.line1Wrapped) != 0 || !strings.Contains(pm.footer.line2Left, "12s") || strings.Contains(pm.footer.line2Left, "上海") {
+			t.Fatalf("expected a single footer without duplicate backend names: %+v", pm.footer)
 		}
 	}
 }

@@ -1509,6 +1509,7 @@ export function WorkbenchPage({
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_336px] lg:items-start xl:grid-cols-[minmax(0,1fr)_364px]">
           {/* Left Primary Configuration Deck */}
           <div className="card-surface relative overflow-hidden rounded-2xl">
+            <div aria-hidden="true" className="prism-ribbon" />
 
             {/* Step 01: High-focus Proxy Node Source Input */}
             <div id="wb-step-source">
@@ -1612,15 +1613,19 @@ export function WorkbenchPage({
           />
           </div>
 
-          <DiagnosticPicker backends={diagnosticHosts} items={selectedItems}
-            mode={diagnostic} disabled={submitting}
-            params={(!previewStale && preview?.params) || currentParams}
-            count={previewStale ? undefined : preview?.filtered}
-            onChange={mode => {
-              setDiagnostic(mode);
-              clearPreview();
-            }}
-          />
+          <div id="workbench-advanced" className="scroll-mt-20">
+            {(diagnostic || (advancedOpen && diagnosticHosts.some(b => b.diagnostics))) && (
+              <DiagnosticPicker backends={diagnosticHosts} items={selectedItems}
+                mode={diagnostic} disabled={submitting}
+                params={(!previewStale && preview?.params) || currentParams}
+                count={previewStale ? undefined : preview?.filtered}
+                onChange={mode => {
+                  setDiagnostic(mode);
+                  clearPreview();
+                }}
+              />
+            )}
+          </div>
 
           {/* Optional Diagnostics / Non-Blocking Preview / Advanced Drawer */}
           {(launchError || preview || advancedOpen) && (
@@ -2091,6 +2096,7 @@ export function WorkbenchPage({
           {/* Right Sticky Mission Launch Console & Live Recent Tasks */}
           <aside className="space-y-4 lg:sticky lg:top-20">
             <div className="card-surface overflow-hidden rounded-2xl">
+              <div aria-hidden="true" className="prism-ribbon hidden md:block" />
               <div className="p-4 sm:p-5">
                 <div className="hidden md:block">
                 {/* Console Header */}
@@ -2288,7 +2294,11 @@ export function WorkbenchPage({
                   <button
                     type="button"
                     aria-expanded={advancedOpen}
-                    onClick={() => setAdvancedOpen((v) => !v)}
+                    onClick={() => {
+                      if (!advancedOpen) requestAnimationFrame(() =>
+                        document.getElementById("workbench-advanced")?.scrollIntoView({ block: "start" }));
+                      setAdvancedOpen(v => !v);
+                    }}
                     className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-all ${
                       advancedOpen
                         ? "border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"

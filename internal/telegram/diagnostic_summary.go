@@ -8,6 +8,7 @@ import (
 
 	"github.com/tideecho/tideecho/internal/diagnostics"
 	"github.com/tideecho/tideecho/internal/model"
+	"github.com/tideecho/tideecho/internal/netinfo"
 )
 
 // Public cards and captions share one projection. Limit highlights to one
@@ -69,14 +70,15 @@ func diagnosticSummary(l lang, r model.ResultSet) string {
 				state += " · " + tr(l, "已完成")
 			}
 			lines = append(lines, state)
-			phase := func(key string) string {
-				v, ok := o.Phases[key]
-				if !ok {
-					return tr(l, "不可见")
+			var phases []string
+			for _, phase := range []struct{ key, label string }{{"ttfb", "总首字节"}, {"connection", "连接"}, {"dns", "DNS"}, {"tls", "TLS"}, {"wait", "等待"}} {
+				if v, ok := o.Phases[phase.key]; ok {
+					phases = append(phases, tr(l, phase.label)+" "+diagnosticMS(l, &v))
 				}
-				return diagnosticMS(l, &v)
 			}
-			lines = append(lines, trf(l, "DNS %s · 连接 %s · TLS %s · 等待 %s · 总首字节 %s", phase("dns"), phase("connection"), phase("tls"), phase("wait"), phase("ttfb")))
+			if len(phases) > 0 {
+				lines = append(lines, strings.Join(phases, " · "))
+			}
 			if o.Reused {
 				lines = append(lines, tr(l, "复用连接"))
 			}
@@ -110,8 +112,20 @@ func segmentSummary(l lang, s diagnostics.Segment, snapshot bool) string {
 	} else if s.Candidate {
 		label += " · " + tr(l, "候选入口")
 	}
-	label += " · "
 	h := s.Destination
+	if h != nil {
+		if h.Country != "" {
+			region := netinfo.Region(h.Country)
+			if l == langEN {
+				region = netinfo.RegionEN(h.Country)
+			}
+			label += " · " + region
+		}
+		if h.ASN != 0 {
+			label += fmt.Sprintf(" AS%d", h.ASN)
+		}
+	}
+	label = hb(label) + "\n"
 	if h == nil || h.Received == nil || h.Sent <= 0 {
 		return label + diagnosticReason(l, s.State)
 	}
@@ -119,8 +133,8 @@ func segmentSummary(l lang, s diagnostics.Segment, snapshot bool) string {
 	if !snapshot {
 		text += " · " + trf(l, "未响应 %.1f%%", 100*float64(h.Sent-*h.Received)/float64(h.Sent))
 	}
-	if h.Avg != nil {
-		text += fmt.Sprintf(" · RTT %.1f ms", *h.Avg)
+	if rtt := h.RTT(); rtt != nil {
+		text += fmt.Sprintf(" · RTT %.1f ms", *rtt)
 	} else {
 		text += " · RTT ?"
 	}

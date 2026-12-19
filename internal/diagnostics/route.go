@@ -13,7 +13,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/tideecho/tideecho/internal/netinfo"
 )
 
 const maxReport = 1 << 20
@@ -120,7 +123,7 @@ func measure(ctx context.Context, p Policy, ip netip.Addr, s Segment) Segment {
 	}
 	wait := cmd.Wait()
 	observed := s
-	valid := len(data) <= maxReport && decodeReport(data, ip, &observed, p.Hops) == nil
+	valid := len(data) <= maxReport && decodeReport(data, ip, &observed, p.Hops, p.Geo) == nil
 	if valid && (ctx.Err() != nil || wait == nil) {
 		s = observed
 	}
@@ -177,7 +180,33 @@ type hub struct {
 	StdDev   *float64 `json:"StDev"`
 }
 
-func decodeReport(data []byte, target netip.Addr, s *Segment, limit int) error {
+// Independent workers and probes only read files on first use. Never start
+// the updater or pass an intermediate address to a remote lookup service.
+var localGeo = sync.OnceValue(func() *netinfo.Manager {
+	return netinfo.NewManager(netinfo.ConfigFromEnv(os.Getenv("SHIONE_DATA_DIR")))
+})
+
+var sharedIPv4 = netip.MustParsePrefix("100.64.0.0/10")
+
+func (h *Hop) attribute(db netinfo.Databases, ip netip.Addr) {
+	ip = ip.Unmap()
+	h.Private = ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || sharedIPv4.Contains(ip)
+	if h.Private || !ip.IsGlobalUnicast() || specialUse(ip) || ip.Zone() != "" {
+		return
+	}
+	n := db.Describe(ip, "")
+	h.Country, h.ASN = netinfo.CanonicalCountry(n.Country), n.ASN
+	h.Organization, h.Detail = geoLabel(n.Organization), geoLabel(n.Detail)
+}
+
+func geoLabel(s string) string {
+	if len(s) > 192 || strings.ContainsAny(s, "\r\n\t") || netinfo.Mask(s) != s {
+		return ""
+	}
+	return strings.TrimSpace(s)
+}
+
+func decodeReport(data []byte, target netip.Addr, s *Segment, limit int, geo *netinfo.Manager) error {
 	var wire struct {
 		Report struct {
 			Hubs []hub `json:"hubs"`
@@ -189,6 +218,10 @@ func decodeReport(data []byte, target netip.Addr, s *Segment, limit int) error {
 	if len(wire.Report.Hubs) == 0 || len(wire.Report.Hubs) > limit*8 {
 		return errors.New("invalid hop count")
 	}
+	if geo == nil {
+		geo = localGeo()
+	}
+	db := geo.Databases()
 	aliases := map[netip.Addr]string{}
 	s.State = "no_destination_reply"
 	for _, h := range wire.Report.Hubs {
@@ -215,6 +248,7 @@ func decodeReport(data []byte, target netip.Addr, s *Segment, limit int) error {
 			if aliases[ip] == "" {
 				aliases[ip] = fmt.Sprintf("H%d", len(aliases)+1)
 			}
+			hop.attribute(db, ip)
 			hop.Responders = []string{aliases[ip]}
 			hop.Last, hop.Avg, hop.Best, hop.Worst, hop.StdDev = h.Last, h.Avg, h.Best, h.Worst, h.StdDev
 			if ip == target {

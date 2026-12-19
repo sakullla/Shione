@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/tideecho/tideecho/internal/netinfo"
 )
 
 // Only the execution host knows the credential. The control plane refers to
@@ -96,6 +98,9 @@ func localCapabilities(ctx context.Context) Capability {
 	return c
 }
 
+// Older workers strictly decode probe JSON, so additions must be opt-in.
+const hopGeoHeader = "Shione-Hop-Geo"
+
 type remoteRequest struct {
 	ID       string `json:"id,omitempty"`
 	Cancel   bool   `json:"cancel,omitempty"`
@@ -127,6 +132,7 @@ func query(ctx context.Context, b binding, in *remoteRequest, out any) error {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+b.Token)
+	req.Header.Set(hopGeoHeader, "1")
 	transport := &http.Transport{DisableKeepAlives: true}
 	if b.CAFile != "" {
 		data, err := os.ReadFile(b.CAFile)
@@ -234,6 +240,11 @@ func remote(ctx context.Context, p Policy, s Segment) Segment {
 	result.Address = ""
 	result.Condition = fingerprint(p.Frozen.ProbeVersion, p.Frozen.TargetVersion, p.Revision)
 	result.Origin = "probe"
+	for _, h := range result.Hops {
+		if netinfo.CanonicalCountry(h.Country) != h.Country || geoLabel(h.Organization) != h.Organization || geoLabel(h.Detail) != h.Detail {
+			return s
+		}
+	}
 	if !result.Safe() {
 		return s
 	}
@@ -328,6 +339,15 @@ func Handler(token string, targets map[string]Endpoint) (http.Handler, error) {
 			defer running.Delete(q.ID)
 		}
 		result := measure(job, p, ip, base(p, "exit", "probe", q.Target))
+		if r.Header.Get(hopGeoHeader) != "1" {
+			omit := func(h *Hop) { h.Country, h.ASN, h.Private, h.Detail, h.Organization = "", 0, false, "", "" }
+			for i := range result.Hops {
+				omit(&result.Hops[i])
+			}
+			if result.Destination != nil {
+				omit(result.Destination)
+			}
+		}
 		json.NewEncoder(w).Encode(result)
 	}), nil
 }

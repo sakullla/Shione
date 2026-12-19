@@ -231,10 +231,7 @@ func (p diagnosticSheet) draw(c sheetCanvas, v model.ReportView, opts Options) i
 	if opts.hasCustomTitle() {
 		title += "   ·   " + opts.Title
 	}
-	caption := diagnosticText(loc.en).pick("仅显示观测结果   ·   地址与目标已脱敏", "Observed results only   ·   Addresses and targets masked")
-	y := drawReportTopBar(c, diagnosticWidth, topBarInfo{title: title, state: v.State, lang: lang, page: v.Page, pageTag: tag, timestamp: v.GeneratedAt.Format(reportTimestampFormat),
-		kpis: []summaryItem{{label: loc.kpiNodes, val: strconv.Itoa(len(v.Nodes)), col: c.pal.ink}, {label: caption}},
-	}) + reportTopGap
+	y := drawReportTopBar(c, diagnosticWidth, topBarInfo{compact: true, title: title, state: v.State, lang: lang, page: v.Page, pageTag: tag, timestamp: v.GeneratedAt.Format(reportTimestampFormat)}) + reportTopGap
 	for _, b := range p.blocks {
 		h := b.height()
 		if c.img != nil && c.img.Bounds().Overlaps(image.Rect(0, (y-2)*c.s(), diagnosticWidth*c.s(), (y+h+6)*c.s())) {
@@ -267,63 +264,235 @@ func (b diagnosticBlock) draw(c sheetCanvas, y int) {
 	c.textMidW(x+16, y+8, 26, 16, weightBold, fitW(c.face, b.title, 16, weightBold, w-statusW-32), pal.ink)
 	c.textRightMidW(x+w-16, y+8, 26, 14, weightBold, b.outcome, fg)
 	c.textMidW(x+16, y+37, 24, 12, weightMedium, fitW(c.face, b.context, 12, weightMedium, w-32), pal.muted)
-	y += 70
-	for i, f := range b.facts {
-		cw := (w - 28) / len(b.facts)
-		cx := x + 14 + i*cw
-		if i > 0 {
-			c.rect(cx-7, y, 1, 40, pal.rule)
-		}
-		c.textMidW(cx, y, 16, 11, weightMedium, fitW(c.face, f.label, 11, weightMedium, cw-12), pal.muted)
-		c.textMidW(cx, y+17, 26, 16, weightBold, fitW(c.face, f.value, 16, weightBold, cw-12), pal.ink)
+	y += 62
+	if b.chart != nil {
+		b.drawChart(c, y)
+		return
 	}
-	if len(b.facts) > 0 {
-		y += 54
+	if b.endpoint != "" {
+		c.rect(x+1, y, w-2, 1, pal.rule)
+		data := []diagnosticFact{
+			{b.en.pick("终点归属", "Destination"), b.endpoint},
+			{b.en.pick("响应 / 发送", "Replies / sent"), b.facts[1].value + " / " + b.facts[0].value},
+		}
+		if !b.trace {
+			data = append(data, diagnosticFact{b.en.pick("未响应", "No reply"), b.facts[2].value})
+		}
+		label := b.en.pick("平均延迟", "Average RTT")
+		if b.trace {
+			label = "RTT"
+		}
+		data = append(data, diagnosticFact{label, b.facts[len(b.facts)-1].value})
+		for i, f := range data {
+			cx, cw := x+16, 265
+			if i > 0 {
+				cw = (w - 297) / (len(data) - 1)
+				cx += 265 + cw*(i-1)
+			}
+			col, size := pal.ink, 16
+			if i == len(data)-1 {
+				col, size = pal.accent, 19
+			}
+			if !b.trace && i == 2 && f.value != "0%" && f.value != "—" {
+				col = pal.badgePartial.fg
+			}
+			c.textMidW(cx, y+6, 17, 12, weightMedium, f.label, pal.muted)
+			c.textMidW(cx, y+22, 28, size, weightBold, fitW(c.face, f.value, size, weightBold, cw-6), col)
+		}
+		y += 58
 	}
-	if len(b.columns) > 0 {
-		const rh = diagnosticRowH
-		cell := func(row []string, head, dest bool) {
-			if head {
-				c.rect(x+1, y, w-2, rh, pal.headerBg)
-			} else {
-				c.rect(x+1, y, w-2, 1, pal.rule)
-			}
-			if dest {
-				c.rect(x+1, y+3, 3, rh-6, pal.accent)
-			}
-			cx := x + 8
-			for i, t := range row {
-				cw := (w - 16 - 54 - 136) / (len(row) - 2)
-				if i == 0 {
-					cw = 54
-				} else if i == 1 {
-					cw = 136
-				}
-				wt, col := weightMedium, pal.ink
-				if head {
-					wt, col = weightSemiBold, pal.inkSecondary
-				} else if t == "—" {
-					col = pal.subtle
-				} else if dest {
-					wt, col = weightBold, pal.accent
-				}
-				label := fitW(c.face, t, 12, wt, cw-8)
-				if i < 2 {
-					c.textMidW(cx+6, y, rh, 12, wt, label, col)
-				} else {
-					c.textRightMidW(cx+cw-6, y, rh, 12, wt, label, col)
-				}
-				cx += cw
-			}
-			y += rh
-		}
-		cell(b.columns, true, false)
-		for i, row := range b.rows {
-			cell(row, false, i+1 == b.destination)
-		}
+	if len(b.rows) > 0 {
+		y = b.drawRoute(c, y)
 	}
 	if b.note != "" {
 		c.rect(x+1, y, w-2, 1, pal.rule)
 		c.textMidW(x+16, y+2, 31, 12, weightRegular, fitW(c.face, b.note, 12, weightRegular, w-32), pal.muted)
 	}
+}
+
+// Each bar is an independent duration. HTTP phases may overlap.
+func (b diagnosticBlock) drawChart(c sheetCanvas, y int) {
+	const left = matrixMargin + 16
+	const right = diagnosticWidth - left
+	const chartX = left + 272
+	const track = chartX + 146
+	const trackW = right - track - 118
+	chart, pal := b.chart, c.pal
+	h := max(96, len(chart.bars)*27)
+	main := b.facts[chart.primary]
+	c.rect(left, y, right-left, 1, pal.rule)
+	if len(chart.counts) == 3 {
+		// Stability statistics have different meanings. Compare their numeric
+		// values directly rather than treating variation as a latency percentile.
+		for i, idx := range []int{chart.primary, chart.bars[0], chart.bars[1]} {
+			f := b.facts[idx]
+			x := left + i*(right-left)/3
+			if i > 0 {
+				c.rect(x-16, y+14, 1, 49, pal.rule)
+			}
+			c.textMidW(x, y+8, 20, 13, weightMedium, f.label, pal.muted)
+			col := pal.ink
+			if i == 0 {
+				col = pal.accent
+			}
+			size := 24
+			if c.face.measureW(f.value, size, weightBold) > 224 {
+				size = 17
+			}
+			c.textMidW(x, y+27, 36, size, weightBold, fitW(c.face, f.value, size, weightBold, 224), col)
+		}
+		var parts []string
+		for _, idx := range chart.counts {
+			f := b.facts[idx]
+			parts = append(parts, f.label+" "+f.value)
+		}
+		c.textMidW(left, y+70, 21, 12, weightMedium, strings.Join(parts, "   ·   "), pal.muted)
+		return
+	}
+	if len(chart.bars) == 0 {
+		if main.value == "—" {
+			c.textMidW(left, y+8, 42, 16, weightMedium, b.en.pick("未记录阶段耗时", "No timing samples"), pal.muted)
+		} else {
+			c.textMidW(left, y+10, 24, 13, weightMedium, main.label, pal.inkSecondary)
+			c.textMidW(left, y+34, 40, 26, weightBold, main.value, pal.ink)
+		}
+		c.textMidW(left, y+76, 18, 12, weightMedium, b.note, pal.muted)
+		return
+	}
+	c.roundRect(left, y+9, 242, h-3, 9, blendRGBA(pal.surface, pal.accent, 0.065))
+	c.textMidW(left+14, y+15, 21, 13, weightMedium, main.label, pal.inkSecondary)
+	size := 26
+	if c.face.measureW(main.value, size, weightBold) > 210 {
+		size = 19
+	}
+	c.textMidW(left+14, y+35, 35, size, weightBold, fitW(c.face, main.value, size, weightBold, 210), pal.accent)
+	c.textMidW(left+14, y+73, 19, 12, weightMedium, fitW(c.face, b.note, 12, weightMedium, 212), pal.muted)
+	value := func(idx int) float64 {
+		n, _ := strconv.ParseFloat(strings.TrimSuffix(b.facts[idx].value, " ms"), 64)
+		return n
+	}
+	peak := 0.0
+	if len(chart.counts) == 0 {
+		peak = value(chart.primary)
+	}
+	for _, idx := range chart.bars {
+		peak = max(peak, value(idx))
+	}
+	for i, idx := range chart.bars {
+		f := b.facts[idx]
+		step := h / len(chart.bars)
+		cy := y + 6 + i*step + (step-26)/2
+		if len(chart.counts) == 2 {
+			cy = y + 4 + i*step
+		}
+		c.textMidW(chartX, cy, 26, 13, weightMedium, fitW(c.face, f.label, 13, weightMedium, 140), pal.inkSecondary)
+		c.textRightMidW(right, cy, 26, 14, weightSemiBold, fitW(c.face, f.value, 14, weightSemiBold, 112), pal.ink)
+		if f.value != "—" {
+			c.roundRect(track, cy+9, trackW, 8, 4, pal.surfaceSubtle)
+			if v := value(idx); v > 0 && peak > 0 {
+				col := pal.accent
+				if len(chart.counts) == 2 && i == 0 {
+					col = pal.accent2
+				}
+				c.roundRect(track, cy+9, max(2, int(float64(trackW)*v/peak)), 8, 4, col)
+			}
+		}
+		if len(chart.counts) == 2 {
+			count := b.facts[chart.counts[i]]
+			c.textMidW(chartX, cy+24, 17, 11, weightRegular, count.label+"   "+count.value, pal.muted)
+		}
+	}
+}
+
+// All continuations of one segment share a time scale. The range spans the
+// best and worst samples. The dot marks the mean or the single observed RTT.
+func (b diagnosticBlock) drawRoute(c sheetCanvas, y int) int {
+	const x = matrixMargin
+	const w = diagnosticWidth - 2*x
+	const rh = diagnosticRowH
+	const hh = diagnosticHeaderH
+	pal, en := c.pal, b.en
+	c.rect(x+1, y, w-2, hh, pal.headerBg)
+	c.textCenterMidW(x, 46, y, hh, 12, weightSemiBold, en.pick("跳号", "Hop"), pal.inkSecondary)
+	c.textMidW(x+50, y, hh, 12, weightSemiBold, en.pick("地区 / 网络", "Region / network"), pal.inkSecondary)
+	replies, avg, track, end := 265, 397, 413, 507
+	if b.trace {
+		replies, avg, track, end = 334, 460, 490, 758
+	}
+	header := func(right int, text string) {
+		c.textRightMidW(x+right, y, hh, 12, weightSemiBold, text, pal.inkSecondary)
+	}
+	header(replies, en.pick("收 / 发", "Rx / Tx"))
+	if b.trace {
+		header(avg, "RTT (ms)")
+	} else {
+		header(330, en.pick("未响应", "No reply"))
+		header(avg, en.pick("平均", "Avg"))
+		header(580, en.pick("最近", "Last"))
+		header(642, en.pick("最佳", "Best"))
+		header(704, en.pick("最差", "Worst"))
+		header(772, en.pick("标准差", "Std dev"))
+	}
+	if !b.trace {
+		c.textCenterMidW(x+track, end-track, y, hh, 12, weightSemiBold, en.pick("延迟 (ms)", "RTT (ms)"), pal.inkSecondary)
+	}
+	y += hh
+	for i, r := range b.rows {
+		h := r.hop
+		dest := i+1 == b.destination
+		ink := pal.ink
+		if dest {
+			c.rect(x+1, y, w-2, rh, blendRGBA(pal.surface, pal.accent, 0.075))
+			ink = pal.accent
+		}
+		if i > 0 {
+			c.rect(x+12, y, w-24, 1, pal.rule)
+		}
+		c.textCenterMidW(x, 46, y, rh, 13, weightSemiBold, strconv.Itoa(h.Number), pal.muted)
+		label, sub := en.location(h), r.aliases
+		if h.ASN > 0 {
+			sub = fmt.Sprintf("AS%d   ·   %s", h.ASN, sub)
+		}
+		if r.continuation {
+			label, sub = sub, ""
+		}
+		if h.Received == nil || *h.Received == 0 {
+			ink = pal.muted
+		}
+		rowH := rh
+		if sub != "" {
+			rowH = 27
+			c.textMidW(x+50, y+23, 17, 11, weightMedium, fitW(c.face, sub, 11, weightMedium, 146), pal.muted)
+		}
+		c.textMidW(x+50, y, rowH, 14, weightSemiBold, fitW(c.face, label, 14, weightSemiBold, 146), ink)
+		if !r.continuation {
+			c.textRightMidW(x+replies, y, rh, 13, weightMedium, replyCount(h)+" / "+strconv.Itoa(h.Sent), pal.inkSecondary)
+			if !b.trace {
+				col := pal.muted
+				if dest && h.Loss != nil && *h.Loss > 0 {
+					col = pal.badgePartial.fg
+				}
+				c.textRightMidW(x+330, y, rh, 13, weightSemiBold, missedPct(h), col)
+				if h.Received != nil && *h.Received > 0 {
+					for j, v := range []*float64{h.Last, h.Best, h.Worst, h.StdDev} {
+						c.textRightMidW(x+[]int{580, 642, 704, 772}[j], y, rh, 13, weightMedium, fitW(c.face, diagNumber(v), 13, weightMedium, 59), pal.inkSecondary)
+					}
+				}
+			}
+			if v := h.RTT(); v != nil && validMeasurementValue(*v) {
+				c.textRightMidW(x+avg, y, rh, 14, weightBold, fitW(c.face, diagNumber(v), 14, weightBold, 64), ink)
+				pos := func(ms float64) int {
+					return x + track + int(float64(end-track)*min(1.0, max(0.0, ms/max(b.peak, 0.001))))
+				}
+				cy := y + rh/2
+				c.roundRect(x+track, cy-1, end-track, 2, 1, pal.border)
+				if !b.trace && h.Best != nil && h.Worst != nil && *h.Worst > *h.Best {
+					c.roundRect(pos(*h.Best), cy-3, max(2, pos(*h.Worst)-pos(*h.Best)), 6, 3, blendRGBA(pal.surface, pal.accent2, 0.62))
+				}
+				c.circle(float64(pos(*v)), float64(cy), 3.5, pal.accent)
+			}
+		}
+		y += rh
+	}
+	return y
 }

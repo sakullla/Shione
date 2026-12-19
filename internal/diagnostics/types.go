@@ -7,6 +7,8 @@ import (
 	"net/netip"
 	"regexp"
 	"slices"
+
+	"github.com/tideecho/tideecho/internal/netinfo"
 )
 
 const (
@@ -33,6 +35,8 @@ func Valid(mode string) bool {
 }
 
 type Policy struct {
+	// In-process only. Remote workers use their own local databases.
+	Geo *netinfo.Manager `json:"-"`
 	// Frozen is filled only by the controller at admission. It never comes from the administrator.
 	Frozen   *Snapshot `json:"frozen,omitempty"`
 	Revision string    `json:"revision,omitempty"`
@@ -186,16 +190,21 @@ func (p Policy) Offer(c Capability) Offer {
 }
 
 type Hop struct {
-	Number     int      `json:"hop"`
-	Responders []string `json:"responders,omitempty"`
-	Sent       int      `json:"sent"`
-	Received   *int     `json:"received,omitempty"`
-	Loss       *float64 `json:"loss_pct,omitempty"`
-	Last       *float64 `json:"last_ms,omitempty"`
-	Avg        *float64 `json:"avg_ms,omitempty"`
-	Best       *float64 `json:"best_ms,omitempty"`
-	Worst      *float64 `json:"worst_ms,omitempty"`
-	StdDev     *float64 `json:"stddev_ms,omitempty"`
+	Country      string   `json:"country,omitempty"`
+	ASN          uint32   `json:"asn,omitempty"`
+	Private      bool     `json:"local_network,omitempty"`
+	Detail       string   `json:"detail,omitempty"`
+	Organization string   `json:"organization,omitempty"`
+	Number       int      `json:"hop"`
+	Responders   []string `json:"responders,omitempty"`
+	Sent         int      `json:"sent"`
+	Received     *int     `json:"received,omitempty"`
+	Loss         *float64 `json:"loss_pct,omitempty"`
+	Last         *float64 `json:"last_ms,omitempty"`
+	Avg          *float64 `json:"avg_ms,omitempty"`
+	Best         *float64 `json:"best_ms,omitempty"`
+	Worst        *float64 `json:"worst_ms,omitempty"`
+	StdDev       *float64 `json:"stddev_ms,omitempty"`
 }
 
 type Segment struct {
@@ -237,6 +246,28 @@ type Observation struct {
 	Reused     bool               `json:"reused,omitempty"`
 }
 
+func (h Hop) public() Hop {
+	h.Detail, h.Organization = "", ""
+	h.Country = netinfo.CanonicalCountry(h.Country)
+	if h.Received == nil || *h.Received <= 0 || len(h.Responders) != 1 {
+		h.Country, h.ASN, h.Private = "", 0, false
+	} else if h.Private {
+		h.Country, h.ASN = "", 0
+	}
+	return h
+}
+
+// RTT returns the last observation only when it is the sole sample.
+func (h Hop) RTT() *float64 {
+	if h.Received == nil || *h.Received <= 0 {
+		return nil
+	}
+	if h.Avg == nil && *h.Received == 1 {
+		return h.Last
+	}
+	return h.Avg
+}
+
 // Public strips operator selected aliases as well as any unexpected free
 // form strings before an observation crosses a shared report boundary.
 func (o Observation) Public() *Observation {
@@ -247,6 +278,14 @@ func (o Observation) Public() *Observation {
 	for i, s := range o.Segments {
 		if !s.Safe() {
 			return nil
+		}
+		s.Hops = slices.Clone(s.Hops)
+		for j, h := range s.Hops {
+			s.Hops[j] = h.public()
+		}
+		if s.Destination != nil {
+			dest := s.Destination.public()
+			s.Destination = &dest
 		}
 		s.Address, s.Condition = "", ""
 		s.Origin = s.Side

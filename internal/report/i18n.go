@@ -91,8 +91,6 @@ type reportLocale struct {
 	noEntryData        string
 	noExitData         string
 	topoDiagTitle      string
-	topoFooterCIDR     string
-	topoFooterMasked   string
 	unknownRegion      string
 	unknownShort       string
 	hiddenPlaceholder  string
@@ -117,7 +115,6 @@ type reportLocale struct {
 	metaPing       string
 	metaFilter     string
 	metaTested     string
-	metaDisclaimer string
 	pingUnitSuffix string
 }
 
@@ -186,8 +183,6 @@ func localeFor(lang string) reportLocale {
 			noEntryData:        "No entry data available",
 			noExitData:         "No exit data available",
 			topoDiagTitle:      "Probe Diagnostics",
-			topoFooterCIDR:     "Grouped by entry prefix · deduplicated by exit CIDR",
-			topoFooterMasked:   "Grouped by region & ASN · IPs and prefixes masked",
 			unknownRegion:      "Unknown Region",
 			unknownShort:       "Unknown",
 			hiddenPlaceholder:  "Hidden",
@@ -212,7 +207,6 @@ func localeFor(lang string) reportLocale {
 			metaPing:       "Ping",
 			metaFilter:     "Filter",
 			metaTested:     "Tested",
-			metaDisclaimer: "For reference only; actual speeds may vary",
 			pingUnitSuffix: "",
 		}
 	}
@@ -279,8 +273,6 @@ func localeFor(lang string) reportLocale {
 		noEntryData:        "未取得入口数据",
 		noExitData:         "未取得出口分析数据",
 		topoDiagTitle:      "探测异常",
-		topoFooterCIDR:     "入口按候选网段归组 · 出口网段按 CIDR 去重",
-		topoFooterMasked:   "入口按地区与 ASN 归组 · 已隐藏 IP 与网段",
 		unknownRegion:      "地区未知",
 		unknownShort:       "未知",
 		hiddenPlaceholder:  "已隐藏",
@@ -305,7 +297,6 @@ func localeFor(lang string) reportLocale {
 		metaPing:       "Ping",
 		metaFilter:     "过滤器",
 		metaTested:     "测试时间",
-		metaDisclaimer: "测试结果仅供参考，以实际情况为准",
 		pingUnitSuffix: "次",
 	}
 }

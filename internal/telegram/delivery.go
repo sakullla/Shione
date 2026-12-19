@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -183,7 +184,7 @@ func (b *Bot) storedGroupDeliveryFailureNote(ctx context.Context, d delivery, l 
 // Ordinary node counts classify a partially observed path as a failed
 // node. On diagnostic cards show recorded checks alongside the two paths.
 func (b *Bot) topicProgress(ctx context.Context, d delivery, l lang, summary control.TaskSummary, pos, length int) string {
-	if summary.State.Terminal() {
+	if summary.State.Terminal() && summary.Diagnostic {
 		if note := b.diagnosticNote(ctx, l, d.Actor, d.Task); note != "" {
 			quota := tr(l, "本群额度")
 			if d.Kind == "group_personal" {
@@ -313,8 +314,15 @@ func (b *Bot) groupTaskKeys(ctx context.Context, d delivery, terminal bool) (key
 		}
 	}
 	if terminal {
-		if diag := b.taskDiagnostic(ctx, d.Actor, d.TG, d.Task); len(diag) > 0 {
-			rows = append(rows, diag)
+		diag, diagnostic := b.taskDiagnostic(ctx, d.Actor, d.TG, d.Task)
+		if diagnostic {
+			for i, row := range rows {
+				rows[i] = slices.DeleteFunc(row, func(c choice) bool { return c.command == "group-retest" })
+			}
+		}
+		if len(diag) > 0 {
+			last := len(rows) - 1
+			rows[last] = append(rows[last], diag...)
 		}
 	}
 	keys, err := b.keys(ctx, s, rows)
@@ -506,8 +514,8 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 		if err == nil {
 			status = sv.TaskStatus
 			body = liveStatusView(l, sv, b.now())
-			if status.State.Terminal() && b.cfg.DisableAutoReport {
-				body += "\n" + tr(l, "已关闭自动发图，点「获取报告」查看原图。")
+			if status.State.Terminal() && sv.DiagnosticMode != "" {
+				body += b.diagnosticNote(cardCtx, l, d.Actor, d.Task)
 			}
 		}
 	}
@@ -522,9 +530,6 @@ func (b *Bot) deliverOne(ctx context.Context, d delivery) error {
 	}
 	// The card keeps the launch adjustment notes on every edit; it is the only
 	// message of the task besides the report pages (no completion notice).
-	if d.Chat > 0 && status.State.Terminal() {
-		body += b.diagnosticNote(cardCtx, l, d.Actor, d.Task)
-	}
 	card := b.withCardNotes(ctx, d, body)
 	var keys keyboard
 	if card != d.Last {

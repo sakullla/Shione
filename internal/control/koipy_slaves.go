@@ -502,7 +502,7 @@ func (c *Controller) ParseKoipySlavesYAML(ctx context.Context, actor, rawYAML st
 	if strings.TrimSpace(rawYAML) == "" {
 		return nil, requestError(CodeInvalid, "koipy YAML content is required")
 	}
-	slaves, err := compat.ParseSlavesYAML([]byte(rawYAML), "")
+	slaves, err := compat.ParseSlaveImport(rawYAML)
 	if err != nil {
 		return nil, requestError(CodeInvalid, "%s", err.Error())
 	}

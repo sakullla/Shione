@@ -220,7 +220,7 @@ export function SetupPage({ info }: { info: SetupStatus }) {
     .map((p) => p.name);
 
   return (
-    <div className="min-h-screen bg-[var(--bg)] px-4 py-8 sm:py-12">
+    <div className="tide-backdrop min-h-screen bg-[var(--bg)] px-4 py-8 sm:py-12">
       <div className="mx-auto max-w-2xl">
         {/* Top brand & utility header */}
         <div className="mb-6 flex items-center justify-between gap-3">

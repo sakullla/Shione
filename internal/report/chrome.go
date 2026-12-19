@@ -84,6 +84,7 @@ func drawStatusCapsule(c sheetCanvas, x, y int, label string, pc pillColors) int
 
 // topBarInfo captures structured header inputs for matrix and topology sheets.
 type topBarInfo struct {
+	compact   bool
 	title     string
 	state     model.TaskState
 	timestamp string
@@ -120,6 +121,9 @@ func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 	if isContinuationPage(info.page) {
 		headerH = matrixContHeaderH
 	}
+	if info.compact {
+		headerH = 50
+	}
 	c.rect(0, 0, width, headerH, bg)
 	if pal.style == model.ReportStyleClassic {
 		c.rect(0, 0, width, 2, pal.borderStrong)
@@ -136,6 +140,9 @@ func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 		row1Y = 5
 		row1H = 22
 		row2Y = headerH - 24
+	}
+	if info.compact {
+		row1Y = (headerH - row1H) / 2
 	}
 	if pal.style == model.ReportStyleClassic {
 		row1Y++
@@ -309,7 +316,7 @@ func buildFooterMeta(v model.ReportView, opts Options, backends []string, extraN
 			}
 			if ver != "" {
 				bParts = append(bParts, fmt.Sprintf("%s(%s)", name, ver))
-			} else {
+			} else if isContinuationPage(v.Page) {
 				bParts = append(bParts, name)
 			}
 		}
@@ -424,7 +431,6 @@ func buildFooterMeta(v model.ReportView, opts Options, backends []string, extraN
 	} else if custom != "" {
 		line2Parts = append(line2Parts, custom)
 	}
-	line2Parts = append(line2Parts, loc.metaDisclaimer)
 
 	totalNodes := max(v.Page.Total, len(v.Nodes))
 	return footerMeta{
@@ -469,6 +475,18 @@ func measureStructuredFooter(face *fontFace, width int, fm footerMeta) footerLay
 	maxLeft2 := max(100, innerW-rightW)
 	line2Left := fitW(face, fm.line2Left, footerFontSize, weightRegular, maxLeft2)
 
+	if len(wrapped1) == 1 {
+		combined := wrapped1[0]
+		if fm.line2Left != "" {
+			combined = fm.line2Left + " · " + combined
+		}
+		if face.measureW(combined, footerFontSize, weightRegular) <= float64(maxLeft2) {
+			line2Left, wrapped1 = combined, nil
+		}
+	}
+	for i, line := range wrapped1 {
+		wrapped1[i] = fitW(face, line, footerFontSize, weightRegular, innerW)
+	}
 	totalLines := len(wrapped1) + 1
 	h := max(footerMinH, footerPadY*2+totalLines*footerLineH+max(0, totalLines-1)*2)
 	if len(wrapped1) == 0 {

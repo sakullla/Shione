@@ -618,7 +618,7 @@ export function AddOrKoipyBackendModal({
                     },
                     {
                       value: "yaml",
-                      label: t("粘贴 Koipy YAML 导入"),
+                      label: t("粘贴配置或链接"),
                       icon: <FileCode2 className="h-3.5 w-3.5" />,
                     },
                   ]}
@@ -629,12 +629,16 @@ export function AddOrKoipyBackendModal({
                 <div className="space-y-3">
                   <p className="text-xs text-[var(--muted)]">
                     {t(
-                      "直接粘贴原版 Koipy 的 slaveConfig.slaves、slaves 列表或单条 slave YAML 片段，系统将自动解析并校验字段。"
+                      "支持 Koipy YAML 或 miaospeed:// 链接，每行一条。"
                     )}
                   </p>
                   <textarea
                     rows={8}
                     value={koipyYaml}
+                    aria-label={t("粘贴配置或链接")}
+                    spellCheck={false}
+                    autoComplete="off"
+                    disabled={koipyParsing}
                     onChange={(e) => setKoipyYaml(e.target.value)}
                     placeholder={`id: hk-ms\ncomment: 香港 MiaoSpeed\naddress: 1.2.3.4:8765\npath: /ws\ntoken: your-secret-token\ntls: true`}
                     className="field-input font-mono text-xs"
@@ -642,7 +646,7 @@ export function AddOrKoipyBackendModal({
                   <div className="flex justify-end gap-2">
                     <button
                       type="button"
-                      disabled={koipyParsing}
+                      disabled={koipyParsing || !koipyYaml.trim()}
                       onClick={onParseKoipyYaml}
                       className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
                     >

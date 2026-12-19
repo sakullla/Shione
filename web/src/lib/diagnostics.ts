@@ -1,4 +1,4 @@
-import { t } from "../i18n/index.ts";
+import { getLang, t } from "../i18n/index.ts";
 
 export const modes = ["mtr_entry", "mtr_exit", "mtr_both", "trace_entry", "trace_exit", "trace_both", "stability", "loaded", "http_timing"] as const;
 export type DiagnosticMode = typeof modes[number] | "";
@@ -38,6 +38,11 @@ export interface DiagnosticBackend {
 }
 export interface Hop {
   hop: number;
+  country?: string;
+  asn?: number;
+  local_network?: boolean;
+  detail?: string;
+  organization?: string;
   responders?: string[];
   sent: number;
   received?: number;
@@ -188,7 +193,10 @@ export function diagnosticBudget(offer: Offer, params?: DiagnosticBudget) {
 }
 export function labelForSegment(s: Segment) {
   if (s.state === "no_destination_reply") return t("本次未收到终点响应");
-  if (s.state === "reached") return t("终点已响应");
+  if (s.state === "reached") {
+    const d = s.destination;
+    return t(d?.received != null && d.received < d.sent ? "终点部分响应" : "终点已响应");
+  }
   return diagnosticReason(s.state);
 }
 export function routeSummary(o: Observation) {
@@ -206,6 +214,26 @@ export function sameConditions(a: Segment, b: Segment, backendA: string, backend
     a.family === b.family && a.protocol === b.protocol && (a.port || 0) === (b.port || 0));
 }
 
+export function hopRTT(h?: Hop) {
+  if (!h?.received) return undefined;
+  return h.avg_ms ?? (h.received === 1 ? h.last_ms : undefined);
+}
+
+const regions = new Map<string, Intl.DisplayNames>();
+export function hopNetwork(h: Hop): { name: string; country?: string; asn?: number } {
+  if (!h.received) return { name: t(h.received === 0 ? "未响应" : "未知") };
+  if ((h.responders?.length ?? 0) > 1) return { name: t("地区未知") };
+  if (h.local_network) return { name: t("私有网络") };
+  const asn = h.asn && Number.isInteger(h.asn) && h.asn > 0 && h.asn <= 4294967295 ? h.asn : undefined;
+  const country = h.country;
+  if (!country || !/^[A-Z]{2}$/.test(country) || country === "XX" || country === "ZZ") return { name: t("地区未知"), asn };
+  const lang = getLang();
+  if (typeof Intl.DisplayNames === "undefined") return { country, asn, name: country };
+  if (!regions.has(lang)) regions.set(lang, new Intl.DisplayNames(lang, {type: "region", style: "short", fallback: "none"}));
+  const name = regions.get(lang)?.of(country);
+  return name ? { name, country, asn } : { name: t("地区未知"), asn };
+}
+
 export function groupHops(segment: Segment) {
   const hops = new Map<number, Hop[]>();
   for (const h of segment.hops ?? []) {
@@ -219,7 +247,7 @@ export function changedHops(a: Segment, b: Segment): number[] {
   const left = groupHops(a), right = groupHops(b);
   const shape = (hops?: Hop[]) => hops?.map(h =>
     [h.received, h.sent, h.loss_pct, h.last_ms, h.avg_ms, h.best_ms, h.worst_ms,
-      h.stddev_ms, h.responders?.length ?? 0].join("/")
+      h.stddev_ms, h.responders?.length ?? 0, h.country, h.asn, h.local_network].join("/")
   ).sort().join("|");
   return [...new Set([...left.keys(), ...right.keys()])]
     .filter(i => shape(left.get(i)) !== shape(right.get(i))).sort((x,y) => x-y);
@@ -238,7 +266,7 @@ export function loadedDelta(o: Observation) {
     ? t("基线或有效传输窗口不足") : (o.delta_ms > 0 ? "+" : "") + ms(o.delta_ms);
 }
 
-// Only export known numerical fields and translated labels. Addresses, probe IDs,
+// Export only numerical fields, localized regions and translated labels. Addresses, probe IDs,
 // matching tokens, raw responses and route aliases stay out of the CSV.
 export function diagnosticExport(o: Observation) {
   if (!o.mode || !Object.hasOwn(diagnosticLabels, o.mode)) return "";
@@ -248,12 +276,14 @@ export function diagnosticExport(o: Observation) {
     const label = t(side === "entry" ? "入口" : "出口");
     if (!segment) return label + " · " + t("未收到该段结果");
     const d = segment.destination;
+    const network = d && hopNetwork(d);
     const protocol = ["icmp", "tcp", "udp"].includes(segment.protocol) ? segment.protocol.toUpperCase() : "—";
     const data = [label, labelForSegment(segment),
+      ...(network?.country ? [network.name] : []), ...(network?.asn ? ["AS" + network.asn] : []),
       "IPv" + num(segment.family) + " " + protocol + (segment.port ? " " + num(segment.port) : ""),
       t("已测 / 计划轮次") + " " + num(segment.rounds) + " / " + num(segment.requested_rounds),
       t("终点收到 / 发送") + " " + num(d?.received) + " / " + num(d?.sent),
-      t("平均 RTT") + " " + ms(d?.received ? d.avg_ms : undefined)];
+      (o.mode.startsWith("trace_") ? "RTT" : t("平均 RTT")) + " " + ms(hopRTT(d))];
     if (!o.mode.startsWith("trace_")) data.push(t("未响应") + " " + num(d?.loss_pct, "%"));
     return data.join(" · ");
   }).join(" | ");

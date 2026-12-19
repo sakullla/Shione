@@ -449,8 +449,8 @@ PRAGMA user_version = 8;`); err != nil {
 		t.Fatalf("GET /mini-app bridge/CSP unexpected: code=%d csp=%q", code, hdr.Get("Content-Security-Policy"))
 	}
 	code, _, themeBoot := fetch("/assets/theme-boot.js")
-	if code != http.StatusOK || !strings.Contains(themeBoot, "#f4f7f9") || !strings.Contains(themeBoot, "#0d1923") {
-		t.Fatalf("theme-boot.js missing blue-green palette: code=%d", code)
+	if code != http.StatusOK || !strings.Contains(themeBoot, "#f1f5fc") || !strings.Contains(themeBoot, "#070b16") {
+		t.Fatalf("theme-boot.js missing light and dark backgrounds: code=%d", code)
 	}
 
 	assetRe := regexp.MustCompile(`(?:src|href)="(/assets/[^"]+)"`)
@@ -472,9 +472,9 @@ PRAGMA user_version = 8;`); err != nil {
 			combinedJS.WriteString(body)
 		}
 	}
-	for _, tok := range []string{"#f4f7f9", "#0d1923", "#142432", "#086985", "#62d2e8", "tabular-nums"} {
+	for _, tok := range []string{"#f1f5fc", "#070b16", "#0e1526", "#0ea5e9", "#38d6ff", "tabular-nums"} {
 		if !strings.Contains(combinedCSS.String(), tok) {
-			t.Fatalf("served CSS missing blue-green token %q", tok)
+			t.Fatalf("served CSS missing theme token %q", tok)
 		}
 	}
 	for _, feat := range []string{"/v1/telegram/invites/", "返回测速", "平均延迟", "通过率", "latency_color", "speed_color", "scale_tiers", "实时视觉预览", "启用群独立外观"} {

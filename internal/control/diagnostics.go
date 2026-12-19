@@ -259,6 +259,7 @@ func (c *Controller) permitDiagnostic(ctx context.Context, rec *taskRecord, req 
 			return false
 		}
 		policy.Frozen = frozen
+		policy.Geo = c.geo
 	} else if validateDiagnostic(policy, caps, mode, req.Nodes, req.Selection.Selected) != nil {
 		return false
 	}

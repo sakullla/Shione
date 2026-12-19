@@ -48,6 +48,16 @@ func diagnosticFixture() model.ResultSet {
 			b.Hops = append(b.Hops, alt)
 		}
 	}
+	a.Hops[0].Private, b.Hops[0].Private = true, true
+	for i, asn := range []uint32{4134, 4809, 2914, 2497} {
+		h := &a.Hops[i+2]
+		h.Country, h.ASN = []string{"CN", "CN", "JP", "JP"}[i], asn
+	}
+	for i, asn := range []uint32{2497, 2914, 2516, 3491, 45102} {
+		h := &b.Hops[i+2]
+		h.Country, h.ASN = []string{"JP", "JP", "JP", "HK", "HK"}[i], asn
+	}
+	b.Hops[4].Best, b.Hops[4].Worst, b.Hops[4].Avg, b.Hops[4].StdDev = floatPtr(15), floatPtr(31), floatPtr(21), floatPtr(4.6)
 	a.Destination = &a.Hops[len(a.Hops)-1]
 	b.Destination = &b.Hops[len(b.Hops)-1]
 	o := &diagnostics.Observation{Mode: diagnostics.Both, Segments: []diagnostics.Segment{a, b}}
@@ -82,13 +92,16 @@ func TestDiagnosticPublicPNGAndIndependentDestinations(t *testing.T) {
 		t.Fatal("expected two independent segments")
 	}
 	a, b := blocks[0], blocks[1]
-	if a.facts[2].value != "0%" || b.facts[2].value != "20%" || b.facts[1].value != "8" || a.rows[1][4] != "100%" || a.rows[1][6] != "—" || !strings.Contains(a.note, "限制回复") {
+	if !strings.Contains(a.endpoint, "🇯🇵 日本") || !strings.Contains(b.endpoint, "AS45102") || a.peak >= b.peak || !a.rows[0].hop.Private {
+		t.Fatalf("missing geo or shared scale: %s %s", a.endpoint, b.endpoint)
+	}
+	if a.facts[2].value != "0%" || b.facts[2].value != "20%" || b.facts[1].value != "8" || missedPct(a.rows[1].hop) != "100%" || diagNumber(a.rows[1].hop.RTT()) != "—" || !strings.Contains(a.note, "限制回复") {
 		t.Fatalf("mixed intermediate and destination stats %+v %+v", a, b)
 	}
 	if !strings.Contains(a.title, "候选") || !strings.Contains(b.title, "出口探针") || !strings.Contains(b.context, "IPv6") || !strings.Contains(b.context, "443") {
 		t.Fatal("missing real measurement conditions")
 	}
-	if b.rows[3][0] != "4" || b.rows[4][0] != "4" || b.rows[3][1] == b.rows[4][1] {
+	if b.rows[3].hop.Number != 4 || b.rows[4].hop.Number != 4 || b.rows[3].aliases == b.rows[4].aliases {
 		t.Fatal("multipath collapsed")
 	}
 	image, err := RenderViewWithOptions(view, opts)
@@ -288,7 +301,7 @@ func TestDiagnosticLongPathPagination(t *testing.T) {
 			t.Fatalf("missing continuation context %+v", b)
 		}
 	}
-	if rows != 320 || len(sheet.blocks) != 16 || sheet.blocks[15].rows[7][0] != "64" {
+	if rows != 320 || len(sheet.blocks) != 16 || sheet.blocks[15].rows[7].hop.Number != 64 {
 		t.Fatalf("lost path rows %d, blocks %d", rows, len(sheet.blocks))
 	}
 	page, err := RenderPage(rs, view.Page, opts)
@@ -329,7 +342,7 @@ func TestDiagnosticInterruptedPathAndPageNumber(t *testing.T) {
 		t.Fatal("missing cancellation, ordinal or invented replies")
 	}
 	rows := blocks[0].rows
-	if len(rows) != 4 || rows[0][4] != "33.3%" || rows[2][1] != "H1238" || rows[2][0] != "1" || rows[2][2] != "" {
+	if len(rows) != 4 || missedPct(rows[0].hop) != "33.3%" || rows[2].aliases != "H1238" || rows[2].hop.Number != 1 || !rows[2].continuation {
 		t.Fatal(rows)
 	}
 	if blocks[1].outcome != "本次未收到终点响应" || blocks[1].facts[3].value != "—" || blocks[2].outcome != "请求完成" {
@@ -396,6 +409,10 @@ func TestDiagnosticRenderSamples(t *testing.T) {
 		t.Fatal(err)
 	}
 	samples := appObservations()
+	phases := appObservations()["http"]
+	phases.Measurements[0].Diagnostic.Reused = false
+	phases.Measurements[0].Diagnostic.Phases = map[string]float64{"dns": 8.6, "connection": 96.1, "tls": 53.1, "wait": 38.2, "ttfb": 135.9}
+	samples["phases"] = phases
 	firstFailed := appObservations()["http"]
 	http := firstFailed.Measurements[0].Diagnostic
 	http.HTTPState, http.HTTPStatus, http.Reused = "failed", 0, false
@@ -419,6 +436,8 @@ func TestDiagnosticRenderSamples(t *testing.T) {
 		h := &a.Hops[i]
 		h.Best, h.Last, h.Worst, h.StdDev = h.Avg, h.Avg, h.Avg, nil
 	}
+	a.Hops[0].Private = true
+	a.Hops[2].Country, a.Hops[2].ASN = "JP", 2497
 	a.Destination = &a.Hops[2]
 	samples["trace"] = trace
 	partial := diagnosticFixture()

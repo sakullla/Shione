@@ -17,6 +17,7 @@ import (
 // take precedence over the rule, preset or remembered preferences the launch
 // otherwise uses. Empty fields leave the base request unchanged.
 type testOverrides struct {
+	QueryRule string `json:"-"`
 	// Backends are the raw backend tokens (ID or name) of s|slave|slaves|sg.
 	Backends []string `json:"backends,omitempty"`
 	// Include and Exclude are case-insensitive RE2 patterns ("(?i)…").
@@ -82,6 +83,10 @@ func parseTestArgs(l lang, query, args string, source testSource, isPreset func(
 		return out, err
 	}
 	preset, rest := parsePresetAndInput(args)
+	if preset == "" {
+		preset = ov.QueryRule
+	}
+	ov.QueryRule = ""
 	if source == sourceReply && looksLikeInputToken(firstField(strings.Fields(rest))) {
 		// An explicit input beats the replied message, as before.
 		source = sourceNone
@@ -186,7 +191,11 @@ func splitCommandQuery(text string) (cmd, query, mention, args string) {
 			query, mention = query[:i], query[i+1:]
 		}
 	}
-	return strings.ToLower(head), query, mention, args
+	cmd = strings.ToLower(head)
+	if cmd == "testurl" {
+		cmd = "test"
+	}
+	return cmd, query, mention, args
 }
 
 // isBotUsername reports whether s is a Telegram bot username (5–32 letters,
@@ -227,6 +236,12 @@ func parseTestQuery(l lang, raw string) (testOverrides, []string, error) {
 					ov.Backends = append(ov.Backends, token)
 				}
 			}
+		case "r", "rule":
+			value = strings.TrimPrefix(value, "#")
+			if value == "" || (ov.QueryRule != "" && ov.QueryRule != value) {
+				return ov, nil, errors.New(tr(l, "请指定一个有效的规则名。"))
+			}
+			ov.QueryRule = value
 		case "include":
 			ov.Include = value
 		case "exclude":
@@ -255,7 +270,7 @@ func parseTestQuery(l lang, raw string) (testOverrides, []string, error) {
 			case "ul_threads", "uthreads", "upload_threads":
 				ov.UploadThreads = n
 			}
-		case "mode", "m", "backend_mode":
+		case "mode", "m", "backend_mode", "speedscheduling", "speed_scheduling":
 			mode, ok := parseBackendModeValue(value)
 			if !ok {
 				return ov, nil, errors.New(trf(l, "❌ 不支持的多后端调度模式：%s（支持 parallel/pipeline/serial）", value))
@@ -281,7 +296,7 @@ func parseBackendModeValue(raw string) (string, bool) {
 		return model.BackendModeParallel, true
 	case model.BackendModePipeline, "pipe", "pl", "流水", "流水线", "流水线并发":
 		return model.BackendModePipeline, true
-	case model.BackendModeSerial, "s", "seq", "serial_order", "串行", "顺序", "串行依次":
+	case model.BackendModeSerial, "s", "seq", "sequential", "serial_order", "串行", "顺序", "串行依次":
 		return model.BackendModeSerial, true
 	default:
 		return "", false
@@ -302,9 +317,9 @@ func koipySort(value string) (sortBy string, approx, ok bool) {
 	switch key {
 	case "订阅原序", "原序", "o", "origin":
 		return model.SortOriginal, false, true
-	case "http升序", "h", "rtt升序", "rtt", "延迟升序", "latency":
+	case "http", "http升序", "h", "rtt升序", "rtt", "延迟升序", "latency":
 		return model.SortLatencyAsc, false, true
-	case "平均速度降序", "最大速度降序", "速度降序", "下载降序", "speed", "download":
+	case "ras", "arspeed", "raspeed", "平均速度降序", "最大速度降序", "速度降序", "下载降序", "speed", "download":
 		return model.SortDownloadDesc, false, true
 	case "上传降序", "upload":
 		return model.SortUploadDesc, false, true
@@ -312,9 +327,9 @@ func koipySort(value string) (sortBy string, approx, ok bool) {
 		return model.SortName, false, true
 	case "解锁数降序", "解锁降序", "unlock", "unlocks":
 		return model.SortUnlocksDesc, false, true
-	case "http降序", "rtt降序", "延迟降序":
+	case "rrtt", "rh", "rhttp", "http降序", "rtt降序", "延迟降序":
 		return model.SortLatencyAsc, true, true
-	case "平均速度升序", "最大速度升序", "速度升序":
+	case "ms", "mspeed", "as", "aspeed", "rms", "mrspeed", "rmspeed", "平均速度升序", "最大速度升序", "速度升序":
 		return model.SortDownloadDesc, true, true
 	}
 	return "", false, false

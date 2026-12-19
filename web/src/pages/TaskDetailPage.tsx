@@ -1619,6 +1619,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       <NodeDiagnosticDrawer
         reviewDiagnostic={canReviewDiagnostic}
         privateView={canExportNodes && !pngMaskIP}
+        bgpGroup={status.group_id ?? ""}
         diagnosticAction={canExportNodes && !status.ephemeral && drawerRow && result ? (
           <NodeDiagnosticLaunch key={drawerRow.nodeId} task={taskId} node={drawerRow.nodeId}
             initialMode={status.diagnostic_mode}

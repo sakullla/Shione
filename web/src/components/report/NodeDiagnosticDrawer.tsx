@@ -1,3 +1,4 @@
+import { ReportASN } from "./ReportASN";
 import { DiagnosticReport } from "./DiagnosticReport";
 import React, { useEffect, useMemo, useState } from "react";
 import {
@@ -51,6 +52,7 @@ export interface NodeDiagnosticDrawerProps {
   diagnosticAction?: React.ReactNode;
   reviewDiagnostic?: boolean;
   privateView?: boolean;
+  bgpGroup?: string;
   open: boolean;
   onClose: () => void;
   row: NormalizedReportRow<Measurement, NetworkInfo> | null;
@@ -75,6 +77,7 @@ export function NodeDiagnosticDrawer({
   diagnosticAction,
   reviewDiagnostic,
   privateView = false,
+  bgpGroup,
   open,
   onClose,
   row,
@@ -329,11 +332,10 @@ export function NodeDiagnosticDrawer({
           )}
 
           {reviewDiagnostic && diagnosticAction}
-          <DiagnosticReport measurements={Array.from(row.measurements.values())}
+          <DiagnosticReport group={bgpGroup} measurements={Array.from(row.measurements.values())}
             privateView={privateView} backend={backendNames?.[activeBackend] || activeBackend} />
-          {!reviewDiagnostic && diagnosticAction}
           {/* Entry -> Exit Network Attribution Card */}
-          {(row.entrances.length > 0 || row.exitNetwork) && (
+          {(row.entrances.some(net => formatNetworkSummary(net, lang).label !== "—") || (exitSummary && exitSummary.label !== "—")) && (
             <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-4">
               <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
                 <Globe className="h-3.5 w-3.5 text-[var(--brand)]" />
@@ -359,7 +361,7 @@ export function NodeDiagnosticDrawer({
                             </div>
                             <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 font-mono text-[11px] text-[var(--muted)]">
                               {info.ip && <span>{info.ip}</span>}
-                              {info.asn && <span>AS{info.asn}</span>}
+                              {info.asn && <ReportASN key={JSON.stringify([bgpGroup,row.nodeId,activeBackend,info.asn])} asn={info.asn} group={bgpGroup} />}
                               {info.organization && (
                                 <span className="font-sans">{info.organization}</span>
                               )}
@@ -398,7 +400,7 @@ export function NodeDiagnosticDrawer({
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 font-mono text-[11px] text-[var(--muted)]">
                         {exitSummary.ip && <span>{exitSummary.ip}</span>}
-                        {exitSummary.asn && <span>AS{exitSummary.asn}</span>}
+                        {exitSummary.asn && <ReportASN key={JSON.stringify([bgpGroup,row.nodeId,activeBackend,exitSummary.asn])} asn={exitSummary.asn} group={bgpGroup} />}
                         {exitSummary.organization && (
                           <span className="font-sans">{exitSummary.organization}</span>
                         )}
@@ -515,7 +517,9 @@ export function NodeDiagnosticDrawer({
                   </div>
                 );
               }
-              const cell = formatMetricCell(m, { speedUnit, colorScales });
+              const cell = itemId === "diagnostics.route" && !m?.diagnostic && m?.status === "success"
+                ? { text: t("未收到该段结果"), tone: "neutral" as const, hint: "" }
+                : formatMetricCell(m, { speedUnit, colorScales });
               const reason = readableReason(m);
               const owner = failureOwnerLabel(m?.failure_owner);
               const iq = m?.ip_quality;
@@ -718,6 +722,7 @@ export function NodeDiagnosticDrawer({
               );
             })}
           </div>}
+          {!reviewDiagnostic && diagnosticAction}
         </div>
       )}
     </Drawer>

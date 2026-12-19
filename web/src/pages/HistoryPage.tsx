@@ -423,9 +423,6 @@ export function HistoryPage({ bookmark }: {
             )}
           </span>
         }
-        subtitle={t(
-          "查看进行中的测速任务与历史检测报告，支持筛选、复测与清理。"
-        )}
         actions={
           <>
             <button
@@ -449,80 +446,6 @@ export function HistoryPage({ bookmark }: {
 
       {error && <AlertBanner tone="bad">{error}</AlertBanner>}
 
-      {/* Interactive Status Telemetry Bento Strip */}
-      {tasks.length > 0 && (
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-3">
-          {(
-            [
-              {
-                key: "all" as const,
-                label: t("全部"),
-                count: statusCounts.all,
-                accent: "from-[var(--brand)] to-[var(--brand-2)]",
-                valClass: "text-[var(--ink)]",
-              },
-              {
-                key: "running" as const,
-                label: t("进行中"),
-                count: statusCounts.running,
-                accent: "from-[var(--info)] to-[var(--brand)]",
-                valClass:
-                  statusCounts.running > 0
-                    ? "text-[var(--info)]"
-                    : "text-[var(--muted)]",
-              },
-              {
-                key: "completed" as const,
-                label: t("已完成"),
-                count: statusCounts.completed,
-                accent: "from-[var(--ok)] to-[var(--brand)]",
-                valClass: "text-[var(--ok)]",
-              },
-              {
-                key: "issues" as const,
-                label: t("异常 / 取消"),
-                count: statusCounts.issues,
-                accent: "from-[var(--bad)] to-[var(--warn)]",
-                valClass:
-                  statusCounts.issues > 0
-                    ? "text-[var(--bad)]"
-                    : "text-[var(--muted)]",
-              },
-            ] as const
-          ).map((tile) => {
-            const active = stateFilter === tile.key;
-            return (
-              <button
-                key={tile.key}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setStateFilter(tile.key)}
-                className={`card-surface relative overflow-hidden rounded-2xl px-4 py-3 text-left transition-all ${
-                  active
-                    ? "border-[var(--brand)] ring-1 ring-inset ring-[var(--brand-line)]"
-                    : "hover:-translate-y-0.5 hover:border-[var(--brand-line)]"
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className={`absolute inset-x-0 top-0 h-[2.5px] bg-gradient-to-r ${tile.accent} transition-opacity ${
-                    active ? "opacity-100" : "opacity-35"
-                  }`}
-                />
-                <div className="text-[11.5px] font-semibold text-[var(--muted)]">
-                  {tile.label}
-                </div>
-                <div
-                  className={`mt-1 text-2xl font-extrabold tracking-tight tabular-nums ${tile.valClass}`}
-                >
-                  {tile.count}
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      )}
-
       {/* Filter & Batch Bar */}
       <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
@@ -537,6 +460,7 @@ export function HistoryPage({ bookmark }: {
           <div className="max-w-full overflow-x-auto">
             <SegmentedControl<HistoryFilter>
               ariaLabel={t("任务状态筛选")}
+              className="max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:[&>button]:min-h-9"
               size="sm"
               value={stateFilter}
               onChange={value => { page.current = 0; setStateFilter(value); }}
@@ -622,9 +546,6 @@ export function HistoryPage({ bookmark }: {
         <EmptyState
           icon={<History className="h-5 w-5" />}
           title={t("暂无匹配的测试记录")}
-          description={t(
-            "前往「测速」粘贴订阅链接或配置文件即可快速发起一次检测。"
-          )}
           action={
             query || stateFilter !== "all" ? (
               <button

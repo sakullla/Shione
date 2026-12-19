@@ -70,6 +70,7 @@ type Config struct {
 
 // Controller is the control service. It is safe for concurrent use.
 type Controller struct {
+	bgp                   *bgpService
 	geo                   *netinfo.Manager
 	geoOwned              bool
 	continuationBinder    ContinuationBinder
@@ -146,7 +147,7 @@ func New(cfg Config) (*Controller, error) {
 	if geo == nil {
 		geo, geoOwned = netinfo.NewManager(geoConfig(cfg.Path, !cfg.DisableGeoAutoUpdate)), true
 	}
-	c := &Controller{geo: geo, geoOwned: geoOwned,
+	c := &Controller{bgp: newBGPService(), geo: geo, geoOwned: geoOwned,
 		store: store, cfg: cfg, now: now,
 		executors:            map[string]*executorLease{},
 		availCache:           map[string]cachedAvailability{},

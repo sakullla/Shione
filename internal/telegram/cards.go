@@ -287,7 +287,7 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	bare, query, target, _ := splitCommandQuery(command[0])
 	cmd, at := "/"+bare, target != ""
 	switch cmd {
-	case "/start", "/new", "/test", "/speed", "/uspeed", "/topo", "/re", "/subinfo", "/traffic", "/checkslave", "/checkslaves", "/help", "/invite":
+	case "/start", "/new", "/test", "/speed", "/uspeed", "/topo", "/re", "/subinfo", "/traffic", "/checkslave", "/checkslaves", "/bgp", "/help", "/invite":
 	default:
 		return nil
 	}
@@ -341,6 +341,9 @@ func (b *Bot) groupMessage(ctx context.Context, m *Message) error {
 	}
 	if cmd == "/help" {
 		return say(hb(tr(l, "汐音 · 群组")) + "\n" + strings.Join(groupHelpLines(l, name), "\n"))
+	}
+	if cmd == "/bgp" {
+		return b.handleBGP(ctx, m, actor, groupID, query, args, l)
 	}
 	if cmd == "/subinfo" || cmd == "/traffic" {
 		return b.handleGroupSubInfo(ctx, m, actor, groupID, args, l)
@@ -568,6 +571,19 @@ func (b *Bot) privateMessage(ctx context.Context, m *Message) error {
 	s.replyTo = m.MessageID
 	if key != "personal" && s.Launch == "" {
 		return b.reply(ctx, m.Chat.ID, "⌛ 入口已过期，请回原话题重新发起，或发送 /start")
+	}
+	if strings.HasPrefix(rawText, "/") && cmd == "bgp" {
+		_, query, target, _ := splitCommandQuery(rawText)
+		if target != "" {
+			name, err := b.botName(ctx)
+			if err != nil || !strings.EqualFold(name, target) {
+				return err
+			}
+		}
+		if ok, err := b.requireUser(ctx, s); !ok || err != nil {
+			return err
+		}
+		return b.handleBGP(ctx, m, actor, s.GroupID, query, args, s.lang)
 	}
 	// Friendly guidance for stray conversational DM text without resetting the
 	// session or bumping s.Version (so any open draft/config cards stay usable).

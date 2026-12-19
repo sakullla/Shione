@@ -439,6 +439,10 @@ func parseRetestArgs(l lang, query, args string) (testLaunch, error) {
 		return testLaunch{}, err
 	}
 	preset, rest := parsePresetAndInput(args)
+	if preset == "" {
+		preset = ov.QueryRule
+	}
+	ov.QueryRule = ""
 	positional := splitArgs(rest)
 	if len(positional) > 2 {
 		notes = append(notes, trf(l, "ℹ️ 已忽略多余参数：%s", esc(strings.Join(positional[2:], " "))))

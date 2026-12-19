@@ -219,7 +219,7 @@ export function InviteChrome({
   }
 
   return (
-    <div className="relative flex min-h-[100dvh] flex-col bg-[var(--bg)] text-[var(--ink)]">
+    <div className="tide-backdrop relative flex min-h-[100dvh] flex-col bg-[var(--bg)] text-[var(--ink)]">
       <header className="nav-glass sticky top-0 z-30 border-b border-[var(--line)]">
         <div
           className={`mx-auto flex h-12 ${widthClass} items-center justify-between gap-3 px-4 transition-[max-width] duration-200`}

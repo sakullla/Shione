@@ -71,6 +71,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/preferences", s.getPreferences)
 	mux.HandleFunc("PUT /v1/preferences", s.savePreferences)
 	mux.HandleFunc("POST /v1/subinfo", s.subInfo)
+	mux.HandleFunc("GET /v1/bgp/{asn}", s.bgpLookup)
 	mux.HandleFunc("POST /v1/preview", s.preview)
 	mux.HandleFunc("POST /v1/tasks", s.createTask)
 	mux.HandleFunc("GET /v1/tasks", s.listTasks)
@@ -1165,6 +1166,8 @@ func writeError(w http.ResponseWriter, err error) {
 			status = http.StatusUnauthorized
 		case CodeEnrollmentExpired, CodeEnrollmentRevoked:
 			status = http.StatusGone
+		case CodeBGPUnavailable:
+			status = http.StatusBadGateway
 		case CodeRateLimited:
 			status = http.StatusTooManyRequests
 			if rl, ok := details.(RateLimitExceeded); ok && rl.RetryAfterSeconds > 0 {

@@ -215,6 +215,13 @@ func ParseSlavesYAML(data []byte, baseDir string) ([]Slave, error) {
 			}
 			s.Type = "miaospeed"
 		}
+		// Koipy 3 uses the comment as the transport key for unnamed reverse slaves.
+		if s.Reverse && s.ID == "" && s.Comment != "" {
+			s.ID = s.Comment
+			if !registrationName.MatchString(s.ID) || strings.Contains(s.ID, "..") {
+				s.ID = registrationID("reverse/" + s.Comment)
+			}
+		}
 		if s.ID == "" || seen[s.ID] || s.Token == "" || s.Option.ApiVersion < 0 || s.Option.ApiVersion > 3 {
 			return nil, fmt.Errorf("invalid id, token or API version in koipy slave %d", i+1)
 		}
@@ -399,33 +406,33 @@ func countLeadingSpaces(s string) int {
 }
 
 type SlaveClient struct {
-	config        Slave
-	invokerMu     sync.RWMutex
-	invoker       string
-	versionMu     sync.RWMutex
-	lastVersion   string
-	speedMu       sync.RWMutex
-	fallbackURLs  []string
-	speedURLSeq   atomic.Uint64
-	http          *http.Client
-	reverseJobs   chan reverseJob
-	clientCtx     context.Context
-	clientCancel  context.CancelFunc
-	closeOnce     sync.Once
+	config          Slave
+	invokerMu       sync.RWMutex
+	invoker         string
+	versionMu       sync.RWMutex
+	lastVersion     string
+	speedMu         sync.RWMutex
+	fallbackURLs    []string
+	speedURLSeq     atomic.Uint64
+	http            *http.Client
+	reverseJobs     chan reverseJob
+	clientCtx       context.Context
+	clientCancel    context.CancelFunc
+	closeOnce       sync.Once
 	reverseActive   atomic.Int32
 	controlActive   atomic.Int32
 	reverseNotifyMu sync.Mutex
 	reverseOnline   bool
 	reverseHookMu   sync.RWMutex
 	reverseHook     func(connected bool)
-	nonceMu       sync.Mutex
-	nonces        map[string]int64
-	controlMu     sync.Mutex
-	controlPeers  map[uint64]chan int
-	controlSeq    atomic.Uint64
-	desiredPool   atomic.Int32
-	runsMu        sync.Mutex
-	runs          map[slaveRunKey]*slaveRun
+	nonceMu         sync.Mutex
+	nonces          map[string]int64
+	controlMu       sync.Mutex
+	controlPeers    map[uint64]chan int
+	controlSeq      atomic.Uint64
+	desiredPool     atomic.Int32
+	runsMu          sync.Mutex
+	runs            map[slaveRunKey]*slaveRun
 
 	// Test-only timing overrides (zero means production default).
 	stallTimeoutOverride     time.Duration

@@ -524,6 +524,7 @@ type Receipt struct {
 
 // Error codes exposed by the API.
 const (
+	CodeBGPUnavailable = "bgp_unavailable"
 	CodeUnauthorized   = "unauthorized"
 	CodeForbidden      = "forbidden"
 	CodeNotFound       = "not_found"

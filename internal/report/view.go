@@ -247,8 +247,7 @@ func measureAutoPageMetrics(view model.ReportView, opts Options) autoPageMetrics
 			m.minRowH = max(matrixRowMinH, minH)
 		}
 		canvas := sheetCanvas{face: face, pal: paletteForOptions(opts)}
-		extra := drawScaleLegend(canvas, sample, m.logicalW, 0, pm.layout.lang, pm.layout.speedUnit)
-		extra = pm.issues.draw(canvas, sample, m.logicalW, extra, pm.layout.lang)
+		extra := pm.issues.draw(canvas, sample, m.logicalW, 0, pm.layout.lang)
 		for _, group := range pm.more {
 			extra += group.headerRowH + matrixSummaryRowH + reportTopGap
 			m.avgRowH += (group.bodyH + len(group.rows) - 1) / len(group.rows)
@@ -1951,11 +1950,6 @@ func LinesWithLang(view model.ReportView, lang string) []Line {
 		} else {
 			out = append(out, Line{Text: "任务失败原因：" + reason, Kind: "failure"})
 		}
-	}
-	if en {
-		out = append(out, Line{Text: "Legend: OK=passed; Failed/Timeout=incomplete; Missing=no reading; Pending=backend still running; Unselected=not requested", Kind: "legend"})
-	} else {
-		out = append(out, Line{Text: "图例：成功=已完成；失败/超时=未完成；无结果=缺少测量；等待中=后端仍在运行；未选择=本次未勾选", Kind: "legend"})
 	}
 	return out
 }

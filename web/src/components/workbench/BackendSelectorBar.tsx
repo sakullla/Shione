@@ -66,11 +66,12 @@ export function BackendSelectorBar({
           )}
         </div>
 
+        {(needsSelection || maxBackends > 1 || backends.length > 1) && (
         <span
-          className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
+          className={`text-xs font-medium tabular-nums ${
             needsSelection
-              ? "border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]"
-              : "border-[var(--line)] bg-[var(--surface-2)]/80 text-[var(--muted)]"
+              ? "text-[var(--warn)]"
+              : "text-[var(--muted)]"
           }`}
         >
           {maxBackends > 1
@@ -79,6 +80,7 @@ export function BackendSelectorBar({
               ? t("已选 1 个（单选）")
               : t("待选择（单选）")}
         </span>
+        )}
       </div>
 
       {needsSelection && pinnedOfflineNames.length > 0 ? (

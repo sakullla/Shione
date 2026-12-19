@@ -527,7 +527,7 @@ func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 		}
 	}
 
-	for _, req := range []string{"tide-theme", "tide-lang", "__applyTelegramTheme", "#f4f7f9", "#0d1923"} {
+	for _, req := range []string{"tide-theme", "tide-lang", "__applyTelegramTheme", "#f1f5fc", "#070b16"} {
 		if !strings.Contains(themeBoot, req) {
 			t.Errorf("dist/assets/theme-boot.js missing %q", req)
 		}
@@ -560,7 +560,7 @@ func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 	if css == "" || js == "" {
 		t.Fatalf("missing compiled css (%d) or js (%d) assets in dist/assets", len(css), len(js))
 	}
-	for _, req := range []string{`data-theme=dark`, "#f4f7f9", "#0d1923", "#142432", "#086985", "#62d2e8", "tabular-nums"} {
+	for _, req := range []string{`data-theme=dark`, "#f1f5fc", "#070b16", "#0e1526", "#0ea5e9", "#38d6ff", "tabular-nums"} {
 		if !strings.Contains(css, req) {
 			t.Errorf("compiled CSS missing token %q", req)
 		}

@@ -1,5 +1,5 @@
 import { DiagnosticSettings } from "./DiagnosticSettings";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -223,6 +223,7 @@ export function AdminBackends({
   const [koipyTab, setKoipyTab] = useState<"form" | "yaml">("form");
   const [koipyForm, setKoipyForm] = useState<KoipySlaveSpec>(DEFAULT_KOIPY_SPEC);
   const [koipyYaml, setKoipyYaml] = useState("");
+  const parseVersion = useRef(0);
   const [koipyParsing, setKoipyParsing] = useState(false);
   const [koipyParsedList, setKoipyParsedList] = useState<KoipySlaveSpec[]>([]);
   const [koipySaving, setKoipySaving] = useState(false);
@@ -489,25 +490,37 @@ export function AdminBackends({
       if (!ok) return;
     }
     setAddOpen(false);
+    clearKoipyImport();
     setIssued(null);
     setKoipyEditId(null);
     setKoipyViewHint(null);
     setKoipySavedReverse(null);
   }
 
+  function clearKoipyImport() {
+    parseVersion.current++;
+    setKoipyParsing(false);
+    setKoipyYaml("");
+    setKoipyParsedList([]);
+    setKoipyForm({ ...DEFAULT_KOIPY_SPEC, option: {} });
+  }
+
   async function parseKoipyYaml() {
     if (!koipyYaml.trim()) {
-      toast(t("请先粘贴 Koipy YAML 片段。"), "warn");
+      toast(t("请先粘贴配置或链接。"), "warn");
       return;
     }
+    const version = ++parseVersion.current;
     setKoipyParsing(true);
     try {
       const res = await apiPost<{ slaves: KoipySlaveSpec[] }>(
         "/v1/admin/backends/koipy/parse",
         { yaml: koipyYaml }
       );
+      if (version !== parseVersion.current) return;
       const list = res.slaves || [];
-      setKoipyParsedList(list);
+      setKoipyParsedList(list.length > 1 ? list : []);
+      setKoipyYaml("");
       if (list.length === 1) {
         setKoipyForm({
           ...DEFAULT_KOIPY_SPEC,
@@ -517,16 +530,17 @@ export function AdminBackends({
           option: cloneKoipyOption(list[0].option),
         });
         setKoipyTab("form");
-        toast(t("已解析 1 条 Koipy 节点配置并填入表单。"), "ok");
+        toast(t("已填入表单，请核对地址和 TLS 设置。"), "ok");
       } else if (list.length > 1) {
         toast(t("已解析 {0} 条 Koipy 节点，请选择导入。", list.length), "ok");
       } else {
         toast(t("未在 YAML 中识别到有效节点。"), "warn");
       }
     } catch (e) {
+      if (version !== parseVersion.current) return;
       toast(e instanceof Error ? e.message : t("YAML 解析失败"), "error");
     } finally {
-      setKoipyParsing(false);
+      if (version === parseVersion.current) setKoipyParsing(false);
     }
   }
 
@@ -599,6 +613,7 @@ export function AdminBackends({
         setKoipySavedReverse(saved);
       } else {
         setAddOpen(false);
+        clearKoipyImport();
         setKoipyEditId(null);
         setKoipyViewHint(null);
       }
@@ -767,6 +782,7 @@ export function AdminBackends({
       });
       setStdEditOpen(false);
       setAddOpen(false);
+      clearKoipyImport();
       toast(t("测速后端已保存。"), "ok");
       await onReload();
     } catch (err) {
@@ -1530,7 +1546,7 @@ export function AdminBackends({
         koipyForm={koipyForm}
         setKoipyForm={setKoipyForm}
         koipyYaml={koipyYaml}
-        setKoipyYaml={setKoipyYaml}
+        setKoipyYaml={value => { setKoipyYaml(value); setKoipyParsedList([]); }}
         koipyParsing={koipyParsing}
         koipyParsedList={koipyParsedList}
         koipySaving={koipySaving}

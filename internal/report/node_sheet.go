@@ -504,10 +504,9 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 		}
 	}
 
-	y = drawScaleLegend(c, v, width, y, lang, opts.effectiveSpeedUnit())
 	y = issues.draw(c, v, width, y, lang)
 
-	// 7. Unified 2-Line Structured Metadata Footer
+	// 7. Structured footer
 	fm := buildFooterMeta(v, opts, siteIDs, "", kernelText)
 	fl := measureStructuredFooter(face, width, fm)
 	return y + drawStructuredFooter(c, width, y, fl)
@@ -521,6 +520,9 @@ func (issues nodeIssues) draw(c sheetCanvas, v model.ReportView, width, y int, l
 	var diagLines [][]string
 	shown := 0
 	for i, reason := range issues.reasons {
+		if len(v.Nodes) == 1 && reason == publicReason("原因未知", lang) {
+			continue
+		}
 		if i >= 8 && len(v.Nodes) > 1 {
 			diagLines = append(diagLines, []string{loc.moreDiag(issues.count - shown)})
 			break

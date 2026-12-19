@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import {
-  diagnosticReviewLink, diagnosticBlock, diagnosticItems, changedHops, groupHops, diagnosticExport, diagnosticBackends, diagnosticVersions, diagnosticBudget,
+  hopNetwork, hopRTT, diagnosticReviewLink, diagnosticBlock, diagnosticItems, changedHops, groupHops, diagnosticExport, diagnosticBackends, diagnosticVersions, diagnosticBudget,
   sameConditions, routeSummary, type Offer, type Segment,
 } from "./diagnostics.ts";
 import { buildTaskComparison, filterAndSortTaskCompareRows } from "./taskCompare.ts";
@@ -103,7 +103,7 @@ it("drops unreadable Telegram overrides at startup and on a later host change", 
   const src = readFileSync(new URL("../../public/assets/theme-boot.js",import.meta.url),"utf8");
   runInNewContext(src,{window:win,document:{documentElement:root,querySelector:()=>null},navigator:{language:"zh"}});
   assert.equal(styles.get("--muted"),"#111");
-  assert.equal(styles.get("--brand"),"#086985");
+  assert.equal(styles.get("--brand"),"#03639b");
   tg.themeParams.text_color="#fff";
   assert.equal(win.__applyTelegramTheme!(true), null);
   assert.equal(styles.size,0);
@@ -159,4 +159,22 @@ it("exports idle data even after a cancelled transfer, and the HTTP reuse reason
   assert.match(csv,/30 ms/);
   assert.match(csv,/窗口不足/);
   assert.match(csv,/已复用连接/);
+});
+
+it("uses only public geography in exports and preserves the meaning of a single reply", () => {
+  const hop = {hop: 3, sent: 1, received: 1, last_ms: 35, country: "JP", asn: 2497,
+    detail: "hidden city", organization: "private org", responders: ["H1"]};
+  assert.equal(hopRTT(hop), 35);
+  assert.equal(hopRTT({...hop, received: 2}), undefined);
+  assert.equal(hopRTT({...hop, received: 0, avg_ms: 0}), undefined);
+  assert.equal(hopNetwork({...hop, local_network: true}).name, "私有网络");
+  assert.equal(hopNetwork({...hop, received: 0}).name, "未响应");
+  assert.equal(hopNetwork({...hop, country: "private.example"}).country, undefined);
+  assert.equal(hopNetwork({...hop, responders: ["H1", "H2"]}).asn, undefined);
+  const segment = {...route, hops: [hop], destination: hop};
+  const summary = diagnosticExport({mode: "trace_entry", segments: [segment]});
+  assert.match(summary, /日本.*AS2497.*35 ms/);
+  assert.doesNotMatch(summary, /hidden|private|H1|平均|%/);
+  assert.deepEqual(changedHops(segment, {...route, hops: [{...hop, asn: 2914}]}), [3]);
+  assert.deepEqual(changedHops(segment, {...route, hops: [{...hop, responders: ["H2"]}]}), []);
 });

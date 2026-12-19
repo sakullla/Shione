@@ -26,7 +26,7 @@ func TestReport(t *testing.T) {
 	for _, loss := range []int{0, 20} {
 		s := base(p, "entry", "backend", "node")
 		data := `{"report":{"hubs":[{"count":1,"host":"???","Snt":10,"Loss%":100,"Avg":0},{"count":2,"host":"192.0.2.6","Snt":10,"Loss%":0,"Avg":0},{"count":2,"host":"192.0.2.7","Snt":10,"Loss%":LOSS,"Avg":52}]}}`
-		if err := decodeReport([]byte(strings.Replace(data, "LOSS", map[int]string{0: "0", 20: "20"}[loss], 1)), netip.MustParseAddr(p.Entries[0]), &s, 12); err != nil {
+		if err := decodeReport([]byte(strings.Replace(data, "LOSS", map[int]string{0: "0", 20: "20"}[loss], 1)), netip.MustParseAddr(p.Entries[0]), &s, 12, nil); err != nil {
 			t.Fatal(err)
 		}
 		if s.State != "reached" || len(s.Hops) != 3 || s.Hops[0].Avg != nil || s.Hops[1].Avg == nil || *s.Destination.Received != 10-loss/10 {
@@ -48,7 +48,7 @@ func TestBoundedProbe(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "mtr"), []byte(`#!/bin/sh
 if [ "$1" = "--help" ]; then echo --json; exit 0; fi
 for a do target=$a; done
-printf '{"report":{"hubs":[{"count":1,"host":"%s","Snt":1,"Loss%%":0,"Last":4.2}]}}' "$target"
+printf '{"report":{"hubs":[{"count":1,"host":"10.0.0.1","Snt":1,"Rcv":1,"Last":1},{"count":2,"host":"%s","Snt":1,"Loss%%":0,"Last":4.2}]}}' "$target"
 `), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -85,6 +85,17 @@ while read id cmd key arg; do echo "$id feature-support support ok"; done
 			t.Fatal(w.Code, w.Body.String())
 		}
 	}
+	for _, version := range []string{"", "1"} {
+		req := httptest.NewRequest("POST", "/", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set(hopGeoHeader, version)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != 200 || strings.Contains(w.Body.String(), "10.0.0.1") || strings.Contains(w.Body.String(), "local_network") != (version == "1") {
+			t.Fatal(version, w.Code, w.Body.String())
+		}
+	}
+
 }
 
 func TestInvalidPolicy(t *testing.T) {
@@ -238,11 +249,11 @@ func TestDiagnosticPartialAndInterrupted(t *testing.T) {
 	data := `{"report":{"hubs":[{"count":1,"host":"192.0.2.7","Snt":2,"Rcv":1,"Loss%":50}]}}`
 	for _, bad := range []string{strings.Replace(data, `"Snt":2,`, "", 1), strings.Replace(data, "50", "10", 1), strings.Replace(data, "Rcv\":1", "Rcv\":9", 1)} {
 		copy := s
-		if decodeReport([]byte(bad), ip, &copy, p.Hops) == nil {
+		if decodeReport([]byte(bad), ip, &copy, p.Hops, nil) == nil {
 			t.Fatal(bad)
 		}
 	}
-	if e := decodeReport([]byte(data), ip, &s, p.Hops); e != nil || s.Rounds != 2 || !s.consistent(p.Hops) {
+	if e := decodeReport([]byte(data), ip, &s, p.Hops, nil); e != nil || s.Rounds != 2 || !s.consistent(p.Hops) {
 		t.Fatal(s, e)
 	}
 	s.Destination = nil
@@ -291,4 +302,30 @@ func TestDiagnosticProbeProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	io.Copy(io.Discard, os.Stdin)
+}
+
+func TestGeoPublicAndPrivateHops(t *testing.T) {
+	one, zero := 1, 0
+	h := Hop{Country: "uk", ASN: 64500, Detail: "City", Organization: "ISP", Received: &one, Responders: []string{"H1"}}
+	if safe := h.public(); safe.Country != "GB" || safe.Detail != "" || safe.Organization != "" || safe.ASN != 64500 {
+		t.Fatal(safe)
+	}
+	for _, addr := range []string{"fd00::a", "fe80::1", "100.64.0.1", "::ffff:192.168.0.1"} {
+		var local Hop
+		local.attribute(localGeo().Databases(), netip.MustParseAddr(addr))
+		if !local.Private || local.Country != "" || local.ASN != 0 {
+			t.Fatal(local)
+		}
+	}
+	h.Country = "internal.example"
+	if h.public().Country != "" {
+		t.Fatal("invalid country exposed")
+	}
+	h.Country = "US"
+	for _, other := range []Hop{{Received: &one, Private: true, Responders: h.Responders}, {Received: &zero, Responders: h.Responders}, {Received: &one, Responders: []string{"H1", "H2"}}} {
+		other.Country, other.ASN = h.Country, h.ASN
+		if out := other.public(); out.Country != "" || out.ASN != 0 {
+			t.Fatal(out)
+		}
+	}
 }

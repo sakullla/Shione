@@ -3,11 +3,29 @@ package telegram
 // enDict translates the Chinese source phrases of this package to English.
 // TestEnglishCatalogCoversSources keeps it complete.
 var enDict = map[string]string{
+	"已宣告": "Announced",
+	"未观测到路由宣告": "No announcements observed",
+	"部分数据暂不可用": "Some data is unavailable",
+	"暂时无法获取 BGP 数据，请稍后重试。": "BGP lookup unavailable. Try again later.",
+	"请指定一个有效的规则名。": "Specify a single valid rule name.",
+	"前缀　IPv4 %s · IPv6 %s": "Prefixes   IPv4 %s · IPv6 %s",
+	"观测到的邻居　%s": "Observed neighbours   %s",
+	"查询过于频繁，请稍后重试。": "Too many requests. Try again later.",
+	"用法：/bgp <AS编号>\n例如：/bgp 13335 或 /bgp AS13335": "Usage: /bgp <ASN>\nExample: /bgp 13335 or /bgp AS13335",
+	"%s 查询 BGP 路由": "%s   Look up BGP routes",
+
+	"更多诊断": "More tests",
+	"MTR 线路诊断": "MTR routes",
+	"节点 #%d": "Node #%d",
+	"1 次任务 · 沿用原流量上限": "1 task · Original data cap",
+
 	"所需检测项不可用": "Required check unavailable",
 	"高级测试": "Advanced tests",
 	"开始诊断": "Start diagnostics",
 	"%d 个后端": "%d backends",
-	"DNS %s · 连接 %s · TLS %s · 等待 %s · 总首字节 %s": "DNS %s · Connection %s · TLS %s · Wait %s · Total TTFB %s",
+	"总首字节": "Total TTFB",
+	"连接": "Connection",
+	"等待": "Wait",
 	"IPv%d %s · 每段 %d 轮 × 最多 %d 跳 · 上限 %d 秒": "IPv%d %s · %d rounds per path × up to %d hops · %d s limit",
 	"MTR 工具不可用": "MTR unavailable",
 	"MTR 执行失败": "MTR failed",
@@ -766,8 +784,9 @@ var enDict = map[string]string{
 · Command launch: <code>/test</code> [#preset] link [include] [exclude] supports filter and param overrides (<code>?s=&amp;include=&amp;sort=&amp;d=&amp;t=&amp;mode=parallel|pipeline|serial</code>).
 · Scene shortcuts: <code>/speed</code> download speed · <code>/uspeed</code> upload speed · <code>/topo</code> topology · <code>/re</code> retest last task with overrides.
 · Utilities: <code>/subinfo</code> (<code>/traffic</code>) check subscription traffic &amp; expiry · <code>/checkslave</code> check visible backend health &amp; latency.
+· <code>/bgp AS13335</code> look up BGP routes.
 · Explicit preview: send <code>/preview</code> link/file to inspect and tweak nodes before running.
-· On supported backends, select Advanced tests from a preview or report. Check the path, target and quota before selecting Start diagnostics.
+· On supported backends, open Advanced tests under Adjust in a preview or on a completed report.
 
 <b>📋 Tasks & reports</b>
 <code>/tasks</code>  Recent tasks, progress and reports; terminal cards support 1-tap retest, change-backend retest, and change-preset retest

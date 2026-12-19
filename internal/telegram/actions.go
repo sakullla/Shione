@@ -1818,9 +1818,6 @@ func (b *Bot) previewCard(ctx context.Context, s *session, p control.Preview, pr
 	} else if s.Input != nil {
 		rows = append(rows, []choice{{lblHelp, "help", ""}})
 	}
-	if diag := b.draftDiagnostic(ctx, s, p); len(diag) > 0 {
-		rows = append(rows, diag)
-	}
 	if p.Params.Diagnostic != "" {
 		if len(rows) > 0 && len(rows[0]) > 0 && rows[0][0].command == "confirm" {
 			rows[0][0].label = lblStartDiagnostic
@@ -1950,9 +1947,6 @@ func (b *Bot) confirmReadyCard(ctx context.Context, s *session, p control.Previe
 	} else {
 		rows = append(rows, []choice{{lblHelp, "help", ""}})
 	}
-	if diag := b.draftDiagnostic(ctx, s, p); len(diag) > 0 {
-		rows = append(rows, diag)
-	}
 	if p.Params.Diagnostic != "" {
 		if len(rows) > 0 && len(rows[0]) > 0 && rows[0][0].command == "confirm" {
 			rows[0][0].label = lblStartDiagnostic
@@ -1996,6 +1990,9 @@ func (b *Bot) moreCard(ctx context.Context, s *session) error {
 		{{lblParams, "params", ""}, {lblStyle, "style", ""}},
 		{{lblSavedPresets, "rules", ""}},
 		navRow(choice{back, "current-preview", ""}),
+	}
+	if s.matchesPreview() {
+		rows[3] = append(rows[3], b.draftDiagnostic(ctx, s, s.LastPreview)...)
 	}
 	keys, err := b.keys(ctx, s, rows)
 	if err != nil {
@@ -2850,8 +2847,20 @@ func (b *Bot) taskChoices(ctx context.Context, chat int64, id string, terminal, 
 		)
 	}
 	if terminal {
-		if diag := b.taskDiagnostic(ctx, "", chat, id); len(diag) > 0 {
-			rows = append(rows, diag)
+		diag, diagnostic := b.taskDiagnostic(ctx, "", chat, id)
+		if diagnostic {
+			// A diagnostic must be reviewed again. Ordinary retest actions
+			// would lead straight to a rejection.
+			rows = [][]choice{append([]choice{{lblReport, "pages", id}}, diag...), {{lblNewTest, "fresh", ""}}}
+		} else if len(diag) > 0 {
+			// Pair the optional action with the single report button. Keep
+			// normal shortcuts and their order independent of backend support.
+			for i, row := range rows {
+				if len(row) == 1 && row[0].command == "pages" {
+					rows[i] = append(row, diag...)
+					break
+				}
+			}
 		}
 	}
 	if share && !b.hasGroupPersonalDelivery(ctx, id) {
@@ -2882,7 +2891,7 @@ func (b *Bot) taskView(ctx context.Context, s *session, view control.TaskStatusV
 	rows := b.taskChoices(ctx, s.ChatID, status.TaskID, status.State.Terminal(), true)
 	rows = append(rows, navRow(choice{lblRefresh, "status", status.TaskID}, choice{lblTaskList, "history", ""}))
 	body := formatStatusView(s.lang, view)
-	if status.State.Terminal() {
+	if status.State.Terminal() && view.DiagnosticMode != "" {
 		body += b.diagnosticNote(ctx, s.lang, s.Actor, status.TaskID)
 	}
 	return b.card(ctx, s, body+b.deliveryNote(ctx, s.lang, s.Actor, status.TaskID), rows...)

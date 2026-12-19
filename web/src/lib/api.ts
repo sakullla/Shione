@@ -141,6 +141,8 @@ export function friendlyMessage(
       : {}
   ) as Record<string, unknown>;
 
+  if (code === "bgp_unavailable") return t("暂时无法获取 BGP 数据，请稍后重试。");
+  if (message === "invalid miaospeed registration link") return t("链接无效，请检查地址、端口和令牌。");
   if (code === "item_not_available") {
     return formatUnavailableItemsMessage(extractUnavailableItems(data));
   }

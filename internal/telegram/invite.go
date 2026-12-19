@@ -2752,9 +2752,6 @@ func (b *Bot) inviteGuidanceCard(ctx context.Context, actor string, tg int64, ln
 		}
 	}
 	var rows [][]choice
-	if inv.AllowPick && availableDiagnostics(cat, inv.Backends) {
-		rows = append(rows, []choice{diagnosticAction{Invite: inv.actionValue(), Slot: "invite_" + inv.ID}.button(lblDiagnostic, "diag-open")})
-	}
 	if inv.AllowPick {
 		rows = append(rows, []choice{{lblPresets, "inv-dm-presets", inv.ID}, {lblPickItems, "inv-dm-items", inv.ID}})
 	}
@@ -3394,6 +3391,13 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 		text, keys, err := b.renderInviteItemsCategories(ctx, dmSess, inv.ID, cat, selected, "inv-dm-item-cat", lblBack, "inv-dm-back", lg)
 		if err != nil {
 			return err
+		}
+		if availableDiagnostics(cat, inv.Backends) {
+			diag, err := b.keys(ctx, dmSess, [][]choice{{diagnosticAction{Invite: inv.actionValue(), Slot: "invite_" + inv.ID}.button(lblDiagnostic, "diag-open")}})
+			if err != nil {
+				return err
+			}
+			keys = insertBeforeNav(keys, diag[0])
 		}
 		return b.edit(ctx, tg, q.Message.MessageID, text, keys)
 

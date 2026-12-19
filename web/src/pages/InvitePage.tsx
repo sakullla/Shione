@@ -1704,7 +1704,6 @@ function InviteSession({
                 <h1 className="text-sm font-semibold">{t("继续上次的草稿")}</h1>
                 <Badge tone="brand">{t("命中 {0} / {1} 个节点", restored.filtered, restored.valid)}</Badge>
               </div>
-              <p className="text-[var(--muted)]">{t("将按以下条件提交已保存的节点，无需重新粘贴订阅。")}</p>
               <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 break-words">
                 <dt className="text-[var(--muted)]">{t("测速后端")}</dt>
                 <dd className="min-w-0">{diagnosticBackends(restored.selected_backends, restored.backends)
@@ -1809,16 +1808,10 @@ function InviteSession({
                 const f = e.dataTransfer.files?.[0];
                 if (f) handleFile(f);
               }}
-              className={`relative overflow-hidden rounded-2xl border transition-all duration-150 ${
-                dragActive
-                  ? "border-[var(--brand)] bg-[var(--brand-soft)] ring-2 ring-[var(--ring)]"
-                  : inputTooLarge
-                    ? "border-[var(--bad)] bg-[var(--bad-soft)]/35"
-                    : "border-[var(--line-strong)] bg-[var(--surface-2)]/42 focus-within:border-[var(--brand)] focus-within:bg-[var(--surface)] focus-within:ring-3 focus-within:ring-[var(--ring)]"
-              }`}
+              className={dragActive ? "relative rounded-xl ring-2 ring-[var(--brand)]" : "relative"}
             >
               <textarea
-                aria-label={t("粘贴订阅链接或代理节点配置")}
+                aria-invalid={inputTooLarge} aria-label={t("粘贴订阅链接或代理节点配置")}
                 rows={4}
                 value={inputText}
                 onChange={(e) => {
@@ -1830,14 +1823,12 @@ function InviteSession({
                 placeholder={t(
                   "粘贴订阅链接、节点分享链接（ss / vmess / vless / trojan / hy2）、Base64 或 Clash YAML，或直接拖入配置文件…"
                 )}
-                className="w-full min-h-[112px] resize-y bg-transparent px-3.5 py-3 font-mono text-[13px] leading-relaxed text-[var(--ink)] placeholder:font-sans placeholder:text-[var(--muted)] focus:outline-none"
+                className="source-editor block w-full min-h-[112px] resize-y rounded-xl border border-[var(--line-strong)] bg-[var(--surface)] px-3.5 py-3 font-mono text-[13px] leading-relaxed text-[var(--ink)] placeholder:font-sans placeholder:text-[var(--muted)] focus:outline-none"
               />
 
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] bg-[var(--surface)]/80 px-3.5 py-2 text-[11px] text-[var(--muted)]">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 text-[11px] text-[var(--muted)]">
                 <span className="tabular-nums">
-                  {inputText.trim()
-                    ? `${formatBytes(inputBytes)} / 16 MiB`
-                    : t("支持订阅链接、分享链接、Base64 或 YAML 文件")}
+                  {(fileName || inputBytes >= 1024 * 1024) && `${formatBytes(inputBytes)} / 16 MiB`}
                 </span>
 
                 {inputText.trim() && (
@@ -1973,19 +1964,6 @@ function InviteSession({
             )}
           </div>
 
-          {invite.allow_pick && (
-            <DiagnosticPicker backends={diagnosticHosts} items={selectedItems} mode={diagnostic}
-              params={matchedPreview?.params} count={matchedPreview?.filtered} disabled={submitting || releasing}
-              onChange={next => {
-                previewSeqRef.current++;
-                previewLock.current = null;
-                setPreviewing(false);
-                setDiagnostic(next);
-                setPreview(null);
-                setPreviewConfigKey("");
-                setPreviewError("");
-              }} />
-          )}
           {/* Preset & Test Item Selection */}
           <div className="border-t border-[var(--line)] px-3.5 py-3 sm:px-4">
             {invite.allow_pick ? (
@@ -2000,7 +1978,7 @@ function InviteSession({
                     </Badge>
                   </div>
 
-                  {offeredItems.length > 0 && (
+                  {(offeredItems.length > 0 || diagnosticHosts.some(b => b.diagnostics)) && (
                     <button
                       type="button"
                       aria-expanded={customItemsOpen}
@@ -2016,6 +1994,20 @@ function InviteSession({
                     </button>
                   )}
                 </div>
+
+                {(diagnostic || (customItemsOpen && diagnosticHosts.some(b => b.diagnostics))) && (
+                  <DiagnosticPicker backends={diagnosticHosts} items={selectedItems} mode={diagnostic}
+                    params={matchedPreview?.params} count={matchedPreview?.filtered} disabled={submitting || releasing}
+                    onChange={next => {
+                      previewSeqRef.current++;
+                      previewLock.current = null;
+                      setPreviewing(false);
+                      setDiagnostic(next);
+                      setPreview(null);
+                      setPreviewConfigKey("");
+                      setPreviewError("");
+                    }} />
+                )}
 
                 {invite.available_presets &&
                   invite.available_presets.length > 0 && (

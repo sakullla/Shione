@@ -897,11 +897,7 @@ func prepareTopology(face *fontFace, v model.ReportView, opts Options) preparedT
 			}
 		}
 	}
-	topoExtra := loc.topoFooterMasked
-	if showCIDR {
-		topoExtra = loc.topoFooterCIDR
-	}
-	fm := buildFooterMeta(v, opts, backendIDs, topoExtra, "")
+	fm := buildFooterMeta(v, opts, backendIDs, "", "")
 	fl := measureStructuredFooter(face, width, fm)
 
 	return preparedTopology{

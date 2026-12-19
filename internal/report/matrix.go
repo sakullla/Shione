@@ -774,7 +774,6 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 	for _, panel := range p.more {
 		y = panel.drawTable(c, v, y, opts)
 	}
-	y = drawScaleLegend(c, v, l.width, y, lang, l.speedUnit)
 	y = p.issues.draw(c, v, l.width, y, lang)
 
 	// 5. Structured 2-Line Metadata Footer (single-page or last page only)

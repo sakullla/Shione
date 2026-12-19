@@ -349,9 +349,10 @@ func (c *Controller) buildTaskSnapshots(ctx context.Context, rec *taskRecord) (m
 	c.publicResult(&result, rec.Nodes)
 
 	summary := TaskSummary{
-		Progress: rec.Task.Progress,
-		State:    rec.Task.State,
-		Nodes:    len(rec.Nodes),
+		Diagnostic: rec.Params.Diagnostic != "",
+		Progress:   rec.Task.Progress,
+		State:      rec.Task.State,
+		Nodes:      len(rec.Nodes),
 	}
 	summary.Progress.Backends = nil
 	byNodeOK := make(map[string]bool, len(rec.Nodes))

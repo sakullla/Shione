@@ -58,19 +58,19 @@
     var accentText = pick(tp.accent_text_color, tp.link_color, brand);
     var btnText = pick(tp.button_text_color) || "#ffffff";
     var isDark = root.dataset.theme === "dark";
-    var backgrounds = [bg, surface, isDark ? "#192d3d" : "#eff4f6", isDark ? "#203948" : "#e2ecf0"];
+    var backgrounds = [bg, surface, isDark ? "#151f36" : "#e9effa", isDark ? "#1e2c4a" : "#dce5f5"];
     var across = function (color) {
       return backgrounds.every(function (base) { return readable(color, base); });
     };
     // Preserve contrast for status colors and floating surfaces in the same scheme.
-    var statusColors = isDark ? ["#61d9ad", "#f3be70", "#ff92a1", "#92bcff"] : ["#107256", "#92510c", "#b12d42", "#285ab6"];
+    var statusColors = isDark ? ["#34d399", "#fbbf24", "#ff91a5", "#80b8ff"] : ["#107256", "#985607", "#bf2044", "#2563eb"];
     if (!across(ink) || !statusColors.every(function (color) {
       return readable(color, bg) && readable(color, surface);
     })) return null;
     if (!across(muted)) muted = ink;
     if (!across(brand) || !readable(btnText, brand)) {
-      brand = isDark ? "#62d2e8" : "#086985";
-      btnText = isDark ? "#10202d" : "#ffffff";
+      brand = isDark ? "#38d6ff" : "#03639b";
+      btnText = isDark ? "#041224" : "#ffffff";
     }
     if (!across(brand)) return null;
     root.dataset.tgTheme = "1";
@@ -97,7 +97,7 @@
   var meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
     meta.content =
-      (applied && applied.bg) || (dark ? "#0d1923" : "#f4f7f9");
+      (applied && applied.bg) || (dark ? "#070b16" : "#f1f5fc");
   }
 
   var user = tg && tg.initDataUnsafe && tg.initDataUnsafe.user,

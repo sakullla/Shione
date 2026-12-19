@@ -3,6 +3,7 @@ package control
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -622,3 +623,20 @@ func TestKoipyReverseHandlerRouteDispatch(t *testing.T) {
 
 // Verify worker.Executor interface compliance for stub checks.
 var _ worker.Executor = (*compat.SlaveClient)(nil)
+
+func TestKoipyRegistrationPreview(t *testing.T) {
+	e := newTestEnv(t, false)
+	e.setupUsers("alice")
+	ctx := context.Background()
+	link := "miaospeed://" + base64.StdEncoding.EncodeToString([]byte(`{"Binder":"example.org:443","Token":"key","Path":"/api"}`))
+	if _, err := e.ctrl.ParseKoipySlavesYAML(ctx, "alice", link); err == nil {
+		t.Fatal("non-admin preview")
+	}
+	a, err := e.ctrl.ParseKoipySlavesYAML(ctx, "root", link)
+	if err != nil || len(a) != 1 || a[0].Mode != KoipyModeForward || !a[0].TLS || a[0].SkipCertVerify || a[0].Address != "example.org:443" || a[0].APIVersion != 3 {
+		t.Fatal("bad preview", err)
+	}
+	if rows, err := e.ctrl.LoadStoredKoipySlaves(ctx); err != nil || len(rows) != 0 {
+		t.Fatal("preview persisted", err)
+	}
+}

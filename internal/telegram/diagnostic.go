@@ -112,29 +112,30 @@ func availableDiagnostics(cat control.CatalogView, ids []string) bool {
 	return false
 }
 
-func (b *Bot) taskDiagnostic(ctx context.Context, actor string, tg int64, id string) []choice {
+func (b *Bot) taskDiagnostic(ctx context.Context, actor string, tg int64, id string) ([]choice, bool) {
 	if id == "" || tg <= 0 {
-		return nil
+		return nil, false
 	}
 	if actor == "" {
 		var err error
 		actor, err = b.ctrl.ResolveTelegram(ctx, strconv.FormatInt(tg, 10))
 		if err != nil {
-			return nil
+			return nil, false
 		}
 	}
-	st, err := b.ctrl.Status(ctx, actor, id)
+	st, err := b.ctrl.StatusView(ctx, actor, id)
 	if err != nil || st.Ephemeral || st.ActorID != actor || !st.State.Terminal() {
-		return nil
+		return nil, false
 	}
 	if inv, _, ok := b.inviteByTask(ctx, id); ok && !inv.AllowPick {
-		return nil
+		return nil, false
 	}
+	isDiagnostic := st.DiagnosticMode != ""
 	cat, err := b.ctrl.LightCatalog(ctx, actor, st.GroupID, st.Backends)
 	if err != nil || !availableDiagnostics(cat, st.Backends) {
-		return nil
+		return nil, isDiagnostic
 	}
-	return []choice{diagnosticAction{Task: id}.button(lblDiagnostic, "diag-open")}
+	return []choice{diagnosticAction{Task: id}.button(lblDiagnostic, "diag-open")}, isDiagnostic
 }
 func (b *Bot) draftDiagnostic(ctx context.Context, s *session, p control.Preview) []choice {
 	if p.Filtered < 1 || s.Input == nil || s.Input.Value == "" || p.Params.Diagnostic != "" || len(p.SelectedBackends) == 0 {
@@ -273,9 +274,11 @@ func (src diagnosticSource) block(l lang, mode string) string {
 	return ""
 }
 
-func diagnosticScope(l lang, src diagnosticSource, mode string, public bool) string {
+func diagnosticRange(l lang, src diagnosticSource, public bool, node int) string {
 	lines := []string{quotaLabel(l, src.group)}
-	if src.count > 0 {
+	if node > 0 {
+		lines = append(lines, trf(l, "节点 #%d", node))
+	} else if src.count > 0 {
 		lines = append(lines, trf(l, "%d 个有效节点", src.count))
 	}
 	if !public {
@@ -283,7 +286,11 @@ func diagnosticScope(l lang, src diagnosticSource, mode string, public bool) str
 	} else {
 		lines = append(lines, trf(l, "%d 个后端", len(src.ids)))
 	}
-	text := strings.Join(lines, " · ")
+	return strings.Join(lines, " · ")
+}
+
+func diagnosticScope(l lang, src diagnosticSource, mode string, public bool, node int) string {
+	text := diagnosticRange(l, src, public, node)
 	if src.origin.Chat < 0 {
 		text += "\n" + tr(l, "进度返回原群话题，发图遵循群设置。")
 	}
@@ -452,42 +459,68 @@ func (b *Bot) diagnosticAction(ctx context.Context, q *CallbackQuery, a actionRe
 	}
 	menu := func(warning string) error {
 		d.Mode, d.Prepared, d.Conditions = "", "", string(conditions)
-		text := hb(tr(l, lblDiagnostic)) + "\n" + diagnosticScope(l, src, "", a.Chat < 0)
-		if warning != "" {
-			text += "\n⚠️ " + warning
-		}
-		var rows [][]choice
-		for _, modes := range [][]string{{diagnostics.Entry, diagnostics.Exit, diagnostics.Both}, {"trace_entry", "trace_exit", "trace_both"}, {diagnostics.Stability, diagnostics.HTTP, diagnostics.Loaded}} {
+		// Defer budgets and paths to the confirmation of the chosen mode.
+		available := func(modes ...string) []choice {
 			var row []choice
 			for _, mode := range modes {
-				if reason := src.block(l, mode); reason != "" {
-					if reason == tr(l, "请先选择下载或上传") || reason == tr(l, "所需检测项不可用") {
-						text += "\n" + tr(l, diagnosticLabels[mode]) + " · " + reason
-					}
+				if src.block(l, mode) != "" {
 					continue
 				}
 				pick := d
 				pick.Mode = mode
 				row = append(row, pick.button(diagnosticLabels[mode], "diag-pick"))
 			}
-			if len(row) > 0 {
-				rows = append(rows, row)
+			return row
+		}
+		paths := available(diagnostics.Entry, diagnostics.Exit, diagnostics.Both)
+		apps := available(diagnostics.Stability, diagnostics.HTTP, diagnostics.Loaded)
+		title := lblDiagnostic
+		var rows [][]choice
+		more := a.Command == "diag-more" && len(paths) > 0
+		if more {
+			title = "更多诊断"
+			rows = append(rows, available("trace_entry", "trace_exit", "trace_both"))
+		} else if len(paths) > 0 {
+			title = "MTR 线路诊断"
+			rows = append(rows, paths)
+		}
+		if len(apps) > 0 && (more || len(paths) == 0) {
+			rows = append(rows, apps)
+		}
+		text := hb(tr(l, title)) + "\n" + diagnosticRange(l, src, a.Chat < 0, d.Node)
+		if warning != "" {
+			text += "\n" + warning
+		}
+		if !more && len(paths) < 3 {
+			reasons := []string{}
+			for _, mode := range []string{diagnostics.Entry, diagnostics.Exit} {
+				if reason := src.block(l, mode); reason != "" && !slices.Contains(reasons, reason) {
+					reasons = append(reasons, reason)
+				}
+			}
+			if len(reasons) > 0 {
+				text += "\n" + strings.Join(reasons, " · ")
 			}
 		}
-		if len(rows) == 0 {
-			text += "\n" + src.block(l, diagnostics.Stability)
-		}
-		if d.Task != "" && len(src.result.NodeOrder) > 1 {
-			rows = append(rows, []choice{d.button("选择节点", "diag-nodes")})
-			if d.Node > 0 {
-				text += fmt.Sprintf("\n#%d", d.Node)
+		var tools []choice
+		if more {
+			tools = append(tools, d.button(lblBack, "diag-menu"))
+		} else {
+			if d.Task != "" && len(src.result.NodeOrder) > 1 {
+				tools = append(tools, d.button("选择节点", "diag-nodes"))
 			}
+			if len(paths) > 0 {
+				tools = append(tools, d.button("更多诊断", "diag-more"))
+			}
+		}
+		if len(tools) > 0 {
+			rows = append(rows, tools)
 		}
 		rows = append(rows, []choice{back})
 		return b.diagnosticPanel(ctx, panel, text, rows...)
 	}
 	switch a.Command {
-	case "diag-open", "diag-menu":
+	case "diag-open", "diag-menu", "diag-more":
 		if d.Invite != "" && s.InviteDiagnostic != "" {
 			s.InviteDiagnostic, s.InviteVersions = "", nil
 			if err = b.saveSession(ctx, s, true); err != nil {
@@ -579,10 +612,7 @@ func (b *Bot) diagnosticAction(ctx context.Context, q *CallbackQuery, a actionRe
 	if a.Command != "diag-pick" {
 		return menu(tr(l, diagChanged))
 	}
-	text := hb(tr(l, diagnosticLabels[d.Mode])) + "\n" + diagnosticScope(l, src, d.Mode, a.Chat < 0)
-	if d.Node > 0 {
-		text += fmt.Sprintf("\n#%d", d.Node)
-	}
+	text := hb(tr(l, diagnosticLabels[d.Mode])) + "\n" + diagnosticScope(l, src, d.Mode, a.Chat < 0, d.Node)
 	if d.Invite != "" {
 		s.InviteDiagnostic, s.InviteVersions = d.Mode, src.versions()
 		if err = b.saveSession(ctx, s, true); err != nil {
@@ -603,7 +633,7 @@ func (b *Bot) diagnosticAction(ctx context.Context, q *CallbackQuery, a actionRe
 		d.Prepared = p.DraftID
 		text += "\n" + diagnosticEstimate(l, p)
 	} else {
-		text += "\n" + tr(l, "计入 1 次任务，沿用原报告的后端和流量上限。")
+		text += "\n" + tr(l, "1 次任务 · 沿用原流量上限")
 	}
 	return b.diagnosticPanel(ctx, panel, text, []choice{d.button(lblStartDiagnostic, "diag-start")}, []choice{d.button(lblDiagnostic, "diag-menu"), back})
 }
@@ -650,7 +680,7 @@ func (b *Bot) diagnosticPreviewText(ctx context.Context, actor string, p control
 			src.offers = append(src.offers, *bk.Diagnostics)
 		}
 	}
-	return hb(tr(l, diagnosticLabels[p.Params.Diagnostic])) + "\n" + diagnosticScope(l, src, p.Params.Diagnostic, false) + "\n" + diagnosticEstimate(l, p)
+	return hb(tr(l, diagnosticLabels[p.Params.Diagnostic])) + "\n" + diagnosticScope(l, src, p.Params.Diagnostic, false, 0) + "\n" + diagnosticEstimate(l, p)
 }
 
 // Quick retests reuse a task's parameters. Diagnostic parameters require a
