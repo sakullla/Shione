@@ -19,18 +19,38 @@ func boolPtr(v bool) *bool { return &v }
 
 func TestCardClippingMatchesCompositedLayers(t *testing.T) {
 	for _, theme := range model.ReportThemes() {
-		pal := paletteFor(theme)
-		for _, scale := range []int{1, 2} {
-			for _, bounds := range []image.Rectangle{
-				image.Rect(0, 0, 100*scale, 130*scale),               // whole card
-				image.Rect(0, 42*scale, 100*scale, 65*scale),         // band through the opaque interior
-				image.Rect(25*scale, 105*scale, 98*scale, 117*scale), // clipped lower corners and border
-			} {
-				got, want := image.NewRGBA(bounds), image.NewRGBA(bounds)
-				sheetCanvas{img: got, pal: pal, scale: scale}.card(4, 6, 88, 105, 10)
-				sheetCanvas{img: want, pal: pal, scale: scale}.roundRectBorder(4, 6, 88, 105, 10, pal.surface, pal.border)
-				if !bytes.Equal(got.Pix, want.Pix) {
-					t.Errorf("theme=%s scale=%d card pixels changed in %v", theme, scale, bounds)
+		for _, style := range model.ReportStyles() {
+			pal := paletteForOptions(Options{Theme: theme, Style: style})
+			for _, scale := range []int{1, 2} {
+				fullBounds := image.Rect(0, 0, 100*scale, 130*scale)
+				full := image.NewRGBA(fullBounds)
+				sheetCanvas{img: full, pal: pal, scale: scale}.card(4, 6, 88, 105, 10)
+
+				for _, bounds := range []image.Rectangle{
+					fullBounds, // whole card
+					image.Rect(0, 42*scale, 100*scale, 65*scale),         // band through the opaque interior
+					image.Rect(25*scale, 105*scale, 98*scale, 117*scale), // clipped lower corners, border, and shadow
+					image.Rect(0, 6*scale, 100*scale, 12*scale),          // top edge & dark specular highlight band
+				} {
+					got := image.NewRGBA(bounds)
+					sheetCanvas{img: got, pal: pal, scale: scale}.card(4, 6, 88, 105, 10)
+					// Compare clipped band render pixel-for-pixel against full-frame card render.
+					for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+						for x := bounds.Min.X; x < bounds.Max.X; x++ {
+							if got.RGBAAt(x, y) != full.RGBAAt(x, y) {
+								t.Fatalf("theme=%s style=%s scale=%d band=%v pixel(%d,%d)=%v want %v",
+									theme, style, scale, bounds, x, y, got.RGBAAt(x, y), full.RGBAAt(x, y))
+							}
+						}
+					}
+					// Non-modern styles have no elevation shadow/highlight and match flat roundRectBorder exactly.
+					if style != model.ReportStyleModern {
+						want := image.NewRGBA(bounds)
+						sheetCanvas{img: want, pal: pal, scale: scale}.roundRectBorder(4, 6, 88, 105, 10, pal.surface, pal.border)
+						if !bytes.Equal(got.Pix, want.Pix) {
+							t.Errorf("theme=%s style=%s scale=%d flat card pixels changed in %v", theme, style, scale, bounds)
+						}
+					}
 				}
 			}
 		}
@@ -324,8 +344,11 @@ func TestRenderPagesProducesPNGWithExpectedSizeAndColors(t *testing.T) {
 			if img.Bounds().Dy() < pageMinH*tc.wantScale {
 				t.Fatalf("height = %d, want >= %d", img.Bounds().Dy(), pageMinH*tc.wantScale)
 			}
-			if topBar := color.RGBAModel.Convert(img.At(0, 1)); topBar != pal.accent {
-				t.Fatalf("modern header top accent bar = %v, want %v", topBar, pal.accent)
+			if topEdge := color.RGBAModel.Convert(img.At(0, 1)); topEdge != pal.surface {
+				t.Fatalf("modern header top edge = %v, want clean surface %v", topEdge, pal.surface)
+			}
+			if brandPill := color.RGBAModel.Convert(img.At((matrixMargin+1)*tc.wantScale, 20*tc.wantScale)); brandPill != pal.accent {
+				t.Fatalf("modern header vertical brand pill = %v, want %v", brandPill, pal.accent)
 			}
 			if topSurface := color.RGBAModel.Convert(img.At(2, 8*tc.wantScale)); topSurface != pal.surface {
 				t.Fatalf("header surface = %v, want %v", topSurface, pal.surface)
@@ -745,15 +768,20 @@ func TestLightAndDarkThemesAcrossAllReportLayouts(t *testing.T) {
 				if err != nil {
 					t.Fatalf("decode(%s, %s): %v", theme, name, err)
 				}
-				// Modern top bar paints a 3pt brand gradient accent strip across the top edge,
-				// flat pal.surface below it, and pal.paper in the outer side margins.
-				leftAccent := color.RGBAModel.Convert(img.At(0, 1))
-				if leftAccent != pal.accent {
-					t.Errorf("%s/%s left top accent pixel = %v, want %v", theme, name, leftAccent, pal.accent)
+				// Modern top bar uses a clean pal.surface header anchored by a crisp
+				// 3x18pt vertical brand pill (pal.accent) beside the title, and pal.paper
+				// in the outer side margins.
+				leftTop := color.RGBAModel.Convert(img.At(0, 1))
+				if leftTop != pal.surface {
+					t.Errorf("%s/%s left top header pixel = %v, want surface %v", theme, name, leftTop, pal.surface)
 				}
-				rightAccent := color.RGBAModel.Convert(img.At(img.Bounds().Dx()-1, 1))
-				if rightAccent != pal.accent3 {
-					t.Errorf("%s/%s right top accent pixel = %v, want %v", theme, name, rightAccent, pal.accent3)
+				rightTop := color.RGBAModel.Convert(img.At(img.Bounds().Dx()-1, 1))
+				if rightTop != pal.surface {
+					t.Errorf("%s/%s right top header pixel = %v, want surface %v", theme, name, rightTop, pal.surface)
+				}
+				brandPill := color.RGBAModel.Convert(img.At((matrixMargin+1)*2, 20*2))
+				if brandPill != pal.accent {
+					t.Errorf("%s/%s vertical brand pill pixel = %v, want accent %v", theme, name, brandPill, pal.accent)
 				}
 				hdrBody := color.RGBAModel.Convert(img.At(2, 16))
 				if hdrBody != pal.surface {
@@ -1347,7 +1375,7 @@ func TestRegularTaskWithExitIPDecouplesTopologyAndSupportsViewMode(t *testing.T)
 	if err != nil {
 		t.Fatalf("decode matrix PNG: %v", err)
 	}
-	if mCfg.Height > 260 {
+	if mCfg.Height > 280 {
 		t.Fatalf("2-node matrix with exit_ip too tall (%d px), looks like topology was still concatenated", mCfg.Height)
 	}
 	// Explicit ViewMode=topology renders the standalone denoised topology sheet cleanly.
@@ -1417,25 +1445,25 @@ func TestTopologyEntryBadgeDynamicWidthAndFit(t *testing.T) {
 
 func TestTidePaletteTokensAndTimestampFormat(t *testing.T) {
 	light := lightPalette()
-	if light.dark || light.paper != (color.RGBA{0xf4, 0xf7, 0xfa, 0xff}) {
-		t.Fatalf("light paper = %#v (dark=%v), want #f4f7fa", light.paper, light.dark)
+	if light.dark || light.paper != (color.RGBA{0xf5, 0xf7, 0xfa, 0xff}) {
+		t.Fatalf("light paper = %#v (dark=%v), want #f5f7fa", light.paper, light.dark)
 	}
 	if light.surface != (color.RGBA{0xff, 0xff, 0xff, 0xff}) {
 		t.Fatalf("light surface = %#v, want #ffffff", light.surface)
 	}
-	if light.accent != (color.RGBA{0x0a, 0x7b, 0x9a, 0xff}) {
-		t.Fatalf("light accent = %#v, want #0a7b9a", light.accent)
+	if light.accent != (color.RGBA{0x0f, 0x6e, 0x82, 0xff}) {
+		t.Fatalf("light accent = %#v, want #0f6e82", light.accent)
 	}
 	if light.flagBorder.A < 55 {
 		t.Fatalf("light flagBorder alpha = %d, want >= 55 for crisp white-field flags", light.flagBorder.A)
 	}
 
 	dark := darkPalette()
-	if !dark.dark || dark.paper != (color.RGBA{0x07, 0x0c, 0x16, 0xff}) {
-		t.Fatalf("dark paper = %#v (dark=%v), want #070c16", dark.paper, dark.dark)
+	if !dark.dark || dark.paper != (color.RGBA{0x09, 0x0e, 0x17, 0xff}) {
+		t.Fatalf("dark paper = %#v (dark=%v), want #090e17", dark.paper, dark.dark)
 	}
-	if dark.surface != (color.RGBA{0x0e, 0x16, 0x24, 0xff}) {
-		t.Fatalf("dark surface = %#v, want #0e1624", dark.surface)
+	if dark.surface != (color.RGBA{0x10, 0x17, 0x24, 0xff}) {
+		t.Fatalf("dark surface = %#v, want #101724", dark.surface)
 	}
 	if dark.accent != (color.RGBA{0x38, 0xbd, 0xf8, 0xff}) {
 		t.Fatalf("dark accent = %#v, want #38bdf8", dark.accent)
@@ -1445,8 +1473,11 @@ func TestTidePaletteTokensAndTimestampFormat(t *testing.T) {
 	}
 
 	ocean := oceanPalette()
-	if !ocean.dark || ocean.paper != (color.RGBA{0x04, 0x13, 0x1b, 0xff}) {
-		t.Fatalf("ocean paper = %#v (dark=%v), want #04131b", ocean.paper, ocean.dark)
+	if !ocean.dark || ocean.paper != (color.RGBA{0x06, 0x13, 0x1a, 0xff}) {
+		t.Fatalf("ocean paper = %#v (dark=%v), want #06131a", ocean.paper, ocean.dark)
+	}
+	if ocean.surface != (color.RGBA{0x0b, 0x1d, 0x27, 0xff}) {
+		t.Fatalf("ocean surface = %#v, want #0b1d27", ocean.surface)
 	}
 	if ocean.accent != (color.RGBA{0x2d, 0xd4, 0xbf, 0xff}) {
 		t.Fatalf("ocean accent = %#v, want #2dd4bf", ocean.accent)
@@ -1456,11 +1487,14 @@ func TestTidePaletteTokensAndTimestampFormat(t *testing.T) {
 	}
 
 	paper := paperPalette()
-	if paper.dark || paper.paper != (color.RGBA{0xf5, 0xf1, 0xe8, 0xff}) {
-		t.Fatalf("paper canvas = %#v (dark=%v), want #f5f1e8", paper.paper, paper.dark)
+	if paper.dark || paper.paper != (color.RGBA{0xf4, 0xf0, 0xe8, 0xff}) {
+		t.Fatalf("paper canvas = %#v (dark=%v), want #f4f0e8", paper.paper, paper.dark)
 	}
-	if paper.accent != (color.RGBA{0x0f, 0x6e, 0x6e, 0xff}) {
-		t.Fatalf("paper accent = %#v, want #0f6e6e", paper.accent)
+	if paper.surface != (color.RGBA{0xff, 0xfd, 0xf9, 0xff}) {
+		t.Fatalf("paper surface = %#v, want #fffdf9", paper.surface)
+	}
+	if paper.accent != (color.RGBA{0x0f, 0x6b, 0x6b, 0xff}) {
+		t.Fatalf("paper accent = %#v, want #0f6b6b", paper.accent)
 	}
 	if paper.flagBorder.A < 55 || len(paper.flowPalette) < 6 {
 		t.Fatalf("paper palette missing flagBorder or flow colors")

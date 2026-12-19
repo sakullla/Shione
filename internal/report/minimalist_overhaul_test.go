@@ -506,8 +506,8 @@ func TestTableHeaderDoesNotBleedIntoFirstBodyRowAndZeroPageTotalFallback(t *test
 	if err != nil {
 		t.Fatalf("decode matrix: %v", err)
 	}
-	// Header spans y=[64, 98); border at y=97; body row 0 starts at y=98.
-	const matBodyY = matrixHeaderH + 10 + 34
+	// Header spans y=[72, 108); border at y=107; body row 0 starts at y=108.
+	const matBodyY = matrixHeaderH + reportTopGap + 36
 	if got := color.RGBAModel.Convert(matImg.At(matrixMargin+4, matBodyY)); got != pal.surface {
 		t.Fatalf("matrix row 0 top pixel at y=%d = %v, want pure surface %v (no 1pt header bleed)", matBodyY, got, pal.surface)
 	}
@@ -543,8 +543,8 @@ func TestTableHeaderDoesNotBleedIntoFirstBodyRowAndZeroPageTotalFallback(t *test
 	if err != nil {
 		t.Fatalf("decode single: %v", err)
 	}
-	// Card starts at nodeSheetHeaderH(52)+10=62; headH=30 -> row 0 starts at y=92.
-	const singleBodyY = nodeSheetHeaderH + 10 + 30
+	// Card starts at nodeSheetHeaderH(60)+reportTopGap(12)=72; headH=30 -> row 0 starts at y=102.
+	const singleBodyY = nodeSheetHeaderH + reportTopGap + 30
 	if got := color.RGBAModel.Convert(singleImg.At(matrixMargin+4, singleBodyY)); got != pal.surface {
 		t.Fatalf("single-node row 0 top pixel at y=%d = %v, want pure surface %v (no 1pt header bleed)", singleBodyY, got, pal.surface)
 	}
@@ -568,8 +568,8 @@ func TestTableHeaderDoesNotBleedIntoFirstBodyRowAndZeroPageTotalFallback(t *test
 	if err != nil {
 		t.Fatalf("decode topology: %v", err)
 	}
-	// Card starts at matrixHeaderH(46)+10=56; colHeadH=30 -> row 0 starts at y=86.
-	const topoBodyY = matrixHeaderH + 10 + 30
+	// Card starts at matrixHeaderH(60)+reportTopGap(12)=72; colHeadH=30 -> row 0 starts at y=102.
+	const topoBodyY = matrixHeaderH + reportTopGap + 30
 	if got := color.RGBAModel.Convert(topoImg.At(matrixMargin+4, topoBodyY)); got != pal.surface {
 		t.Fatalf("topology row 0 top pixel at y=%d = %v, want pure surface %v (no 1pt header bleed)", topoBodyY, got, pal.surface)
 	}

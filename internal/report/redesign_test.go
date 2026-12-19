@@ -530,8 +530,8 @@ func TestStructuredTwoLineFooterMetaOmissionAndMasking(t *testing.T) {
 	}
 
 	zhMeta := buildFooterMeta(fullView, Options{Lang: "zh", Brand: "Shione", Footer: "CustomNote"}, []string{"b1"}, "", "")
-	l1ZH := strings.Join(zhMeta.line1Tokens, " ")
-	for _, want := range []string{"版本=v2.4.0", "后端=本机(", "消耗流量=256.0 MB", "线程=↓4 ↑2", "排序=按下载", "耗时=14.6s", "Ping=3次", "过滤器="} {
+	l1ZH := strings.Join(zhMeta.line1Tokens, " · ")
+	for _, want := range []string{"v2.4.0", "本机(", "流量 256.0 MB", "线程 ↓4 ↑2", "排序 按下载", "耗时 14.6s", "Ping 3次", "过滤器 "} {
 		if !strings.Contains(l1ZH, want) {
 			t.Errorf("ZH footer line 1 missing %q: %q", want, l1ZH)
 		}
@@ -540,24 +540,35 @@ func TestStructuredTwoLineFooterMetaOmissionAndMasking(t *testing.T) {
 	if strings.Contains(l1ZH, "203.0.113.5") || strings.Contains(l1ZH, "198.51.100.8") {
 		t.Errorf("ZH footer line 1 leaked raw IP under MaskIP=true: %q", l1ZH)
 	}
-	for _, want := range []string{"测试时间=2026-12-18 12:30 UTC", "Shione · CustomNote", "测试结果仅供参考"} {
+	// Page 1 omits redundant timestamp (already shown in top-right header); keeps brand, custom note, and disclaimer.
+	for _, want := range []string{"Shione · CustomNote", "测试结果仅供参考"} {
 		if !strings.Contains(zhMeta.line2Left, want) {
 			t.Errorf("ZH footer line 2 missing %q: %q", want, zhMeta.line2Left)
 		}
 	}
+	if strings.Contains(zhMeta.line2Left, "2026-12-18 12:30 UTC") {
+		t.Errorf("page 1 ZH footer line 2 should omit redundant top-bar timestamp: %q", zhMeta.line2Left)
+	}
+	// Continuation final page retains timestamp in footer line 2 since continuation top bar omits it.
+	contView := fullView
+	contView.Page = model.Page{Index: 1, Size: 10, Total: 20, TotalPages: 2}
+	contMeta := buildFooterMeta(contView, Options{Lang: "zh", Brand: "Shione", Footer: "CustomNote"}, []string{"b1"}, "", "")
+	if !strings.Contains(contMeta.line2Left, "2026-12-18 12:30 UTC") {
+		t.Errorf("continuation ZH footer line 2 missing timestamp: %q", contMeta.line2Left)
+	}
 
 	enMeta := buildFooterMeta(fullView, Options{Lang: "en", Brand: "Shione"}, []string{"b1"}, "", "")
-	l1EN := strings.Join(enMeta.line1Tokens, " ")
+	l1EN := strings.Join(enMeta.line1Tokens, " · ")
 	if containsCJK(l1EN) || containsCJK(enMeta.line2Left) || containsCJK(enMeta.line2Right) {
 		t.Errorf("EN footer leaked CJK: l1=%q l2=%q r=%q", l1EN, enMeta.line2Left, enMeta.line2Right)
 	}
-	for _, want := range []string{"Version=v2.4.0", "Backend=Local(", "Traffic=256.0 MB", "Threads=↓4 ↑2", "Sort=Download", "Elapsed=14.6s", "Ping=3", "Filter="} {
+	for _, want := range []string{"v2.4.0", "Local(", "Traffic 256.0 MB", "Threads ↓4 ↑2", "Sort Download", "Elapsed 14.6s", "Ping 3", "Filter "} {
 		if !strings.Contains(l1EN, want) {
 			t.Errorf("EN footer line 1 missing %q: %q", want, l1EN)
 		}
 	}
 
-	// 2. Omission checks: HasElapsed=false must NEVER print Elapsed=0s; PingCount=0 must NEVER print Ping=0.
+	// 2. Omission checks: HasElapsed=false must NEVER print Elapsed 0s; PingCount=0 must NEVER print Ping 0.
 	legacyView := fullView
 	legacyView.Meta = &model.ReportMeta{
 		AppVersion:     "v2.4.0",
@@ -566,8 +577,8 @@ func TestStructuredTwoLineFooterMetaOmissionAndMasking(t *testing.T) {
 		PingCount:      0,
 	}
 	legMeta := buildFooterMeta(legacyView, Options{Lang: "zh"}, []string{"b1"}, "", "")
-	l1Leg := strings.Join(legMeta.line1Tokens, " ")
-	if strings.Contains(l1Leg, "耗时=") || strings.Contains(l1Leg, "Ping=") || strings.Contains(l1Leg, "消耗流量=") || strings.Contains(l1Leg, "过滤器=") {
+	l1Leg := strings.Join(legMeta.line1Tokens, " · ")
+	if strings.Contains(l1Leg, "耗时 ") || strings.Contains(l1Leg, "Ping ") || strings.Contains(l1Leg, "流量 ") || strings.Contains(l1Leg, "过滤器 ") {
 		t.Errorf("legacy footer should omit unset fields, got: %q", l1Leg)
 	}
 
@@ -575,8 +586,8 @@ func TestStructuredTwoLineFooterMetaOmissionAndMasking(t *testing.T) {
 	nilMetaView := fullView
 	nilMetaView.Meta = nil
 	nilMeta := buildFooterMeta(nilMetaView, Options{Lang: "en"}, []string{"b1"}, "", "")
-	l1Nil := strings.Join(nilMeta.line1Tokens, " ")
-	if strings.Contains(l1Nil, "Elapsed=") || strings.Contains(l1Nil, "Ping=") || strings.Contains(l1Nil, "Version=") {
+	l1Nil := strings.Join(nilMeta.line1Tokens, " · ")
+	if strings.Contains(l1Nil, "Elapsed ") || strings.Contains(l1Nil, "Ping ") || strings.Contains(l1Nil, "v2.4.0") {
 		t.Errorf("nil Meta footer should omit unavailable fields, got: %q", l1Nil)
 	}
 	if containsCJK(l1Nil) || containsCJK(nilMeta.line2Left) || containsCJK(nilMeta.line2Right) {
@@ -586,19 +597,19 @@ func TestStructuredTwoLineFooterMetaOmissionAndMasking(t *testing.T) {
 	// 4. Explicit Options{SortBy: "original"} must override Meta.SortBy="download_desc",
 	//    while unset Options{SortBy: ""} falls back to Meta.SortBy.
 	origZH := buildFooterMeta(fullView, Options{Lang: "zh", SortBy: model.SortOriginal}, []string{"b1"}, "", "")
-	origL1ZH := strings.Join(origZH.line1Tokens, " ")
-	if !strings.Contains(origL1ZH, "排序=订阅原序") || strings.Contains(origL1ZH, "排序=按下载") {
-		t.Errorf("explicit SortOriginal ZH footer = %q, want 排序=订阅原序", origL1ZH)
+	origL1ZH := strings.Join(origZH.line1Tokens, " · ")
+	if !strings.Contains(origL1ZH, "排序 订阅原序") || strings.Contains(origL1ZH, "排序 按下载") {
+		t.Errorf("explicit SortOriginal ZH footer = %q, want 排序 订阅原序", origL1ZH)
 	}
 	origEN := buildFooterMeta(fullView, Options{Lang: "en", SortBy: model.SortOriginal}, []string{"b1"}, "", "")
-	origL1EN := strings.Join(origEN.line1Tokens, " ")
-	if !strings.Contains(origL1EN, "Sort=Original") || strings.Contains(origL1EN, "Sort=Download") {
-		t.Errorf("explicit SortOriginal EN footer = %q, want Sort=Original", origL1EN)
+	origL1EN := strings.Join(origEN.line1Tokens, " · ")
+	if !strings.Contains(origL1EN, "Sort Original") || strings.Contains(origL1EN, "Sort Download") {
+		t.Errorf("explicit SortOriginal EN footer = %q, want Sort Original", origL1EN)
 	}
 	fallbackEN := buildFooterMeta(fullView, Options{Lang: "en", SortBy: ""}, []string{"b1"}, "", "")
-	fallbackL1EN := strings.Join(fallbackEN.line1Tokens, " ")
-	if !strings.Contains(fallbackL1EN, "Sort=Download") {
-		t.Errorf("unset opts.SortBy EN footer = %q, want fallback Sort=Download from Meta", fallbackL1EN)
+	fallbackL1EN := strings.Join(fallbackEN.line1Tokens, " · ")
+	if !strings.Contains(fallbackL1EN, "Sort Download") {
+		t.Errorf("unset opts.SortBy EN footer = %q, want fallback Sort Download from Meta", fallbackL1EN)
 	}
 }
 

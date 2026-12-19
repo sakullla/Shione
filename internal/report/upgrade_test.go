@@ -402,8 +402,8 @@ func TestCrossRegionDNSUnlockAnnotationsAndZeroCJK(t *testing.T) {
 	if nfZH.UnlockLevel != model.UnlockFull || nfEN.UnlockLevel != model.UnlockFull {
 		t.Fatalf("cross-region altered UnlockLevel: zh=%q en=%q", nfZH.UnlockLevel, nfEN.UnlockLevel)
 	}
-	if bg, _, _ := pal.metricBadge(nfZH); bg != pal.badgeSuccess.bg {
-		t.Fatalf("cross-region full unlock changed badge color")
+	if bg, _, _ := pal.metricBadge(nfZH); bg != pal.badgeDNSUnlock.bg {
+		t.Fatalf("cross-region full unlock badge bg = %v, want badgeDNSUnlock %v", bg, pal.badgeDNSUnlock.bg)
 	}
 	if got := matrixValueLang(nfZH, true, "zh"); got != "解锁 🇯🇵 JP · DNS?" {
 		t.Fatalf("netflix zh matrix = %q, want %q", got, "解锁 🇯🇵 JP · DNS?")
@@ -431,10 +431,13 @@ func TestCrossRegionDNSUnlockAnnotationsAndZeroCJK(t *testing.T) {
 		t.Fatalf("cross-region partial unlock changed badge color")
 	}
 
-	// 3. Disney native stays clean without DNS?
+	// 3. Disney native stays clean without DNS? and uses native badgeSuccess
 	dsZH := zhView.Nodes[0].Metrics[2]
 	if strings.Contains(matrixValueLang(dsZH, true, "zh"), "DNS?") {
 		t.Fatalf("native unlock should not show DNS?: %q", matrixValueLang(dsZH, true, "zh"))
+	}
+	if bg, _, _ := pal.metricBadge(dsZH); bg != pal.badgeSuccess.bg {
+		t.Fatalf("native full unlock badge bg = %v, want badgeSuccess %v", bg, pal.badgeSuccess.bg)
 	}
 
 	// 4. Restricted never shows DNS? and masks bogus IP in ExitRegion

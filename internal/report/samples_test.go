@@ -269,6 +269,209 @@ func TestRenderSamples(t *testing.T) {
 	topo.Page = model.NewPage(0, 50, len(topo.Nodes))
 	views["topology"] = topo
 
+	// Topology sheet with multiple inbound groups, mixed resolved + unknown/missing-stack exits,
+	// and 18 probe anomalies (exercising 12-item cap + omitted strip + count badge + single-line stack).
+	topoErr := model.ReportView{
+		Title: "汐音拓扑分析", State: model.TaskPartial, BackendNames: map[string]string{"hn": "河南联通"}, GeneratedAt: at,
+		Meta: &model.ReportMeta{
+			AppVersion:      "v0.21.0",
+			BackendVersions: map[string]string{"hn": "4.8.1"},
+			ElapsedSeconds:  24.1,
+			HasElapsed:      true,
+			PingCount:       20,
+			SortBy:          model.SortOriginal,
+		},
+	}
+	errEntries := []netinfo.Network{
+		{Family: "IPv4", CIDR: "113.108.10.0/24", Country: "CN", ASN: 4134, Organization: "Chinanet"},
+		{Family: "IPv4", CIDR: "203.0.113.0/24", Country: "HK", ASN: 4515, Organization: "HKT Limited"},
+		{Family: "IPv4", CIDR: "198.51.100.0/24", Country: "SG", ASN: 4657, Organization: "StarHub"},
+	}
+	errExitHK := netinfo.Network{Family: "IPv4", CIDR: "198.51.110.0/24", Country: "HK", ASN: 3491, Organization: "PCCW Global"}
+	errExitJP := netinfo.Network{Family: "IPv4", CIDR: "198.51.111.0/24", Country: "JP", ASN: 2914, Organization: "NTT Communications"}
+	errExitJPv6 := netinfo.Network{Family: "IPv6", CIDR: "2001:db8:2914::/48", Country: "JP", ASN: 2914, Organization: "NTT Communications"}
+	errExitSG := netinfo.Network{Family: "IPv4", CIDR: "198.51.112.0/24", Country: "SG", ASN: 7473, Organization: "Singtel"}
+	errExitUS := netinfo.Network{Family: "IPv4", CIDR: "198.51.113.0/24", Country: "US", ASN: 13335, Organization: "Cloudflare Inc."}
+	topoErrNodes := []struct {
+		name     string
+		entryIdx int // -1 for unassigned
+		v4       *netinfo.Network
+		v6       *netinfo.Network
+		v4Err    string
+		v6Err    string
+	}{
+		{"🇭🇰 香港 01 · IPLC", 0, &errExitHK, nil, "", "dial tcp6: network is unreachable"},
+		{"🇭🇰 香港 02 · IPLC", 0, &errExitHK, nil, "", "dial tcp6: network is unreachable"},
+		{"🇯🇵 东京 01 · BGP", 0, &errExitJP, &errExitJPv6, "", ""},
+		{"🇯🇵 东京 02 · 失效", 0, nil, nil, "proxy handshake EOF: remote closed connection", "context deadline exceeded after 8s"},
+		{"🇺🇸 洛杉矶 01 · 失效", 0, nil, nil, "i/o timeout connecting to exit probe", "context deadline exceeded after 8s"},
+		{"🇸🇬 新加坡 01 · 直连", 1, &errExitSG, nil, "", "ipv6 probe unsupported on upstream"},
+		{"🇸🇬 新加坡 02 · 失效", 1, nil, nil, "socks5 dial refused by peer", "context deadline exceeded after 8s"},
+		{"🇬🇧 伦敦 01 · 失效", 1, nil, nil, "tls handshake timeout (10.0s)", "no route to host"},
+		{"🇩🇪 法兰克福 01 · 失效", 1, nil, nil, "connection reset by peer", "context deadline exceeded after 8s"},
+		{"🇺🇸 圣何塞 01 · CN2", 2, &errExitUS, nil, "", "ipv6 disabled on egress"},
+		{"🇰🇷 首尔 01 · 失效", 2, nil, nil, "dial tcp: lookup upstream failed: i/o timeout", "dial tcp6: network is unreachable"},
+		{"🇹🇼 台北 01 · 失效", 2, nil, nil, "tls: oversized record received", "context deadline exceeded after 8s"},
+		{"🇳🇱 阿姆斯特丹 · 无入口", -1, nil, nil, "proxy connect refused: bad gateway", "dial tcp6: network is unreachable"},
+	}
+	for i, tn := range topoErrNodes {
+		var entries []netinfo.Network
+		if tn.entryIdx >= 0 {
+			entries = []netinfo.Network{errEntries[tn.entryIdx]}
+		}
+		var msList []model.MetricView
+		if tn.v4 != nil {
+			msList = append(msList, model.MetricView{ItemID: "topology.exit_v4", BackendID: "hn", Label: "IPv4 出口", Status: model.StatusSuccess, Network: tn.v4})
+		} else {
+			msList = append(msList, model.MetricView{ItemID: "topology.exit_v4", BackendID: "hn", Label: "IPv4 出口", Status: model.StatusFailed, FailureOwner: model.OwnerNode, Reason: tn.v4Err})
+		}
+		if tn.v6 != nil {
+			msList = append(msList, model.MetricView{ItemID: "topology.exit_v6", BackendID: "hn", Label: "IPv6 出口", Status: model.StatusSuccess, Network: tn.v6})
+		} else {
+			msList = append(msList, model.MetricView{ItemID: "topology.exit_v6", BackendID: "hn", Label: "IPv6 出口", Status: model.StatusTimeout, FailureOwner: model.OwnerNode, Reason: tn.v6Err})
+		}
+		topoErr.Nodes = append(topoErr.Nodes, model.NodeView{
+			NodeID:  fmt.Sprintf("te%02d", i+1),
+			Name:    tn.name,
+			Entries: entries,
+			Metrics: msList,
+		})
+	}
+	topoErr.Page = model.NewPage(0, 50, len(topoErr.Nodes))
+	views["topology-errors"] = topoErr
+
+	// Wide streaming unlock matrix (13 streaming services + latency + exit) covering native unlocks,
+	// cross-region DNS? unlocks (badgeDNSUnlock), partial, restricted, rate-limited, timeout, failed, unknown.
+	wideUnlock := model.ReportView{
+		Title: "汐音流媒体解锁报告", State: model.TaskPartial, BackendNames: map[string]string{"hn": "河南联通"}, GeneratedAt: at,
+		Meta: &model.ReportMeta{
+			AppVersion:      "v0.21.0",
+			BackendVersions: map[string]string{"hn": "4.8.1"},
+			ElapsedSeconds:  31.8,
+			HasElapsed:      true,
+			PingCount:       10,
+			SortBy:          model.SortOriginal,
+		},
+	}
+	wideServices := []struct {
+		id, label string
+	}{
+		{"service.netflix", "Netflix"},
+		{"service.youtube", "YouTube"},
+		{"service.disney", "Disney+"},
+		{"service.chatgpt", "ChatGPT"},
+		{"service.claude", "Claude"},
+		{"service.gemini", "Gemini"},
+		{"service.tiktok", "TikTok"},
+		{"service.spotify", "Spotify"},
+		{"service.primevideo", "Prime Video"},
+		{"service.hbomax", "HBO Max"},
+		{"service.twitch", "Twitch"},
+		{"service.reddit", "Reddit"},
+		{"service.bilibili", "Bilibili"},
+	}
+	wideNodes := []struct {
+		name, proto, cc, exitText string
+		tcp                       float64
+		dead                      bool
+	}{
+		{"🇭🇰 香港 01 · IPLC", "vless", "HK", "🇭🇰 香港 · AS3491", 26.4, false},
+		{"🇭🇰 香港 02 · 家宽 DNS", "trojan", "HK", "🇭🇰 香港 · AS4515", 34.2, false},
+		{"🇯🇵 东京 01 · 原生", "vless", "JP", "🇯🇵 日本 · AS2914", 62.8, false},
+		{"🇯🇵 大阪 02 · BGP", "hysteria2", "JP", "🇯🇵 日本 · AS2516", 74.5, false},
+		{"🇸🇬 新加坡 01 · 狮城", "vless", "SG", "🇸🇬 新加坡 · AS49304", 88.1, false},
+		{"🇺🇸 洛杉矶 01 · 原生", "trojan", "US", "🇺🇸 美国 · AS13335", 164.3, false},
+		{"🇺🇸 圣何塞 02 · CN2", "vless", "US", "🇺🇸 美国 · AS4134", 152.9, false},
+		{"🇹🇼 台北 01 · Hinet", "vmess", "TW", "🇹🇼 台湾 · AS3462", 45.7, false},
+		{"🇬🇧 伦敦 01 · 欧洲", "ss", "GB", "🇬🇧 英国 · AS2856", 228.4, false},
+		{"🇩🇪 法兰克福 01 · 超时", "trojan", "DE", "—", 0, true},
+	}
+	mkSvc := func(id, label, cc string, rowIdx, colIdx int, dead bool) model.MetricView {
+		if dead {
+			if colIdx%3 == 0 {
+				return model.MetricView{ItemID: id, BackendID: "hn", Label: label, Status: model.StatusFailed, UnlockLevel: model.UnlockFailed, HasText: true, Text: "失败", Summary: "失败"}
+			}
+			return model.MetricView{ItemID: id, BackendID: "hn", Label: label, Status: model.StatusTimeout, UnlockLevel: model.UnlockTimeout, HasText: true, Text: "超时", Summary: "超时"}
+		}
+		flag := netinfo.Flag(cc)
+		// Mix native full, DNS? cross-region full, partial, restricted, rate-limited, timeout, failed, unknown
+		switch (rowIdx*5 + colIdx*3) % 11 {
+		case 0, 1, 2, 3:
+			txt := fmt.Sprintf("解锁 %s %s", flag, cc)
+			return model.MetricView{
+				ItemID: id, BackendID: "hn", Label: label, Status: model.StatusSuccess,
+				UnlockLevel: model.UnlockFull, UnlockRelation: model.UnlockRelationNative,
+				ServiceRegion: cc, ExitRegion: cc, HasText: true, Text: txt, Summary: txt,
+			}
+		case 4, 5:
+			// Cross-region DNS-assisted unlock -> routes to distinct badgeDNSUnlock
+			targetCC := "US"
+			if cc == "US" {
+				targetCC = "JP"
+			}
+			txt := fmt.Sprintf("解锁 %s %s · DNS?", netinfo.Flag(targetCC), targetCC)
+			return model.MetricView{
+				ItemID: id, BackendID: "hn", Label: label, Status: model.StatusSuccess,
+				UnlockLevel: model.UnlockFull, UnlockRelation: model.UnlockRelationCrossRegion,
+				ServiceRegion: targetCC, ExitRegion: cc, HasText: true, Text: txt, Summary: txt,
+			}
+		case 6:
+			txt := fmt.Sprintf("仅自制 %s %s", flag, cc)
+			return model.MetricView{
+				ItemID: id, BackendID: "hn", Label: label, Status: model.StatusPartial,
+				UnlockLevel: model.UnlockPartial,
+				ServiceRegion: cc, ExitRegion: cc, HasText: true, Text: txt, Summary: txt,
+			}
+		case 7:
+			return model.MetricView{
+				ItemID: id, BackendID: "hn", Label: label, Status: model.StatusRestricted,
+				UnlockLevel: model.UnlockRestricted, HasText: true, Text: "地区受限", Summary: "地区受限",
+			}
+		case 8:
+			return model.MetricView{
+				ItemID: id, BackendID: "hn", Label: label, Status: model.StatusUnknown,
+				UnlockLevel: model.UnlockRateLimited, HasText: true, Text: "限流", Summary: "限流",
+			}
+		case 9:
+			if rowIdx >= 6 {
+				if colIdx%2 == 0 {
+					return model.MetricView{ItemID: id, BackendID: "hn", Label: label, Status: model.StatusTimeout, UnlockLevel: model.UnlockTimeout, HasText: true, Text: "超时", Summary: "超时"}
+				}
+				return model.MetricView{ItemID: id, BackendID: "hn", Label: label, Status: model.StatusFailed, UnlockLevel: model.UnlockFailed, HasText: true, Text: "失败", Summary: "失败"}
+			}
+			txt := fmt.Sprintf("解锁 %s %s", flag, cc)
+			return model.MetricView{
+				ItemID: id, BackendID: "hn", Label: label, Status: model.StatusSuccess,
+				UnlockLevel: model.UnlockFull, UnlockRelation: model.UnlockRelationNative,
+				ServiceRegion: cc, ExitRegion: cc, HasText: true, Text: txt, Summary: txt,
+			}
+		default:
+			return model.MetricView{ItemID: id, BackendID: "hn", Label: label, Status: model.StatusUnknown, HasText: true, Text: "未知", Summary: "未知"}
+		}
+	}
+	for rIdx, wn := range wideNodes {
+		var rowMetrics []model.MetricView
+		if wn.dead {
+			rowMetrics = append(rowMetrics,
+				model.MetricView{ItemID: "latency.tcp", BackendID: "hn", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusTimeout},
+				model.MetricView{ItemID: "topology.exit_ip", BackendID: "hn", Label: "出口 IP 与地区", Status: model.StatusTimeout},
+			)
+		} else {
+			rowMetrics = append(rowMetrics,
+				model.MetricView{ItemID: "latency.tcp", BackendID: "hn", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: wn.tcp, DisplayValue: fmt.Sprintf("%.1f ms", wn.tcp)},
+				model.MetricView{ItemID: "topology.exit_ip", BackendID: "hn", Label: "出口 IP 与地区", Status: model.StatusSuccess, HasText: true, Text: wn.exitText, DisplayValue: wn.exitText},
+			)
+		}
+		for cIdx, svc := range wideServices {
+			rowMetrics = append(rowMetrics, mkSvc(svc.id, svc.label, wn.cc, rIdx, cIdx, wn.dead))
+		}
+		wideUnlock.Nodes = append(wideUnlock.Nodes, model.NodeView{
+			NodeID: fmt.Sprintf("wu%02d", rIdx+1), Name: wn.name, Protocol: wn.proto, Metrics: rowMetrics,
+		})
+	}
+	wideUnlock.Page = model.NewPage(0, 50, len(wideUnlock.Nodes))
+	views["matrix-unlock-wide"] = wideUnlock
+
 	// 45-node realistic full report with GB/UK, KR, HK, JP, US, SG, TW + timeouts/failures + grouped topology
 	full45 := model.ReportView{Title: "汐音测试报告", State: model.TaskPartial, BackendNames: backends, GeneratedAt: at}
 	entryPools := []netinfo.Network{
@@ -373,6 +576,11 @@ func TestRenderSamples(t *testing.T) {
 		{"showcase-single-table-modern-en", singleWithMeta, Options{Theme: model.ReportThemeDark, Style: model.ReportStyleModern, SpeedUnit: model.SpeedUnitMbps, SingleNodeView: model.SingleNodeViewTable, Lang: model.ReportLangEN}},
 		{"showcase-topology-light-modern", topo, Options{Theme: model.ReportThemeLight, Style: model.ReportStyleModern}},
 		{"showcase-topology-dark-modern", topo, Options{Theme: model.ReportThemeDark, Style: model.ReportStyleModern}},
+		{"png-light-single-speed-rose", singleWithMeta, Options{Theme: model.ReportThemeLight, Style: model.ReportStyleModern, SpeedUnit: model.SpeedUnitMBs, LatencyColor: model.MonoColorEmerald, SpeedColor: model.MonoColorRose, SingleNodeView: model.SingleNodeViewCard}},
+		{"showcase-topology-errors-classic", topoErr, Options{Theme: model.ReportThemeLight, Style: model.ReportStyleClassic}},
+		{"showcase-topology-errors-minimal", topoErr, Options{Theme: model.ReportThemeLight, Style: model.ReportStyleMinimal}},
+		{"showcase-unlock-wide-classic", wideUnlock, Options{Theme: model.ReportThemeLight, Style: model.ReportStyleClassic}},
+		{"showcase-unlock-wide-minimal", wideUnlock, Options{Theme: model.ReportThemeLight, Style: model.ReportStyleMinimal}},
 	}
 	for _, sc := range showcases {
 		data, err := RenderViewWithOptions(sc.view, sc.opts)
