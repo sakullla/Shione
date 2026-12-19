@@ -402,3 +402,209 @@ func TestDiagnosticLockedInvite(t *testing.T) {
 		t.Fatal("locked invite accepted diagnostics")
 	}
 }
+
+func TestDiagnosticFallbackCards(t *testing.T) {
+	e := diagnosticEnv(t)
+	e.send(200, "/preview "+diagnosticYAML)
+	card := func() sentMessage { return e.api.cardAt(t, 200, 0) }
+	preview := card()
+	e.api.mu.Lock()
+	e.api.failEdit = true
+	e.api.mu.Unlock()
+	e.click(t, 200, preview, lblDiagnostic)
+	menu := card()
+	if menu.ID == preview.ID {
+		t.Fatal("missing replacement menu")
+	}
+	e.click(t, 200, menu, "两段对照")
+	confirm := card()
+	if confirm.ID == menu.ID {
+		t.Fatal("replacement menu cannot continue", confirm.Text, e.api.lastToast())
+	}
+	e.click(t, 200, preview, lblDiagnostic)
+	e.click(t, 200, menu, "入口线路")
+	if card().ID != confirm.ID {
+		t.Fatal("replayed previous panel")
+	}
+	stale := confirm
+	stale.ID = menu.ID
+	e.click(t, 200, stale, lblStartDiagnostic)
+	e.click(t, 301, confirm, lblStartDiagnostic)
+	if len(e.tasks("200")) != 0 {
+		t.Fatal("wrong card or user could submit")
+	}
+	e.click(t, 200, confirm, lblBack)
+	restored := card()
+	if restored.ID == confirm.ID || !strings.Contains(restored.Text, "测试预览") {
+		t.Fatal("cannot return from replacement", restored.Text)
+	}
+	e.click(t, 200, confirm, lblStartDiagnostic)
+	if len(e.tasks("200")) != 0 {
+		t.Fatal("confirmed after back")
+	}
+	e.click(t, 200, restored, lblDiagnostic)
+	e.click(t, 200, card(), "两段对照")
+	confirm = card()
+	e.click(t, 200, confirm, lblStartDiagnostic)
+	e.click(t, 200, confirm, lblStartDiagnostic)
+	if len(e.tasks("200")) != 1 {
+		t.Fatal("replacement confirmation count", len(e.tasks("200")))
+	}
+}
+
+func TestDiagnosticInviteReload(t *testing.T) {
+	ctx := context.Background()
+	e := diagnosticEnv(t)
+	id := handoffInvite(t, e)
+	if _, err := e.bot.db.Exec("UPDATE tg_invites SET require_confirm=1 WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	handler := e.bot.InviteHandler(e.ctrl.HTTPAuthenticator(nil))
+	get := func(tgid string, status int) map[string]any {
+		t.Helper()
+		sess, err := e.ctrl.TelegramSession(ctx, tgid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("GET", "http://localhost/v1/telegram/invites/"+id, nil)
+		req.AddCookie(&http.Cookie{Name: control.SessionCookie, Value: sess.Token})
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		var doc map[string]any
+		if rec.Code != status || json.Unmarshal(rec.Body.Bytes(), &doc) != nil {
+			t.Fatal(rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "secret-value") || strings.Contains(rec.Body.String(), "192.0.2.7") {
+			t.Fatal("raw config exposed")
+		}
+		return doc
+	}
+	input := control.InputRequest{Value: strings.ReplaceAll(diagnosticYAML, "    port:", "    username: user\n    password: secret-value\n    port:")}
+	for _, mode := range []string{"", diagnostics.Both} {
+		p, _, _, err := e.bot.previewInviteInput(ctx, id, 301, "A", input, invitePreviewOptions{Diagnostic: mode})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := get("301", 200)
+		preview, ok := data["draft_preview"].(map[string]any)
+		if !ok || preview["draft_id"] != p.DraftID || preview["revision"] != float64(p.Revision) || preview["filtered"] != float64(p.Filtered) {
+			t.Fatal("missing or stale resumed preview", mode)
+		}
+		if mode != "" && (data["diagnostic"] != mode || preview["params"].(map[string]any)["diagnostic"] != mode) {
+			t.Fatal("diagnostic preview lost")
+		}
+		for user, status := range map[string]int{"200": 200, "302": 409} {
+			other := get(user, status)
+			if other["draft_preview"] != nil || other["diagnostic"] != nil || other["draft_id"] != nil {
+				t.Fatal("draft visible to", user)
+			}
+		}
+		if mode == "" {
+			if _, err = e.bot.db.Exec("UPDATE tg_invites SET claim_expires=0 WHERE id=?", id); err != nil {
+				t.Fatal(err)
+			}
+			fresh := get("302", 200)
+			if fresh["draft_preview"] != nil || fresh["draft_id"] != nil || fresh["diagnostic"] != nil {
+				t.Fatal("new claimant inherited the previous draft")
+			}
+			if _, _, _, err = e.bot.commitInviteDraft(ctx, id, 302, "B", p.DraftID, p.Revision); err == nil {
+				t.Fatal("old lease submitted by new claimant")
+			}
+			if _, _, err = e.bot.releaseInvite(ctx, id, 302); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if _, _, _, err = e.bot.commitInviteDraft(ctx, id, 301, "A", p.DraftID, p.Revision); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, user := range []string{"301", "200"} {
+		doc := get(user, 200)
+		if doc["state"] != inviteStatePendingConfirm || doc["diagnostic"] != diagnostics.Both || doc["can_submit"] != false || doc["draft_preview"] != nil || doc["draft_id"] == nil {
+			t.Fatal("lost pending mode or exposed draft", user)
+		}
+	}
+	get("302", 409)
+	if _, err := e.bot.db.Exec("UPDATE tg_invites SET draft_rev=draft_rev+1 WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	if stale := get("301", 200); stale["diagnostic"] != nil || stale["draft_preview"] != nil {
+		t.Fatal("restored stale revision")
+	}
+}
+
+func TestDiagnosticTargetedReload(t *testing.T) {
+	ctx := context.Background()
+	e := diagnosticEnv(t)
+	id := handoffInvite(t, e)
+	if _, err := e.bot.db.Exec("UPDATE tg_invites SET recipient=301 WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	p, _, _, err := e.bot.previewInviteInput(ctx, id, 301, "A", control.InputRequest{Value: diagnosticYAML}, invitePreviewOptions{Diagnostic: diagnostics.Entry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, ln, err := e.bot.readInvite(ctx, id)
+	if err != nil || inv.State != inviteStateOpen {
+		t.Fatal(err, inv.State)
+	}
+	data := buildInviteContext(ctx, e.bot, ln, inv, 301, "invitee", true)
+	if data.DraftPreview == nil || data.DraftPreview.DraftID != p.DraftID || data.Diagnostic != diagnostics.Entry {
+		t.Fatal("missing targeted preview")
+	}
+	other := buildInviteContext(ctx, e.bot, ln, inv, 302, "invitee", true)
+	if other.DraftPreview != nil || other.DraftID != "" || other.Diagnostic != "" {
+		t.Fatal("preview reached wrong viewer")
+	}
+}
+
+func TestDiagnosticFallbackGroupReport(t *testing.T) {
+	ctx := context.Background()
+	e := diagnosticEnv(t)
+	setupGroup(t, e)
+	launch := e.launchFor(t, 200, 19, "🏢 本群额度")
+	e.send(200, "/start launch_"+launch)
+	e.send(200, diagnosticYAML)
+	ln, err := e.bot.readLaunch(ctx, launch)
+	if err != nil || ln.Task == "" {
+		t.Fatal(err)
+	}
+	e.dispatch(ln.Task)
+	e.bot.drain(ctx)
+	card := func() sentMessage { return e.api.cardAt(t, -10001, 19) }
+	click := func(v string) { e.click(t, 200, card(), v) }
+	e.api.mu.Lock()
+	e.api.failEdit = true
+	e.api.mu.Unlock()
+	click(lblDiagnostic)
+	click("选择节点")
+	click("#2")
+	click("入口线路")
+	confirm := card()
+	click("返回原报告")
+	restored := card()
+	if restored.ID == confirm.ID || !strings.Contains(restored.Text, "节点 4") {
+		t.Fatal("missing original report", restored.Text)
+	}
+	e.click(t, 200, confirm, lblStartDiagnostic)
+	click(lblDiagnostic)
+	click("入口线路")
+	confirm = card()
+	other := confirm
+	other.ThreadID = 20
+	e.click(t, 200, other, lblStartDiagnostic)
+	other = confirm
+	other.ID = restored.ID
+	e.click(t, 200, other, lblStartDiagnostic)
+	jobs, err := e.ctrl.ScopedTasks(ctx, "200", "-10001")
+	if err != nil || len(jobs) != 1 {
+		t.Fatal("stale or wrong topic started task", jobs, err)
+	}
+	click(lblStartDiagnostic)
+	e.click(t, 200, confirm, lblStartDiagnostic)
+	jobs, err = e.ctrl.ScopedTasks(ctx, "200", "-10001")
+	if err != nil || len(jobs) != 2 {
+		t.Fatal("replacement task count", jobs, err)
+	}
+}

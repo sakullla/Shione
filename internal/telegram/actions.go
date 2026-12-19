@@ -1315,9 +1315,9 @@ func (b *Bot) groupAction(ctx context.Context, q *CallbackQuery, a actionRecord,
 			keys, keyErr := b.groupTaskKeys(ctx, d, summary.State.Terminal())
 			if keyErr == nil {
 				unlock := b.lockCard(d)
-				if b.edit(ctx, a.Chat, q.Message.MessageID, body, keys) == nil {
-					_, _ = b.db.ExecContext(ctx, `UPDATE tg_delivery SET card=?,last_text=? WHERE task=? AND chat=? AND thread=? AND kind=? AND state='pending'`,
-						q.Message.MessageID, body, d.Task, d.Chat, d.Thread, d.Kind)
+				card, showErr := b.show(ctx, &session{ChatID: a.Chat, ThreadID: a.Thread, editCard: q.Message.MessageID}, body, keys)
+				if showErr == nil {
+					_, _ = b.db.ExecContext(ctx, `UPDATE tg_delivery SET card=?,last_text=? WHERE task=? AND chat=? AND thread=? AND kind=? AND state='pending'`, card, body, d.Task, d.Chat, d.Thread, d.Kind)
 				}
 				unlock()
 			}
@@ -2760,10 +2760,11 @@ func (b *Bot) confirm(ctx context.Context, s *session, id string, rev int) error
 	if anchor > 0 {
 		unlock := b.lockCard(d)
 		defer unlock()
-		if err = b.edit(ctx, d.Chat, anchor, body, res); err != nil {
-			return err
+		card, showErr := b.show(ctx, &session{ChatID: d.Chat, ThreadID: d.Thread, editCard: anchor}, body, res)
+		if showErr != nil {
+			return showErr
 		}
-		return b.setCard(ctx, d, anchor, body)
+		return b.setCard(ctx, d, card, body)
 	}
 	if kind == "monitor" {
 		_, err = b.client.sendCard(ctx, d.Chat, 0, body, res)

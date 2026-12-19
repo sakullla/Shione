@@ -353,6 +353,27 @@ func diagnosticScope(l lang, src diagnosticSource, mode string, public bool) str
 	return text
 }
 
+func diagnosticSlot(thread, card int64) string {
+	return fmt.Sprintf("diag:%d:%d", thread, card)
+}
+
+// A failed Telegram edit can produce a different message ID. Keep these
+// nonces inactive until we know which message actually holds the keyboard,
+// then bind every choice in one statement. Never hold a DB lock over HTTP.
+func (b *Bot) diagnosticPanel(ctx context.Context, panel *session, text string, rows ...[]choice) error {
+	panel.Key = "diag:pending:" + nonce()
+	keys, err := b.keys(ctx, panel, rows)
+	if err != nil {
+		return err
+	}
+	msg, err := b.show(ctx, panel, tr(panel.lang, text), keys)
+	if err != nil {
+		return err
+	}
+	_, err = b.db.ExecContext(ctx, `UPDATE tg_actions SET slot=?,value=json_set(value,'$.Card',?) WHERE slot=? AND chat=? AND thread=? AND actor=? AND tgid=?`, diagnosticSlot(panel.ThreadID, msg), msg, panel.Key, panel.ChatID, panel.ThreadID, panel.Actor, panel.TGID)
+	return err
+}
+
 // Replace the current panel in place. Its start nonce is consumed together
 // with the other choices on that panel, before any task creation.
 func (b *Bot) diagnosticAction(ctx context.Context, q *CallbackQuery, a actionRecord, actor string, l lang) error {
@@ -371,19 +392,16 @@ func (b *Bot) diagnosticAction(ctx context.Context, q *CallbackQuery, a actionRe
 			return toast(toastExpired)
 		}
 	}
-	key := fmt.Sprintf("diag:%d:%d", a.Thread, q.Message.MessageID)
-	if a.Command != "diag-open" {
-		res, e := b.db.ExecContext(ctx, `DELETE FROM tg_actions WHERE chat=? AND slot=? AND tgid=? AND EXISTS(SELECT 1 FROM tg_actions WHERE id=?)`, a.Chat, key, a.TGID, q.Data)
-		if e != nil {
-			return e
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return toast(toastExpired)
-		}
-	} else {
-		if _, err := b.db.ExecContext(ctx, "DELETE FROM tg_actions WHERE chat=? AND slot=? AND tgid=?", a.Chat, key, a.TGID); err != nil {
-			return err
-		}
+	key := diagnosticSlot(a.Thread, q.Message.MessageID)
+	if a.Command != "diag-open" && a.Key != key {
+		return toast(toastExpired)
+	}
+	res, err := b.db.ExecContext(ctx, `DELETE FROM tg_actions WHERE chat=? AND tgid=? AND (id=? OR slot=?) AND EXISTS(SELECT 1 FROM tg_actions WHERE id=?)`, a.Chat, a.TGID, q.Data, key, q.Data)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return toast(toastExpired)
 	}
 	ctx = freshMembership(ctx)
 	s, err := b.loadSession(ctx, actor, a.TGID, d.Slot)
@@ -394,6 +412,9 @@ func (b *Bot) diagnosticAction(ctx context.Context, q *CallbackQuery, a actionRe
 	panel := &session{Actor: actor, TGID: a.TGID, ChatID: a.Chat, ThreadID: a.Thread, Key: key, editCard: q.Message.MessageID, lang: l}
 	if a.Command == "diag-back" && d.Task != "" {
 		if a.Chat < 0 {
+			if _, e := b.ctrl.RequireGroup(ctx, actor, strconv.FormatInt(a.Chat, 10), false); e != nil {
+				return toast(toastGroupChanged)
+			}
 			a.Command, a.Value = "group-refresh", d.Task
 			return b.groupAction(ctx, q, a, actor, l)
 		}
@@ -415,7 +436,8 @@ func (b *Bot) diagnosticAction(ctx context.Context, q *CallbackQuery, a actionRe
 			if e != nil {
 				return e
 			}
-			return b.edit(ctx, s.ChatID, s.editCard, text, keys)
+			_, err = b.show(ctx, s, text, keys)
+			return err
 		}
 		return b.previewCard(ctx, s, src.preview, "")
 	}
@@ -462,7 +484,7 @@ func (b *Bot) diagnosticAction(ctx context.Context, q *CallbackQuery, a actionRe
 			}
 		}
 		rows = append(rows, []choice{back})
-		return b.card(ctx, panel, text, rows...)
+		return b.diagnosticPanel(ctx, panel, text, rows...)
 	}
 	switch a.Command {
 	case "diag-open", "diag-menu":
@@ -496,7 +518,7 @@ func (b *Bot) diagnosticAction(ctx context.Context, q *CallbackQuery, a actionRe
 			nav = append(nav, d.button(lblNextPage, "diag-nodes"))
 		}
 		rows = append(rows, nav, []choice{back})
-		return b.card(ctx, panel, tr(l, "按原报告节点序号选择"), rows...)
+		return b.diagnosticPanel(ctx, panel, tr(l, "按原报告节点序号选择"), rows...)
 	}
 	if d.Conditions != string(conditions) {
 		return menu(tr(l, diagChanged))
@@ -535,7 +557,7 @@ func (b *Bot) diagnosticAction(ctx context.Context, q *CallbackQuery, a actionRe
 					return b.bindPrivateProgressCard(ctx, s, st)
 				}
 			}
-			return b.card(ctx, panel, hb(tr(l, "诊断已开始"))+"\n"+tr(l, "进度返回原群话题，发图遵循群设置。"), []choice{back})
+			return b.diagnosticPanel(ctx, panel, hb(tr(l, "诊断已开始"))+"\n"+tr(l, "进度返回原群话题，发图遵循群设置。"), []choice{back})
 		}
 		p, e := b.ctrl.Draft(ctx, actor, d.Prepared)
 		if e != nil || p.Params.Diagnostic != d.Mode || p.Revision != 1 || p.GroupID != src.group {
@@ -566,7 +588,7 @@ func (b *Bot) diagnosticAction(ctx context.Context, q *CallbackQuery, a actionRe
 		if err = b.saveSession(ctx, s, true); err != nil {
 			return err
 		}
-		return b.card(ctx, panel, text+"\n"+tr(l, "发送订阅或文件后核对开销，再确认诊断。"), []choice{d.button(lblDiagnostic, "diag-menu")}, []choice{back})
+		return b.diagnosticPanel(ctx, panel, text+"\n"+tr(l, "发送订阅或文件后核对开销，再确认诊断。"), []choice{d.button(lblDiagnostic, "diag-menu")}, []choice{back})
 	}
 	if d.Draft != "" {
 		params := src.preview.Params
@@ -583,7 +605,7 @@ func (b *Bot) diagnosticAction(ctx context.Context, q *CallbackQuery, a actionRe
 	} else {
 		text += "\n" + tr(l, "计入 1 次任务，沿用原报告的后端和流量上限。")
 	}
-	return b.card(ctx, panel, text, []choice{d.button(lblStartDiagnostic, "diag-start")}, []choice{d.button(lblDiagnostic, "diag-menu"), back})
+	return b.diagnosticPanel(ctx, panel, text, []choice{d.button(lblStartDiagnostic, "diag-start")}, []choice{d.button(lblDiagnostic, "diag-menu"), back})
 }
 
 func diagnosticEstimate(l lang, p control.Preview) string {

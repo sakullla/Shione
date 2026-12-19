@@ -34,6 +34,7 @@ type inviteBackendSummary struct {
 }
 
 type inviteContextResponse struct {
+	DraftPreview         *control.Preview        `json:"draft_preview,omitempty"`
 	Diagnostic           string                  `json:"diagnostic,omitempty"`
 	ID                   string                  `json:"id"`
 	State                string                  `json:"state"`
@@ -204,17 +205,33 @@ func (b *Bot) authenticateInviteCaller(r *http.Request, auth func(*http.Request)
 	return actor, tgID, displayName, 0, "", ""
 }
 
-func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord, role string, canSubmit bool) inviteContextResponse {
+func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord, viewer int64, role string, canSubmit bool) inviteContextResponse {
 	var resumedFilter model.Filter
 	var diagnostic string
-	if !canSubmit && inv.State == inviteStateClaimed {
+	var draftPreview *control.Preview
+	if inv.State == inviteStatePendingConfirm && inv.DraftID != "" && !canSubmit && (viewer == inv.ClaimedBy || viewer == ln.TGID) {
+		// The submission lease ends at handoff. Only restore the mode from the
+		// exact approval draft. The sender still confirms via their launch.
+		if p, err := b.ctrl.Draft(ctx, ln.Actor, inv.DraftID); err == nil && p.DraftID == inv.DraftID && p.Revision == inv.DraftRev && p.GroupID == ln.GroupID {
+			var live int
+			if b.db.QueryRowContext(ctx, `SELECT 1 FROM tg_invites WHERE id=? AND state=? AND draft_id=? AND draft_rev=? AND claim_generation=? AND claimed_by=? AND expires>?`, inv.ID, inviteStatePendingConfirm, p.DraftID, p.Revision, inv.ClaimGeneration, inv.ClaimedBy, b.now().Unix()).Scan(&live) == nil {
+				diagnostic = p.Params.Diagnostic
+			}
+		}
+	}
+	if !canSubmit && (inv.State == inviteStateClaimed || inv.State == inviteStateOpen) {
 		inv.DraftID, inv.DraftRev, inv.DraftNodes = "", 0, 0
 	}
 	if canSubmit && inv.DraftID != "" && (inv.State == inviteStateOpen || inv.State == inviteStateClaimed) {
-		if p, err := b.currentInvitePreview(ctx, ln, inv, inv.ClaimedBy); err == nil {
+		if p, err := b.currentInvitePreview(ctx, ln, inv, viewer); err == nil && p.GroupID == ln.GroupID {
 			applyInvitePreview(&inv, p)
 			resumedFilter = p.Filter
 			diagnostic = p.Params.Diagnostic
+			if role == "invitee" && inv.ClaimedBy == viewer {
+				// Draft returns the same public preview as POST /preview. No input
+				// request, credentials or internal launch data are copied here.
+				draftPreview = &p
+			}
 		} else {
 			inv.DraftID, inv.DraftRev, inv.DraftNodes = "", 0, 0
 		}
@@ -348,6 +365,7 @@ func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord
 
 	speedEff := cat.Speed.Combined
 	resp := inviteContextResponse{
+		DraftPreview:         draftPreview,
 		Diagnostic:           diagnostic,
 		ID:                   inv.ID,
 		State:                inv.State,
@@ -449,7 +467,7 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 					return
 				}
 			}
-			writeInviteJSON(w, http.StatusOK, buildInviteContext(ctx, b, ln, inv, role, false))
+			writeInviteJSON(w, http.StatusOK, buildInviteContext(ctx, b, ln, inv, tgID, role, false))
 			return
 		}
 
@@ -460,7 +478,7 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 				writeInviteAccessErr(w, vErr)
 				return
 			}
-			writeInviteJSON(w, http.StatusOK, buildInviteContext(ctx, b, ln, inv, "sponsor", false))
+			writeInviteJSON(w, http.StatusOK, buildInviteContext(ctx, b, ln, inv, tgID, "sponsor", false))
 			return
 		}
 
@@ -470,7 +488,7 @@ func (b *Bot) InviteHandler(auth func(*http.Request) (string, bool)) http.Handle
 			writeInviteAccessErr(w, claimErr)
 			return
 		}
-		writeInviteJSON(w, http.StatusOK, buildInviteContext(ctx, b, claimedLn, claimedInv, role, true))
+		writeInviteJSON(w, http.StatusOK, buildInviteContext(ctx, b, claimedLn, claimedInv, tgID, role, true))
 	})
 
 	mux.HandleFunc("POST /v1/telegram/invites/{id}/preview", func(w http.ResponseWriter, r *http.Request) {
