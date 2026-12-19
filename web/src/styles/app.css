@@ -54,8 +54,29 @@
   --shadow-lg: 0 26px 56px -14px rgba(15, 35, 80, 0.18), 0 8px 20px -6px rgba(99, 102, 241, 0.09);
 
   /* Architectural blueprint dot & grid tokens */
-  --grid-dot: rgba(30, 64, 135, 0.075);
-  --hud-corner: rgba(14, 165, 233, 0.42);
+  --grid-dot: rgba(30, 64, 135, 0.055);
+  --hud-corner: rgba(14, 165, 233, 0.36);
+
+  /* Clear Tide Glass (晴汐琉璃) — 3-tier diagnostic surfaces & semantic accents */
+  --diag-canvas: rgba(244, 249, 255, 0.78);
+  --diag-surface: rgba(255, 255, 255, 0.94);
+  --diag-surface-subtle: rgba(238, 245, 253, 0.78);
+  --diag-glass: rgba(255, 255, 255, 0.88);
+  --diag-border: rgba(14, 116, 174, 0.13);
+  --diag-border-strong: rgba(14, 165, 233, 0.30);
+  --diag-shadow: 0 10px 28px -14px rgba(15, 38, 84, 0.11), 0 2px 6px -2px rgba(14, 165, 233, 0.06);
+  --diag-popover-shadow: 0 20px 44px -14px rgba(15, 35, 80, 0.20), 0 4px 12px -4px rgba(14, 165, 233, 0.10);
+  --rtt-track-bg: rgba(20, 42, 92, 0.085);
+  --rtt-range-fill: linear-gradient(90deg, rgba(14, 165, 233, 0.42), rgba(99, 102, 241, 0.46));
+  --rtt-dot: #0284c7;
+  --diff-added-bg: rgba(5, 150, 105, 0.085);
+  --diff-added-border: rgba(5, 150, 105, 0.28);
+  --diff-removed-bg: rgba(225, 29, 72, 0.08);
+  --diff-removed-border: rgba(225, 29, 72, 0.26);
+  --diff-changed-bg: rgba(14, 165, 233, 0.085);
+  --diff-changed-border: rgba(14, 165, 233, 0.28);
+  --diff-warn-bg: rgba(217, 119, 6, 0.09);
+  --diff-warn-border: rgba(217, 119, 6, 0.28);
 
   /* 100% offline local system font stack */
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
@@ -112,14 +133,54 @@
   --shadow-md: 0 16px 36px -10px rgba(0, 0, 0, 0.62), 0 0 24px -10px rgba(56, 214, 255, 0.12);
   --shadow-lg: 0 28px 60px -14px rgba(0, 0, 0, 0.78), 0 8px 24px -6px rgba(129, 140, 248, 0.14);
 
-  --grid-dot: rgba(148, 197, 255, 0.085);
-  --hud-corner: rgba(56, 214, 255, 0.46);
+  --grid-dot: rgba(148, 197, 255, 0.06);
+  --hud-corner: rgba(56, 214, 255, 0.36);
+
+  /* Deep Sea Shimmer (深海微光) — 3-tier dark diagnostic surfaces & semantic accents */
+  --diag-canvas: rgba(11, 19, 36, 0.78);
+  --diag-surface: rgba(14, 21, 38, 0.90);
+  --diag-surface-subtle: rgba(21, 31, 54, 0.76);
+  --diag-glass: rgba(15, 24, 44, 0.90);
+  --diag-border: rgba(148, 197, 255, 0.14);
+  --diag-border-strong: rgba(56, 214, 255, 0.34);
+  --diag-shadow: 0 14px 34px -14px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(56, 214, 255, 0.04);
+  --diag-popover-shadow: 0 24px 54px -14px rgba(0, 0, 0, 0.76), 0 0 0 1px rgba(148, 197, 255, 0.16);
+  --rtt-track-bg: rgba(148, 197, 255, 0.14);
+  --rtt-range-fill: linear-gradient(90deg, rgba(56, 214, 255, 0.46), rgba(129, 140, 248, 0.54));
+  --rtt-dot: #38d6ff;
+  --diff-added-bg: rgba(52, 211, 153, 0.11);
+  --diff-added-border: rgba(52, 211, 153, 0.30);
+  --diff-removed-bg: rgba(251, 113, 133, 0.11);
+  --diff-removed-border: rgba(251, 113, 133, 0.30);
+  --diff-changed-bg: rgba(56, 214, 255, 0.11);
+  --diff-changed-border: rgba(56, 214, 255, 0.32);
+  --diff-warn-bg: rgba(251, 191, 36, 0.11);
+  --diff-warn-border: rgba(251, 191, 36, 0.30);
 }
 
 :root[data-tg-theme="1"] {
   --surface-elevated: var(--surface);
   --brand-3: var(--brand-2);
   --prism-glow: var(--brand-glow);
+  --diag-canvas: var(--bg);
+  --diag-surface: var(--surface);
+  --diag-surface-subtle: var(--surface-2);
+  --diag-glass: var(--surface);
+  --diag-border: var(--line);
+  --diag-border-strong: var(--brand-line);
+  --diag-shadow: var(--shadow-sm);
+  --diag-popover-shadow: var(--shadow-lg);
+  --rtt-track-bg: var(--line-strong);
+  --rtt-range-fill: color-mix(in srgb, var(--brand) 48%, transparent);
+  --rtt-dot: var(--brand);
+  --diff-added-bg: var(--ok-soft);
+  --diff-added-border: var(--ok-line);
+  --diff-removed-bg: var(--bad-soft);
+  --diff-removed-border: var(--bad-line);
+  --diff-changed-bg: var(--brand-soft);
+  --diff-changed-border: var(--brand-line);
+  --diff-warn-bg: var(--warn-soft);
+  --diff-warn-border: var(--warn-line);
 }
 
 @layer base {
@@ -206,42 +267,9 @@
     box-shadow: var(--shadow-md);
   }
 
-  /* Subtle tactical HUD corner reticles on featured anime-tech panels */
+  /* Retained positioning hook without legacy HUD corner brackets */
   .hud-frame {
     position: relative;
-  }
-
-  .hud-frame::before,
-  .hud-frame::after {
-    content: "";
-    position: absolute;
-    pointer-events: none;
-    width: 9px;
-    height: 9px;
-    z-index: 2;
-    opacity: 0.42;
-    transition: opacity 0.2s ease, border-color 0.2s ease;
-  }
-
-  .hud-frame:hover::before,
-  .hud-frame:hover::after {
-    opacity: 0.82;
-  }
-
-  .hud-frame::before {
-    top: 7px;
-    left: 7px;
-    border-top: 1.5px solid var(--hud-corner);
-    border-left: 1.5px solid var(--hud-corner);
-    border-top-left-radius: 4px;
-  }
-
-  .hud-frame::after {
-    right: 7px;
-    bottom: 7px;
-    border-right: 1.5px solid var(--hud-corner);
-    border-bottom: 1.5px solid var(--hud-corner);
-    border-bottom-right-radius: 4px;
   }
 
   /* Soft right-edge drop shadow on sticky first table column during horizontal scroll */
@@ -253,15 +281,14 @@
     box-shadow: 8px 0 16px -8px rgba(0, 0, 0, 0.55);
   }
 
-  /* Signature iridescent top prism hairline */
+  /* Delicate ocean-tide top hairline */
   .prism-ribbon {
-    height: 2.5px;
+    height: 2px;
     width: 100%;
     background: linear-gradient(
       90deg,
       var(--brand) 0%,
-      var(--brand-2) 55%,
-      var(--brand-3) 100%
+      var(--brand-2) 100%
     );
   }
 
@@ -306,53 +333,293 @@
     -webkit-backdrop-filter: blur(20px) saturate(180%);
   }
 
-  /* Clear Sky / Starlight Cyber-Tide ambient canvas backdrop */
+  /* Clear Tide / Deep Sea ambient canvas backdrop */
   .tide-backdrop {
     background-image:
       radial-gradient(
-        ellipse 62% 38% at 14% -10%,
-        color-mix(in srgb, var(--brand) 12%, transparent),
-        transparent 68%
+        ellipse 64% 38% at 12% -10%,
+        color-mix(in srgb, var(--brand) 10%, transparent),
+        transparent 70%
       ),
       radial-gradient(
-        ellipse 54% 34% at 86% -12%,
-        color-mix(in srgb, var(--brand-2) 10%, transparent),
-        transparent 68%
-      ),
-      radial-gradient(
-        ellipse 38% 24% at 54% -6%,
-        color-mix(in srgb, var(--brand-3) 5.5%, transparent),
-        transparent 66%
-      ),
-      radial-gradient(circle at 1px 1px, var(--grid-dot) 1px, transparent 0);
-    background-size: 100% 100%, 100% 100%, 100% 100%, 26px 26px;
+        ellipse 56% 34% at 88% -12%,
+        color-mix(in srgb, var(--brand-2) 8%, transparent),
+        transparent 70%
+      );
     background-attachment: fixed;
   }
 
   :root[data-theme="dark"] .tide-backdrop {
     background-image:
       radial-gradient(
-        ellipse 58% 36% at 18% -12%,
-        color-mix(in srgb, var(--brand) 14%, transparent),
-        transparent 68%
+        ellipse 60% 36% at 16% -12%,
+        color-mix(in srgb, var(--brand) 11%, transparent),
+        transparent 70%
       ),
       radial-gradient(
-        ellipse 52% 34% at 84% -14%,
-        color-mix(in srgb, var(--brand-2) 13%, transparent),
-        transparent 68%
-      ),
-      radial-gradient(
-        ellipse 36% 24% at 52% 102%,
-        color-mix(in srgb, var(--brand-3) 7%, transparent),
-        transparent 65%
-      ),
-      radial-gradient(circle at 1px 1px, var(--grid-dot) 1px, transparent 0);
-    background-size: 100% 100%, 100% 100%, 100% 100%, 28px 28px;
+        ellipse 54% 34% at 86% -14%,
+        color-mix(in srgb, var(--brand-2) 10%, transparent),
+        transparent 70%
+      );
     background-attachment: fixed;
   }
 
   :root[data-tg-theme="1"] .tide-backdrop {
     background-image: none;
+  }
+
+  /* =====================================================================
+     Diagnostic Visual System — Airy Tide Glass (晴汐琉璃 / 深海微光)
+     ===================================================================== */
+
+  /* Tier 1: Outer translucent ocean-glass diagnostic workspace canvas */
+  .diag-canvas {
+    background-color: var(--diag-canvas);
+    border: 1px solid var(--diag-border);
+    box-shadow: var(--diag-shadow), inset 0 1px 0 var(--highlight-top);
+    backdrop-filter: blur(14px) saturate(145%);
+    -webkit-backdrop-filter: blur(14px) saturate(145%);
+  }
+
+  /* Tier 2: Crisp diagnostic content card (route segment, app metric, diff block) */
+  .diag-card {
+    background-color: var(--diag-surface);
+    border: 1px solid var(--diag-border);
+    box-shadow: var(--shadow-xs), inset 0 1px 0 var(--highlight-top);
+    transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+  }
+
+  .diag-card-subtle {
+    background-color: var(--diag-surface-subtle);
+    border: 1px solid var(--line);
+  }
+
+  /* Interactive diagnostic mode card in DiagnosticPicker / NodeDiagnosticLaunch */
+  .diag-mode-card {
+    background-color: var(--diag-surface);
+    border: 1px solid var(--line-strong);
+    box-shadow: var(--shadow-xs);
+    transition: border-color 0.16s ease, background-color 0.16s ease,
+      box-shadow 0.16s ease, transform 0.14s ease;
+  }
+
+  .diag-mode-card:hover:not(:disabled):not([data-disabled="true"]) {
+    border-color: var(--diag-border-strong);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .diag-mode-card[data-selected="true"] {
+    border-color: var(--brand);
+    background-color: color-mix(in srgb, var(--brand-soft) 72%, var(--diag-surface));
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 18%, transparent), var(--shadow-sm);
+  }
+
+  .diag-mode-card[data-disabled="true"],
+  .diag-mode-card:disabled {
+    opacity: 0.62;
+    background-color: var(--diag-surface-subtle);
+    border-style: dashed;
+    cursor: not-allowed;
+  }
+
+  /* Tier 3: Portal floating BGP card & narrow-screen bottom sheet */
+  .diag-popover {
+    background-color: var(--diag-glass);
+    border: 1px solid var(--diag-border-strong);
+    box-shadow: var(--diag-popover-shadow), inset 0 1px 0 var(--highlight-top);
+    backdrop-filter: blur(18px) saturate(160%);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    animation: diagPopoverIn 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .diag-sheet {
+    background-color: var(--surface-elevated);
+    border-top: 1px solid var(--diag-border-strong);
+    box-shadow: 0 -16px 40px -12px rgba(15, 27, 56, 0.28);
+    animation: diagSheetUp 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  :root[data-theme="dark"] .diag-sheet {
+    box-shadow: 0 -18px 46px -12px rgba(0, 0, 0, 0.72);
+  }
+
+  :root[data-tg-theme="1"] .diag-canvas,
+  :root[data-tg-theme="1"] .diag-popover {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  /* Segmented pill switcher for filters, view modes & protocol selectors */
+  .diag-pill-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.1875rem;
+    padding: 0.1875rem;
+    border-radius: 0.75rem;
+    border: 1px solid var(--line);
+    background-color: var(--diag-surface-subtle);
+  }
+
+  .diag-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    border-radius: 0.5625rem;
+    padding: 0.3125rem 0.6875rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.25;
+    color: var(--ink-2);
+    border: 1px solid transparent;
+    transition: background-color 0.15s ease, color 0.15s ease,
+      border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+
+  .diag-pill:hover:not(:disabled):not([data-active="true"]) {
+    color: var(--ink);
+    background-color: color-mix(in srgb, var(--surface) 60%, transparent);
+  }
+
+  .diag-pill[data-active="true"] {
+    background-color: var(--surface);
+    color: var(--brand-ink);
+    border-color: var(--diag-border-strong);
+    box-shadow: var(--shadow-xs);
+  }
+
+  /* RTT range track visualization (never draws zero-value dot/bar for no-reply hops) */
+  .rtt-track {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: 0.375rem;
+    border-radius: 999px;
+    background-color: var(--rtt-track-bg);
+  }
+
+  .rtt-track-range {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    min-width: 0.25rem;
+    border-radius: 999px;
+    background: var(--rtt-range-fill);
+  }
+
+  .rtt-track-avg {
+    position: absolute;
+    top: 50%;
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 999px;
+    background-color: var(--rtt-dot);
+    box-shadow: 0 0 0 2px var(--diag-surface);
+    transform: translate(-50%, -50%);
+  }
+
+  .rtt-track-empty {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: 0.375rem;
+    border-radius: 999px;
+    background: repeating-linear-gradient(
+      90deg,
+      var(--line-strong) 0px,
+      var(--line-strong) 4px,
+      transparent 4px,
+      transparent 8px
+    );
+    opacity: 0.65;
+  }
+
+  /* Distribution & HTTP phase horizontal bars */
+  .diag-stage-bar {
+    height: 0.4375rem;
+    width: 100%;
+    overflow: hidden;
+    border-radius: 999px;
+    background-color: var(--rtt-track-bg);
+  }
+
+  .diag-stage-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--brand) 0%, var(--brand-2) 100%);
+    transition: width 0.22s ease;
+  }
+
+  :root[data-tg-theme="1"] .diag-stage-fill {
+    background: var(--brand);
+  }
+
+  /* Interactive hop table rows */
+  .diag-hop-row {
+    transition: background-color 0.14s ease;
+  }
+
+  .diag-hop-row:hover {
+    background-color: color-mix(in srgb, var(--brand-soft) 45%, transparent);
+  }
+
+  .diag-hop-row[data-state="anomalous"] {
+    background-color: color-mix(in srgb, var(--warn-soft) 55%, transparent);
+  }
+
+  .diag-hop-row[data-state="no-reply"] {
+    background-color: color-mix(in srgb, var(--surface-2) 48%, transparent);
+  }
+
+  .diag-hop-row[data-destination="true"] {
+    background-color: color-mix(in srgb, var(--brand-soft) 62%, transparent);
+  }
+
+  /* Full-width side-by-side route diff row highlights */
+  .diff-row-added {
+    background-color: var(--diff-added-bg);
+    box-shadow: inset 3px 0 0 var(--diff-added-border);
+  }
+
+  .diff-row-removed {
+    background-color: var(--diff-removed-bg);
+    box-shadow: inset 3px 0 0 var(--diff-removed-border);
+  }
+
+  .diff-row-changed {
+    background-color: var(--diff-changed-bg);
+    box-shadow: inset 3px 0 0 var(--diff-changed-border);
+  }
+
+  .diff-row-warn {
+    background-color: var(--diff-warn-bg);
+    box-shadow: inset 3px 0 0 var(--diff-warn-border);
+  }
+
+  .diff-row-unchanged {
+    background-color: transparent;
+  }
+
+  /* Authorized IP entry pills in DiagnosticSettings */
+  .diag-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    max-width: 100%;
+    border-radius: 0.5rem;
+    border: 1px solid var(--diag-border);
+    background-color: var(--diag-surface);
+    padding: 0.25rem 0.5rem;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    line-height: 1.25;
+    color: var(--ink);
+  }
+
+  .diag-chip-invalid {
+    border-color: var(--bad-line);
+    background-color: var(--bad-soft);
+    color: var(--bad);
   }
 
   /* Luminous Prism primary action button with specular gleam */
@@ -761,6 +1028,28 @@
   }
 }
 
+@keyframes diagPopoverIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes diagSheetUp {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 @keyframes shimmer {
   0% {
     background-position: 200% 0;
@@ -867,5 +1156,3 @@
     padding: 0.625rem 0.75rem;
   }
 }
-
-details[open] > summary > .diagnostic-collapsed { display: none; }

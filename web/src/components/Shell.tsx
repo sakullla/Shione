@@ -15,7 +15,6 @@ import {
 } from "lucide-react";
 import { Select } from "@/components/ui";
 import { CommandPalette } from "@/components/CommandPalette";
-import { StarGlint } from "@/components/AnimeVisuals";
 import { t } from "@/i18n";
 import { useApp } from "@/context/AppContext";
 import {
@@ -182,7 +181,8 @@ export function Shell({
 
   const mainMaxWidth = isAdminMode
     ? "max-w-[1340px]"
-    : route.page === "history" && route.rawPage === "task"
+    : route.page === "history" &&
+        (route.rawPage === "task" || route.rawPage === "compare")
       ? "max-w-[1380px]"
       : route.page === "test"
         ? "max-w-[1280px]"
@@ -201,7 +201,7 @@ export function Shell({
 
       {/* Dual-Mode Floating Crystal Navigation Bar */}
       <header className="nav-glass sticky top-0 z-30 border-b border-[var(--line)]">
-        <div aria-hidden="true" className="prism-ribbon opacity-90" />
+        <div aria-hidden="true" className="prism-ribbon opacity-75" />
         <div className="mx-auto flex h-14 w-full max-w-[1380px] items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
           {isAdminMode ? (
             /* Admin Workspace Header Left: One-click Return + Workspace Context */
@@ -276,8 +276,7 @@ export function Shell({
                   <span className="text-[15.5px] font-extrabold tracking-tight text-[var(--ink)]">
                     Shione
                   </span>
-                  <span className="hidden items-center gap-0.5 rounded-md border border-[var(--brand-line)] bg-[var(--brand-soft)] px-1.5 py-px font-mono text-[10px] font-semibold tracking-wider text-[var(--brand-ink)] sm:inline-flex">
-                    <StarGlint className="h-2.5 w-2.5" />
+                  <span className="hidden items-center rounded-md border border-[var(--brand-line)] bg-[var(--brand-soft)] px-1.5 py-px font-mono text-[10px] font-semibold tracking-wider text-[var(--brand-ink)] sm:inline-flex">
                     汐音
                   </span>
                 </span>
@@ -395,7 +394,7 @@ export function Shell({
               href="#account"
               title={displayName}
               aria-label={displayName}
-              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[var(--brand)] via-[var(--brand-2)] to-[var(--brand-3)] text-xs font-bold text-white shadow-[0_2px_10px_-2px_var(--brand-glow)] ring-2 ring-[var(--surface)] transition-transform hover:scale-[1.06] sm:inline-flex"
+              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[var(--brand)] to-[var(--brand-2)] text-xs font-bold text-white shadow-[0_2px_10px_-2px_var(--brand-glow)] ring-2 ring-[var(--surface)] transition-transform hover:scale-[1.06] sm:inline-flex"
             >
               {avatarChar}
             </a>

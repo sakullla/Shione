@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import {
   hopNetwork, hopRTT, diagnosticReviewLink, diagnosticBlock, diagnosticItems, changedHops, groupHops, diagnosticExport, diagnosticBackends, diagnosticVersions, diagnosticBudget,
-  sameConditions, routeSummary, type Offer, type Segment,
+  sameConditions, routeSummary, resolveDiagnosticMode, filterDiagnosticHops, buildRouteDiff, parseDiagnosticEntries, formatDiagnosticSummaryCopy, MAX_DIAGNOSTIC_ENTRIES,
+  type Offer, type Segment,
 } from "./diagnostics.ts";
 import { buildTaskComparison, filterAndSortTaskCompareRows } from "./taskCompare.ts";
 import { nodeHealth } from "./reportMetrics.ts";
@@ -177,4 +178,249 @@ it("uses only public geography in exports and preserves the meaning of a single 
   assert.doesNotMatch(summary, /hidden|private|H1|平均|%/);
   assert.deepEqual(changedHops(segment, {...route, hops: [{...hop, asn: 2914}]}), [3]);
   assert.deepEqual(changedHops(segment, {...route, hops: [{...hop, responders: ["H2"]}]}), []);
+});
+
+it("resolves diagnostic mode from status first and falls back to measurements", () => {
+  assert.equal(resolveDiagnosticMode({ diagnostic_mode: "mtr_both" }, null), "mtr_both");
+  assert.equal(resolveDiagnosticMode({ diagnostic_mode: "" }, result(route)), "mtr_both");
+  assert.equal(resolveDiagnosticMode(undefined, result(route)), "mtr_both");
+  assert.equal(resolveDiagnosticMode({ diagnostic_mode: "unknown_mode" }, result(route)), "mtr_both");
+  assert.equal(resolveDiagnosticMode({ diagnostic_mode: "unknown_mode" }, { measurements: [] }), "");
+  assert.equal(resolveDiagnosticMode(null, null), "");
+});
+
+it("filters diagnostic hops by anomaly, no-reply, exact hop and privacy-safe search", () => {
+  const seg: Segment = {
+    ...route,
+    destination: { hop: 4, sent: 10, received: 10, loss_pct: 0, avg_ms: 42, best_ms: 40, worst_ms: 45, stddev_ms: 1.5, country: "JP", asn: 2497, responders: ["H4"] },
+    hops: [
+      { hop: 20, sent: 10, received: 10, loss_pct: 0, avg_ms: 88, stddev_ms: 35, country: "US", asn: 13335, responders: ["H20"] },
+      { hop: 1, sent: 10, received: 0, loss_pct: 100, avg_ms: 0 },
+      { hop: 2, sent: 10, received: 8, loss_pct: 20, avg_ms: 18, country: "SG", asn: 174, detail: "secret-city", organization: "SecretISP", responders: ["H1"] },
+      { hop: 2, sent: 10, received: 10, loss_pct: 0, avg_ms: 19, local_network: true, detail: "lan-detail", organization: "LAN", responders: ["H2"] },
+      { hop: 4, sent: 10, received: 10, loss_pct: 0, avg_ms: 42, best_ms: 40, worst_ms: 45, stddev_ms: 1.5, country: "JP", asn: 2497, detail: "Tokyo", organization: "IIJ", responders: ["H4"] },
+    ],
+  };
+
+  const all = filterDiagnosticHops(seg);
+  assert.deepEqual(all.map(e => e.hopNumber), [1, 2, 2, 4, 20]);
+  assert.equal(all[0].noReply, true);
+  assert.equal(all[0].rttMs, undefined);
+  assert.equal(all[1].siblingCount, 2);
+  assert.equal(all[3].isDestination, true);
+  assert.equal(all[3].anomalous, false);
+  assert.equal(all[4].anomalous, true); // high jitter stddev >= 30
+
+  assert.deepEqual(filterDiagnosticHops(seg, { mode: "no_reply" }).map(e => e.hopNumber), [1]);
+  assert.deepEqual(filterDiagnosticHops(seg, { mode: "anomalous" }).map(e => e.hopNumber), [1, 2, 20]);
+
+  // Exact hop search with # must not match hop 20
+  assert.deepEqual(filterDiagnosticHops(seg, { query: "#2" }).map(e => e.hopNumber), [2, 2]);
+  assert.deepEqual(filterDiagnosticHops(seg, { query: "AS2497" }).map(e => e.hopNumber), [4]);
+  assert.deepEqual(filterDiagnosticHops(seg, { query: "jp" }).map(e => e.hopNumber), [4]);
+
+  // Privacy guard: private detail/organization must not match when privateView is false
+  assert.deepEqual(filterDiagnosticHops(seg, { query: "SecretISP" }), []);
+  assert.deepEqual(filterDiagnosticHops(seg, { query: "secret-city" }), []);
+  assert.deepEqual(filterDiagnosticHops(seg, { query: "SecretISP", privateView: true }).map(e => e.hopNumber), [2]);
+  // Local network hops never expose or match private detail/organization
+  assert.deepEqual(filterDiagnosticHops(seg, { query: "lan-detail", privateView: true }), []);
+});
+
+it("builds full-width route diff and refuses mismatched or missing segments", () => {
+  const missing = buildRouteDiff(route, undefined, "a", "a");
+  assert.equal(missing.comparable, false);
+  assert.equal(missing.reason, "missing_segment");
+  assert.deepEqual(missing.rows, []);
+
+  const mismatch = buildRouteDiff(
+    route,
+    { ...route, protocol: "tcp", port: 443, family: 6 },
+    "a",
+    "b"
+  );
+  assert.equal(mismatch.comparable, false);
+  assert.equal(mismatch.reason, "condition_mismatch");
+  assert.ok(mismatch.mismatchReasons.includes("backend"));
+  assert.ok(mismatch.mismatchReasons.includes("protocol"));
+  assert.ok(mismatch.mismatchReasons.includes("port"));
+  assert.ok(mismatch.mismatchReasons.includes("family"));
+  assert.deepEqual(mismatch.rows, []);
+
+  const leftSeg: Segment = {
+    ...route,
+    destination: { hop: 3, sent: 10, received: 10, loss_pct: 0, avg_ms: 30, country: "JP", asn: 2497, responders: ["H3"] },
+    hops: [
+      { hop: 1, sent: 10, received: 0, loss_pct: 100 },
+      { hop: 2, sent: 10, received: 10, loss_pct: 0, avg_ms: 15, best_ms: 14, worst_ms: 16, country: "SG", asn: 174, responders: ["H2"] },
+      { hop: 3, sent: 10, received: 10, loss_pct: 0, avg_ms: 30, best_ms: 28, worst_ms: 34, country: "JP", asn: 2497, responders: ["H3"] },
+    ],
+  };
+  const rightSeg: Segment = {
+    ...route,
+    state: "no_destination_reply",
+    destination: { hop: 4, sent: 10, received: 0, loss_pct: 100 },
+    hops: [
+      { hop: 1, sent: 10, received: 0, loss_pct: 100 },
+      { hop: 2, sent: 10, received: 8, loss_pct: 20, avg_ms: 22.5, best_ms: 20, worst_ms: 30, country: "HK", asn: 2914, responders: ["H2"] },
+      { hop: 4, sent: 10, received: 0, loss_pct: 100 },
+    ],
+  };
+
+  const diff = buildRouteDiff(leftSeg, rightSeg, "a", "a");
+  assert.equal(diff.comparable, true);
+  assert.equal(diff.totalHops, 4);
+  assert.equal(diff.unchangedCount, 1);
+  assert.equal(diff.modifiedCount, 1);
+  assert.equal(diff.removedCount, 1);
+  assert.equal(diff.addedCount, 1);
+  assert.equal(diff.changedCount, 3);
+  assert.equal(diff.peakRttMs, 34);
+
+  const [hop1, hop2, hop3, hop4] = diff.rows;
+  assert.equal(hop1.status, "unchanged");
+  assert.equal(hop1.leftRttMs, undefined);
+  assert.equal(hop1.rttDeltaMs, undefined);
+
+  assert.equal(hop2.status, "changed");
+  assert.equal(hop2.rttDeltaMs, 7.5);
+  assert.equal(hop2.lossDeltaPct, 20);
+  assert.equal(hop2.asnChanged, true);
+  assert.equal(hop2.regionChanged, true);
+  assert.equal(hop2.rttChanged, true);
+  assert.equal(hop2.lossChanged, true);
+
+  assert.equal(hop3.status, "removed");
+  assert.equal(hop3.changed, true);
+  assert.equal(hop4.status, "added");
+  assert.equal(hop4.changed, true);
+
+  assert.equal(diff.destination?.stateChanged, true);
+  assert.equal(diff.destination?.leftRttMs, 30);
+  assert.equal(diff.destination?.rightRttMs, undefined);
+  assert.equal(diff.destination?.rttDeltaMs, undefined);
+});
+
+it("parses, canonicalizes, deduplicates and validates diagnostic entry IPs with 256 cap", () => {
+  const v4 = parseDiagnosticEntries(
+    [
+      "1.1.1.1, 8.8.8.8，1.1.1.1",
+      "1.1.1.0/24",
+      "2606:4700:4700::1111",
+      "10.0.0.1",
+      "127.0.0.1",
+      "172.16.0.1",
+      "192.168.1.1",
+      "100.64.0.1",
+      "169.254.1.1",
+      "198.18.0.1",
+      "224.0.0.1",
+      "240.0.0.1",
+      "0.0.0.0",
+      "01.1.1.1",
+      "1.1.1.1:443",
+      "not-an-ip",
+    ].join("\n"),
+    4
+  );
+  assert.deepEqual(v4.valid, ["1.1.1.1", "8.8.8.8"]);
+  assert.deepEqual(v4.duplicates, ["1.1.1.1"]);
+  assert.equal(v4.duplicateCount, 1);
+  assert.equal(v4.overLimit, false);
+  assert.equal(v4.invalid.find(i => i.raw === "1.1.1.0/24")?.reason, "cidr");
+  assert.equal(v4.invalid.find(i => i.raw === "2606:4700:4700::1111")?.reason, "wrong_family");
+  for (const priv of ["10.0.0.1", "127.0.0.1", "172.16.0.1", "192.168.1.1", "100.64.0.1", "169.254.1.1", "198.18.0.1", "224.0.0.1", "240.0.0.1", "0.0.0.0"]) {
+    assert.equal(v4.invalid.find(i => i.raw === priv)?.reason, "non_public", `expected ${priv} non_public`);
+  }
+  for (const bad of ["01.1.1.1", "1.1.1.1:443", "not-an-ip"]) {
+    assert.equal(v4.invalid.find(i => i.raw === bad)?.reason, "invalid", `expected ${bad} invalid`);
+  }
+
+  const v6 = parseDiagnosticEntries(
+    [
+      "2606:4700:4700:0000:0000:0000:0000:1111",
+      "2606:4700:4700::1111",
+      "2001:4860:4860::8888",
+      "2606:4700::/32",
+      "1.1.1.1",
+      "::ffff:1.1.1.1",
+      "::1",
+      "::",
+      "fc00::1",
+      "fe80::1",
+      "ff02::1",
+      "64:ff9b::1",
+      "2002::1",
+      "fe80::1%eth0",
+      "[2606:4700::1111]",
+      "1::2::3",
+    ].join(" "),
+    6
+  );
+  assert.deepEqual(v6.valid, ["2606:4700:4700::1111", "2001:4860:4860::8888"]);
+  assert.deepEqual(v6.duplicates, ["2606:4700:4700::1111"]);
+  assert.equal(v6.duplicateCount, 1);
+  assert.equal(v6.invalid.find(i => i.raw === "2606:4700::/32")?.reason, "cidr");
+  assert.equal(v6.invalid.find(i => i.raw === "1.1.1.1")?.reason, "wrong_family");
+  assert.equal(v6.invalid.find(i => i.raw === "::ffff:1.1.1.1")?.reason, "wrong_family");
+  for (const priv6 of ["::1", "::", "fc00::1", "fe80::1", "ff02::1", "64:ff9b::1", "2002::1"]) {
+    assert.equal(v6.invalid.find(i => i.raw === priv6)?.reason, "non_public", `expected ${priv6} non_public`);
+  }
+  for (const bad6 of ["fe80::1%eth0", "[2606:4700::1111]", "1::2::3"]) {
+    assert.equal(v6.invalid.find(i => i.raw === bad6)?.reason, "invalid", `expected ${bad6} invalid`);
+  }
+
+  // 256 cap boundary
+  const exactly256 = Array.from({ length: MAX_DIAGNOSTIC_ENTRIES }, (_, i) => `1.1.${Math.floor(i / 250) + 1}.${(i % 250) + 1}`).join("\n");
+  const ok256 = parseDiagnosticEntries(exactly256, 4);
+  assert.equal(ok256.valid.length, 256);
+  assert.equal(ok256.overLimit, false);
+  assert.equal(ok256.overflowCount, 0);
+
+  const over257 = parseDiagnosticEntries(`${exactly256}\n8.8.4.4`, 4);
+  assert.equal(over257.valid.length, 257);
+  assert.equal(over257.overLimit, true);
+  assert.equal(over257.overflowCount, 1);
+});
+
+it("formats sanitized diagnostic summary copy without leaking addresses, aliases or private geo", () => {
+  const seg: Segment = {
+    ...route,
+    address: "198.51.100.77",
+    condition: "secretCondHash",
+    origin: "probe-internal-id",
+    target: "secret-target-alias",
+    destination: {
+      hop: 2, sent: 10, received: 10, loss_pct: 0, avg_ms: 28.4,
+      country: "JP", asn: 2497, detail: "Tokyo Private", organization: "Secret Org", responders: ["H9"],
+    },
+    hops: [
+      { hop: 1, sent: 10, received: 0, loss_pct: 100, avg_ms: 0 },
+      {
+        hop: 2, sent: 10, received: 10, loss_pct: 0, avg_ms: 28.4,
+        country: "JP", asn: 2497, detail: "Tokyo Private", organization: "Secret Org", responders: ["H9"],
+      },
+    ],
+  };
+
+  const text = formatDiagnosticSummaryCopy(
+    { mode: "mtr_entry", segments: [seg] },
+    { nodeName: "Tokyo-01", backendName: "HK-Edge", includeHops: true }
+  );
+  assert.match(text, /Tokyo-01 · HK-Edge/);
+  assert.match(text, /MTR · 入口线路/);
+  assert.match(text, /AS2497/);
+  assert.match(text, /28\.4 ms/);
+  assert.match(text, /#1 · 未响应 · 0\/10 · 100%/);
+  // Must NEVER draw 0 ms for unresponsive hop or leak private/internal fields
+  assert.doesNotMatch(text, /0 ms|198\.51\.100\.77|secretCondHash|probe-internal-id|secret-target-alias|Tokyo Private|Secret Org|H9/);
+
+  const appText = formatDiagnosticSummaryCopy([
+    { mode: "http_timing", http_state: "complete", http_status: 200, phases_ms: { ttfb: 120, tls: 40 } },
+  ]);
+  assert.match(appText, /HTTP 分段耗时/);
+  assert.match(appText, /120 ms/);
+
+  assert.equal(formatDiagnosticSummaryCopy({ mode: "" }), "");
+  assert.equal(formatDiagnosticSummaryCopy([]), "");
 });

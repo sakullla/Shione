@@ -222,6 +222,28 @@ export interface TargetPreset {
   targets: TargetSpec[];
 }
 
+export interface BGPSummary {
+  asn: number;
+  holder?: string;
+  announced?: boolean;
+  ipv4_prefixes?: number;
+  ipv6_prefixes?: number;
+  neighbours?: number;
+  observed_at?: string;
+  partial: boolean;
+}
+
+export interface AdminDiagnosticSummary {
+  enabled: boolean;
+  entry_count: number;
+  probe?: string;
+  target?: string;
+  family?: number;
+  protocol?: string;
+  port?: number;
+  max_nodes?: number;
+}
+
 export interface AdminBackendDetail extends BackendView {
   address?: string;
   base_url?: string;
@@ -240,6 +262,7 @@ export interface AdminBackendDetail extends BackendView {
   max_download_threads?: number;
   max_upload_threads?: number;
   speed_configurable: boolean;
+  diagnostic_summary?: AdminDiagnosticSummary | null;
   migration?: AgentCommands | null;
   koipy?: KoipySlaveView | null;
 }
@@ -485,6 +508,47 @@ export interface SubInfoResponse {
   source?: string;
   subscription_info?: SubscriptionUserInfo | null;
   message?: string;
+}
+
+export interface InputRequest {
+  kind: string;
+  value: string;
+  file_name?: string;
+}
+
+export interface PreviewRequest {
+  diagnostic_versions?: Record<string, string>;
+  draft_id?: string;
+  revision?: number;
+  group_id?: string;
+  continuation_id?: string;
+  per_node_limit?: PayloadBytes | null;
+  params?: TaskParams;
+  input: InputRequest;
+  filter?: NodeFilter;
+  items?: string[];
+  required_items?: string[];
+  backends?: string[];
+  selected_node_ids?: string[];
+}
+
+export interface SubmitRequest {
+  diagnostic_versions?: Record<string, string>;
+  draft_id?: string;
+  revision?: number;
+  group_id?: string;
+  continuation_id?: string;
+  per_node_limit?: PayloadBytes | null;
+  input?: InputRequest;
+  filter?: NodeFilter;
+  items?: string[];
+  required_items?: string[];
+  backends?: string[];
+  params?: TaskParams;
+  selected_node_ids?: string[];
+  rule_id?: string;
+  ephemeral?: boolean;
+  direct?: boolean;
 }
 
 export interface PreviewResponse {
