@@ -1,9 +1,11 @@
 package model
 
 import (
-	"github.com/tideecho/tideecho/internal/netinfo"
 	"strings"
 	"time"
+
+	"github.com/tideecho/tideecho/internal/diagnostics"
+	"github.com/tideecho/tideecho/internal/netinfo"
 )
 
 // Unit is the measurement unit shown next to a value. The renderer converts
@@ -174,13 +176,14 @@ type Stats struct {
 // Measurement is one stored observation. Zero values are valid results and
 // are distinguished from failures by Status and HasValue.
 type Measurement struct {
-	Entries       []netinfo.Network `json:"entrances,omitempty"`
-	Network       *netinfo.Network  `json:"network,omitempty"`
-	SiteRegion    string            `json:"site_region,omitempty"`
-	RegionSource  string            `json:"service_region_source,omitempty"`
-	ServiceRegion string            `json:"service_region,omitempty"`
-	Evidence      string            `json:"evidence,omitempty"`
-	PartialLabel  string            `json:"partial_label,omitempty"`
+	Diagnostic    *diagnostics.Observation `json:"diagnostic,omitempty"`
+	Entries       []netinfo.Network        `json:"entrances,omitempty"`
+	Network       *netinfo.Network         `json:"network,omitempty"`
+	SiteRegion    string                   `json:"site_region,omitempty"`
+	RegionSource  string                   `json:"service_region_source,omitempty"`
+	ServiceRegion string                   `json:"service_region,omitempty"`
+	Evidence      string                   `json:"evidence,omitempty"`
+	PartialLabel  string                   `json:"partial_label,omitempty"`
 	// PayloadBytes counts only the upload request or download response body.
 	// It remains available when a partially transferred measurement fails.
 	PayloadBytes int64 `json:"payload_bytes,omitempty"`
@@ -199,9 +202,9 @@ type Measurement struct {
 	// when computing UnlockRelation (never an IP address).
 	ExitRegion string `json:"exit_region,omitempty"`
 	TaskID     string `json:"task_id"`
-	NodeID       string `json:"node_id"`
-	BackendID    string `json:"backend_id"`
-	ItemID       string `json:"item_id"`
+	NodeID     string `json:"node_id"`
+	BackendID  string `json:"backend_id"`
+	ItemID     string `json:"item_id"`
 
 	Kind         MetricKind        `json:"kind"`
 	Unit         Unit              `json:"unit"`

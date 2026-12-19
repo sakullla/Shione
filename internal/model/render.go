@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/tideecho/tideecho/internal/diagnostics"
 	"github.com/tideecho/tideecho/internal/netinfo"
 )
 
@@ -42,30 +43,31 @@ func NewPage(index, size, total int) Page {
 // MetricView is one renderable metric. DisplayValue is preformatted from the
 // stored value and unit; the renderer must not recompute statistics.
 type MetricView struct {
-	Entries       []netinfo.Network `json:"entrances,omitempty"`
-	Network       *netinfo.Network  `json:"network,omitempty"`
-	Summary       string            `json:"summary,omitempty"`
-	ItemID        string            `json:"item_id"`
-	BackendID     string            `json:"backend_id,omitempty"`
-	Label         string            `json:"label"`
-	Kind          MetricKind        `json:"kind"`
-	Unit          Unit              `json:"unit"`
-	Direction     Direction         `json:"direction"`
-	Status        MeasurementStatus `json:"status"`
-	HasValue      bool              `json:"has_value"`
-	Value         float64           `json:"value"`
-	DisplayValue  string            `json:"display_value"`
-	HasText       bool              `json:"has_text,omitempty"`
-	Text          string            `json:"text,omitempty"`
-	ServiceRegion string            `json:"service_region,omitempty"`
-	RegionSource  string            `json:"service_region_source,omitempty"`
-	SiteRegion    string            `json:"site_region,omitempty"`
-	Evidence      string            `json:"evidence,omitempty"`
-	UnlockLevel   string            `json:"unlock_level,omitempty"`
-	Reason        string            `json:"reason,omitempty"`
+	Diagnostic    *diagnostics.Observation `json:"diagnostic,omitempty"`
+	Entries       []netinfo.Network        `json:"entrances,omitempty"`
+	Network       *netinfo.Network         `json:"network,omitempty"`
+	Summary       string                   `json:"summary,omitempty"`
+	ItemID        string                   `json:"item_id"`
+	BackendID     string                   `json:"backend_id,omitempty"`
+	Label         string                   `json:"label"`
+	Kind          MetricKind               `json:"kind"`
+	Unit          Unit                     `json:"unit"`
+	Direction     Direction                `json:"direction"`
+	Status        MeasurementStatus        `json:"status"`
+	HasValue      bool                     `json:"has_value"`
+	Value         float64                  `json:"value"`
+	DisplayValue  string                   `json:"display_value"`
+	HasText       bool                     `json:"has_text,omitempty"`
+	Text          string                   `json:"text,omitempty"`
+	ServiceRegion string                   `json:"service_region,omitempty"`
+	RegionSource  string                   `json:"service_region_source,omitempty"`
+	SiteRegion    string                   `json:"site_region,omitempty"`
+	Evidence      string                   `json:"evidence,omitempty"`
+	UnlockLevel   string                   `json:"unlock_level,omitempty"`
+	Reason        string                   `json:"reason,omitempty"`
 	// Detail is the raw technical message behind Reason, kept for a
 	// collapsible "technical details" view. Empty when it equals Reason.
-	Detail       string       `json:"detail,omitempty"`
+	Detail         string       `json:"detail,omitempty"`
 	FailureOwner   FailureOwner `json:"failure_owner,omitempty"`
 	Stats          *Stats       `json:"stats,omitempty"`
 	Samples        []Sample     `json:"samples,omitempty"`

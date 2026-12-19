@@ -197,7 +197,20 @@ func TestLocalExecutorResolvesWithSubscriptionDNS(t *testing.T) {
 	}
 }
 
+// These tests exercise ordinary system resolution. Do not depend on the
+// host's DNS, which may synthesize Fake-IP answers even for reserved .test names.
+func fixtureSystemDNS(t *testing.T) {
+	t.Helper()
+	address, _ := startUDPDNS(t, map[string]string{"node-a.fixture.test": "198.51.100.21"})
+	old := net.DefaultResolver
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	}}
+	t.Cleanup(func() { net.DefaultResolver = old })
+}
+
 func TestLocalExecutorWithoutResolverIsUnchanged(t *testing.T) {
+	fixtureSystemDNS(t)
 	ns, _ := startUDPDNS(t, map[string]string{"edge-a.fixture.test": "198.51.100.21"})
 	rep := importFixture(t, ns)
 	paths := &recordingPathFactory{}
@@ -302,6 +315,7 @@ proxies:
 // A dns section whose nameservers are only "system" resolves like Mihomo: the
 // kernel resolves the node domain itself; nothing fails.
 func TestLocalExecutorSystemOnlyNameserverDoesNotFail(t *testing.T) {
+	fixtureSystemDNS(t)
 	rep := importer.New(importer.Options{}).Import(context.Background(), importer.Request{Kind: importer.KindAuto, Content: `
 dns:
   enable: true

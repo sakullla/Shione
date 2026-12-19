@@ -1883,6 +1883,9 @@ func (c *Controller) SaveRule(ctx context.Context, actorID string, in RuleInput)
 	} else if sortBy == "" && strings.TrimSpace(params.SortBy) != "" {
 		sortBy = strings.ToLower(strings.TrimSpace(params.SortBy))
 	}
+	if params.Diagnostic != "" {
+		return Rule{}, requestError(CodeInvalid, "choose diagnostics explicitly for each task")
+	}
 	if err = validateParams(params); err != nil {
 		return Rule{}, err
 	}
@@ -2012,6 +2015,28 @@ func (c *Controller) RetestWithOptions(ctx context.Context, actorID, taskID stri
 		return model.TaskStatus{}, err
 	}
 	params := rec.Params
+	if req.Diagnostic != "" {
+		if req.FailedOnly || len(rec.Nodes) == 0 {
+			return model.TaskStatus{}, requestError(CodeInvalid, "diagnostic needs a retained node snapshot")
+		}
+		params.Diagnostic = req.Diagnostic
+		params.DiagnosticRevision = ""
+		nodes := rec.Nodes
+		if req.NodeID != "" {
+			nodes = nil
+			for _, n := range rec.Nodes {
+				if n.InstanceID == req.NodeID {
+					nodes = []model.ProxyNode{n}
+					break
+				}
+			}
+			if len(nodes) == 0 {
+				return model.TaskStatus{}, requestError(CodeNotFound, "node not found")
+			}
+		}
+		inRef := rec.Task.Input
+		return c.submitDirectWithNodes(ctx, actorID, SubmitRequest{GroupID: rec.GroupID, PerNodeLimit: rec.PerNodeLimit, Input: rec.Input, Filter: rec.Task.Filter, Items: diagnosticItems(req.Diagnostic, rec.Task.Selection.Selected), Backends: rec.Task.Backends, Params: &params}, rec.Task.ID, false, nodes, &inRef, rec.Resolver)
+	}
 	submitReq := SubmitRequest{
 		GroupID:      rec.GroupID,
 		PerNodeLimit: rec.PerNodeLimit,

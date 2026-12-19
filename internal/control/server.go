@@ -103,6 +103,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/admin/backends/{id}/heartbeat", s.adminHeartbeat)
 	mux.HandleFunc("GET /v1/compat/reverse/{id}", s.koipyReverse)
 	mux.HandleFunc("GET /v1/compat/reverse/{id}/{path...}", s.koipyReverse)
+	mux.HandleFunc("GET /v1/admin/settings/diagnostics/{backend}", s.diagnosticSettings)
+	mux.HandleFunc("PUT /v1/admin/settings/diagnostics/{backend}", s.diagnosticSettings)
 	mux.HandleFunc("GET /v1/admin/settings", s.adminSettings)
 	mux.HandleFunc("PUT /v1/admin/settings/retention", s.adminSaveRetention)
 	mux.HandleFunc("POST /v1/admin/retention/purge", s.adminPurgeRetention)

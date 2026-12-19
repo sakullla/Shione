@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/tideecho/tideecho/internal/diagnostics"
 	"github.com/tideecho/tideecho/internal/model"
 )
 
@@ -56,6 +57,8 @@ func (t Target) ValidURL() bool {
 // Config configures an Engine for one backend. Node and Targets come from
 // the backend configuration; BackendID is stamped on every measurement.
 type Config struct {
+	Diagnostic       string
+	DiagnosticPolicy *diagnostics.Policy
 	// PayloadLimit bounds each direction for one node. A nil limit uses the
 	// backend target caps. A zero directional limit forbids that transfer.
 	PayloadLimit *model.PayloadBytes
@@ -322,7 +325,7 @@ func (e *Engine) RunNodeWithScriptRuns(ctx context.Context, path NodePath, batch
 		switch item.ID {
 		case ItemTCPPing, ItemHTTP:
 			latency.Go(func() { results[i] = run.runItem(ctx, item) })
-		case ItemEntryIP, ItemNodeEntry, ItemExitIP, ItemExitV4, ItemExitV6, ItemDNSRegion:
+		case ItemDiagnostic, ItemEntryIP, ItemNodeEntry, ItemExitIP, ItemExitV4, ItemExitV6, ItemDNSRegion:
 			probes.Go(func() { results[i] = run.runItem(ctx, item) })
 		default:
 			deferred = append(deferred, i)
@@ -330,6 +333,10 @@ func (e *Engine) RunNodeWithScriptRuns(ctx context.Context, path NodePath, batch
 	}
 	latency.Wait()
 	for _, i := range deferred {
+		if e.Config.Diagnostic == diagnostics.Loaded && (items[i].ID == ItemDownload || items[i].ID == ItemUpload) {
+			results[i] = run.runItem(ctx, items[i])
+			continue
+		}
 		probes.Go(func() { results[i] = run.runItem(ctx, items[i]) })
 	}
 	probes.Wait()
@@ -357,9 +364,10 @@ type run struct {
 	batch  Batch
 	start  time.Time
 
-	mu         sync.Mutex
-	records    map[string]*latencyRecord
-	scriptRuns []model.ScriptRun
+	mu              sync.Mutex
+	records         map[string]*latencyRecord
+	scriptRuns      []model.ScriptRun
+	httpObservation *diagnostics.Observation
 }
 
 func newRun(e *Engine, path NodePath, batch Batch) *run {
@@ -507,6 +515,9 @@ func (r *run) dispatch(ctx context.Context, item model.TestItem) model.Measureme
 		}
 		return r.runCustomProbe(ctx, item, probe)
 	}
+	if item.ID == ItemDiagnostic {
+		return r.routeDiagnostic(ctx, item)
+	}
 	handler := nativeHandlers[item.ID]
 	if handler == nil {
 		return fail(r.base(item), model.OwnerInput, "item is not implemented by this backend")
@@ -516,9 +527,18 @@ func (r *run) dispatch(ctx context.Context, item model.TestItem) model.Measureme
 		return fail(r.base(item), model.OwnerInput, "item is disabled on this backend")
 	}
 	m := handler(ctx, r, item)
+	mode := r.engine.Config.Diagnostic
+
+	if item.ID == ItemHTTP && mode == diagnostics.HTTP {
+		m.Diagnostic = r.httpObservation
+	}
+
 	if rec, ok := r.recordIfPresent(item.ID); ok {
 		if attempts, _ := rec.snapshot(); len(attempts) > 0 {
 			m.Samples = rec.samples()
+			if item.ID == ItemTCPPing && (mode == diagnostics.Stability || mode == diagnostics.Loaded) {
+				m.Diagnostic = &diagnostics.Observation{Mode: mode, Idle: distribution(attempts)}
+			}
 			if m.HasValue && m.Status == model.StatusSuccess {
 				stats := rec.stats()
 				m.Stats = &stats

@@ -518,7 +518,12 @@ func downloadWithTarget(ctx context.Context, r *run, item model.TestItem, target
 			outcomes[idx] = runDownloadWorker(ctx, reqCtx, r, &meteredClient, dlTransport, meter, reqURL, headers, maxBytes, duration, threads)
 		}(i)
 	}
+	stopObservation := r.watchLoad(reqCtx, meter)
 	wg.Wait()
+	if stopObservation != nil {
+		observation := stopObservation()
+		defer func() { measurement.Diagnostic = observation }()
+	}
 
 	if ctx.Err() != nil {
 		return transferError(r.base(item), ctx.Err(), model.DirectionDownload)
@@ -942,7 +947,12 @@ func uploadWithTarget(ctx context.Context, r *run, item model.TestItem, target *
 			outcomes[idx] = runUploadWorker(ctx, reqCtx, r, client, meter, target.URL, headers, duration, reqChunk)
 		}(i)
 	}
+	stopObservation := r.watchLoad(reqCtx, meter)
 	wg.Wait()
+	if stopObservation != nil {
+		observation := stopObservation()
+		defer func() { measurement.Diagnostic = observation }()
+	}
 
 	var (
 		cleanWorkers   int

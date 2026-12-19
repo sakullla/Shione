@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tideecho/tideecho/internal/diagnostics"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
 )
@@ -23,6 +24,8 @@ import (
 // Params are the per-task speed, timeout, concurrency and sort parameters
 // stored in the task snapshot. Zero fields fall back to defaults.
 type Params struct {
+	Diagnostic           string `json:"diagnostic,omitempty"`
+	DiagnosticRevision   string `json:"diagnostic_revision,omitempty"`
 	LatencySamples       int    `json:"latency_samples,omitempty"`
 	DownloadSeconds      int    `json:"download_seconds,omitempty"`
 	UploadSeconds        int    `json:"upload_seconds,omitempty"`
@@ -76,6 +79,9 @@ func (p Params) Normalized() Params {
 
 // Validate checks explicit parameter bounds (zero values mean "use default").
 func (p Params) Validate() error {
+	if !diagnostics.Valid(p.Diagnostic) {
+		return fmt.Errorf("unsupported diagnostic")
+	}
 	if p.DownloadThreads < 0 || p.DownloadThreads > engine.MaxSpeedThreads {
 		return fmt.Errorf("download_threads: must be between 0 and %d", engine.MaxSpeedThreads)
 	}
@@ -123,6 +129,7 @@ func (p Params) EngineConfig(cfg engine.Config) engine.Config {
 // snapshot; they can contain node credentials and must only travel to the
 // selected backend.
 type ExecRequest struct {
+	DiagnosticPolicy   *diagnostics.Policy   `json:"diagnostic_policy,omitempty"`
 	PerNodeLimit       *model.PayloadBytes   `json:"per_node_limit,omitempty"`
 	Deadline           time.Time             `json:"deadline,omitempty"`
 	TaskID             string                `json:"task_id"`
@@ -202,10 +209,11 @@ type AgentConfig struct {
 
 // Capabilities reports the execution guarantees available on a backend.
 type Capabilities struct {
-	JournalID    string `json:"journal_id,omitempty"`
-	Durable      bool   `json:"durable"`
-	Cancellation bool   `json:"cancellation"`
-	Metered      bool   `json:"metered"`
+	Diagnostics  *diagnostics.Capability `json:"diagnostics,omitempty"`
+	JournalID    string                  `json:"journal_id,omitempty"`
+	Durable      bool                    `json:"durable"`
+	Cancellation bool                    `json:"cancellation"`
+	Metered      bool                    `json:"metered"`
 	// SubscriptionDNS reports that the backend honors ExecRequest.Resolver.
 	// Older agents and workers omit it and resolve node servers with their
 	// own system DNS.

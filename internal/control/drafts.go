@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tideecho/tideecho/internal/diagnostics"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/importer"
 	"github.com/tideecho/tideecho/internal/model"
@@ -71,6 +72,7 @@ func (c *Controller) BootstrapAdministrator(ctx context.Context) (string, error)
 func (c *Controller) Preview(ctx context.Context, actor string, r PreviewRequest) (Preview, error) {
 	return c.savePreview(ctx, actor, r, "", "")
 }
+
 func (c *Controller) savePreview(ctx context.Context, actor string, r PreviewRequest, rule, retry string) (Preview, error) {
 	actor, g, err := c.scopeActor(ctx, actor, r.GroupID, false)
 	if err != nil {
@@ -132,9 +134,16 @@ func (c *Controller) savePreview(ctx context.Context, actor string, r PreviewReq
 	}
 	return publicPreview(d.Preview), err
 }
+
 func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *draftSnapshot) error {
 	r := d.Request
 	p := &d.Preview
+	if r.Params != nil && r.Params.Diagnostic != "" {
+		r.Items = diagnosticItems(r.Params.Diagnostic, r.Items)
+		if len(r.Backends) == 0 {
+			return requestError(CodeInvalid, "select a diagnostic backend")
+		}
+	}
 	admin := c.actorIsAdmin(ctx, actor)
 	ids := r.Backends
 	if len(ids) == 0 && r.GroupID != "" {
@@ -165,6 +174,15 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 	if err != nil {
 		return err
 	}
+	if r.Params != nil && diagnostics.Route(r.Params.Diagnostic) {
+		item := model.TestItem{ID: engine.ItemDiagnostic, Label: "MTR", Enabled: true, Kind: model.MetricTopology, Unit: model.UnitText, Category: engine.CategoryTopology}
+		if strings.HasPrefix(r.Params.Diagnostic, "trace_") {
+			item.Label = "Traceroute"
+		}
+		p.Selection.Offered = []model.TestItem{item}
+		p.Selection.Selected = []string{engine.ItemDiagnostic}
+		p.Unavailable = nil
+	}
 	p.BackendItems = make(map[string]map[string]string, len(p.Backends))
 	for _, backend := range p.Backends {
 		items := make(map[string]string, len(p.Selection.Offered))
@@ -181,7 +199,9 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 		for _, item := range p.Selection.Offered {
 			status := "unavailable"
 			if item.Enabled && backend.State != model.BackendOffline {
-				if decidesRemotely {
+				if item.ID == engine.ItemDiagnostic {
+					status = "available"
+				} else if decidesRemotely {
 					status = "unknown"
 				} else if offered, ok := local.Item(item.ID); ok && offered.Enabled {
 					status = "available"
@@ -360,7 +380,7 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 				avail, known = c.backendItemAvailability([]string{b.ID})
 			}
 			for _, itemID := range p.Selection.Selected {
-				if b.Kind != model.BackendRemote && known {
+				if b.Kind != model.BackendRemote && known && itemID != engine.ItemDiagnostic {
 					if it, ok := avail[itemID]; !ok || !it.Enabled {
 						unsupported = append(unsupported, itemID)
 					}
@@ -382,7 +402,7 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 		}
 		resolverActive := d.Resolver.Active() && len(d.Nodes) > 0
 		multiThreadActive := speedConfigurable(b.Kind) && frozen != nil && ((cap.DownloadBytes > 0 && frozen.DownloadThreads > 1) || (cap.UploadBytes > 0 && frozen.UploadThreads > 1))
-		if transfer || resolverActive {
+		if transfer || resolverActive || p.Params.Diagnostic != "" {
 			exec, release, e := c.acquire(b)
 			if e == nil {
 				defer release()
@@ -391,6 +411,18 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 			caps := worker.Capabilities{}
 			if ok && e == nil {
 				caps, e = c.backendCapabilities(ctx, b, m)
+			}
+			if mode := p.Params.Diagnostic; mode != "" {
+				policy, present := c.diagnosticPolicy(ctx, id)
+				if !present || e != nil || caps.Diagnostics == nil || !caps.Diagnostics.Available {
+					return requestError(CodeInvalid, "diagnostics unavailable on selected backend")
+				}
+				if err := validateDiagnostic(policy, *caps.Diagnostics, mode, d.Nodes, p.Selection.Selected); err != nil {
+					return err
+				}
+				if err := json.NewEncoder(digest).Encode(policy); err != nil {
+					return err
+				}
 			}
 			// Only a backend that answered can be called outdated; an
 			// unreachable one is reported by dispatch instead.
@@ -416,6 +448,9 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 				}
 			}
 		}
+	}
+	if p.Params.Diagnostic != "" {
+		p.Params.DiagnosticRevision = c.diagnosticRevision(ctx, r.Backends)
 	}
 	if err = json.NewEncoder(digest).Encode(p.Selection); err != nil {
 		return err
@@ -450,6 +485,7 @@ func (c *Controller) materialize(ctx context.Context, actor string, g Group, d *
 	d.Stamp = hex.EncodeToString(digest.Sum(nil))
 	return nil
 }
+
 func (c *Controller) storeDraft(ctx context.Context, actor string, d *draftSnapshot, previous int) error {
 	raw, err := json.Marshal(d)
 	if err != nil {
@@ -473,6 +509,7 @@ func (c *Controller) storeDraft(ctx context.Context, actor string, d *draftSnaps
 	}
 	return err
 }
+
 func (c *Controller) loadDraft(ctx context.Context, actor, id string) (draftSnapshot, string, error) {
 	var d draftSnapshot
 	var data, task string
@@ -486,6 +523,7 @@ func (c *Controller) loadDraft(ctx context.Context, actor, id string) (draftSnap
 	err = json.Unmarshal([]byte(data), &d)
 	return d, task, err
 }
+
 func (c *Controller) Draft(ctx context.Context, actor, id string) (Preview, error) {
 	if validTelegramID(actor) {
 		var e error

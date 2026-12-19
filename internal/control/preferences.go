@@ -375,6 +375,8 @@ func (c *Controller) SaveUserPreferences(ctx context.Context, actor string, in U
 	if err := in.LastFilter.Validate(); err != nil {
 		return UserPreferences{}, requestError(CodeInvalid, "invalid filter: %s", err.Error())
 	}
+	in.LastParams.Diagnostic = ""
+	in.LastParams.DiagnosticRevision = ""
 	if err := validateParams(in.LastParams); err != nil {
 		return UserPreferences{}, err
 	}
@@ -916,6 +918,15 @@ func (c *Controller) buildCatalog(ctx context.Context, actor, groupID string, ba
 	defaultItems, defaultItemsSource := resolveDefaultItems(groupID, g, prefs, rules, items, quickPresets)
 	backendState := catalogBackendState(groupID, g, selectionMode != BackendSelectionNone)
 
+	for i, b := range visibleBackends {
+		if policy, present := c.diagnosticPolicy(ctx, b.ID); present {
+			caps, err := c.diagnosticCaps(ctx, b.ID)
+			if err == nil && caps.Available {
+				o := policy.Offer(caps)
+				visibleBackends[i].Diagnostics = &o
+			}
+		}
+	}
 	return CatalogView{
 		GroupID:               groupID,
 		Backends:              visibleBackends,

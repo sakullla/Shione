@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tideecho/tideecho/internal/buildinfo"
+	"github.com/tideecho/tideecho/internal/diagnostics"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
 )
@@ -82,8 +83,10 @@ func (a *localAttempt) snapshotLocked() ExecStatus {
 	return status
 }
 
-func (e *LocalExecutor) Capabilities(context.Context) (Capabilities, error) {
+func (e *LocalExecutor) Capabilities(ctx context.Context) (Capabilities, error) {
+	diag := diagnostics.Capabilities(ctx)
 	caps := Capabilities{
+		Diagnostics:      &diag,
 		Durable:          e.journal != nil,
 		Cancellation:     true,
 		Metered:          true,

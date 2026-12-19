@@ -487,6 +487,9 @@ func maskMeasurementsStrict(list []model.Measurement) []model.Measurement {
 	copy(out, list)
 	for i := range out {
 		m := &out[i]
+		if m.Diagnostic != nil {
+			m.Diagnostic = m.Diagnostic.Public()
+		}
 		if m.Network != nil {
 			masked := maskNetworkStrict(*m.Network)
 			m.Network = &masked

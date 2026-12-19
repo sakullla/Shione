@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/tideecho/tideecho/internal/diagnostics"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/importer"
 	"github.com/tideecho/tideecho/internal/model"
@@ -172,13 +173,14 @@ func (in *BackendInput) UnmarshalJSON(data []byte) error {
 
 // BackendView is the public backend state returned to users and administrators.
 type BackendView struct {
-	ID       string              `json:"id"`
-	Name     string              `json:"name"`
-	Kind     model.BackendKind   `json:"kind"`
-	State    model.BackendState  `json:"state"`
-	Kernel   model.KernelVersion `json:"kernel"`
-	LastSeen time.Time           `json:"last_seen"`
-	Failure  *model.Failure      `json:"failure,omitempty"`
+	Diagnostics *diagnostics.Offer  `json:"diagnostics,omitempty"`
+	ID          string              `json:"id"`
+	Name        string              `json:"name"`
+	Kind        model.BackendKind   `json:"kind"`
+	State       model.BackendState  `json:"state"`
+	Kernel      model.KernelVersion `json:"kernel"`
+	LastSeen    time.Time           `json:"last_seen"`
+	Failure     *model.Failure      `json:"failure,omitempty"`
 	// Version and Platform are the agent-reported build and OS/arch.
 	Version  string `json:"version,omitempty"`
 	Platform string `json:"platform,omitempty"`
@@ -395,7 +397,9 @@ type ConcurrencyLimitExceeded struct {
 
 // RetestRequest optionally scopes a task retest to only previously failed nodes.
 type RetestRequest struct {
-	FailedOnly bool `json:"failed_only,omitempty"`
+	Diagnostic string `json:"diagnostic,omitempty"`
+	NodeID     string `json:"node_id,omitempty"`
+	FailedOnly bool   `json:"failed_only,omitempty"`
 }
 
 // RuleSubmitRequest executes a saved rule with an input and optional per-run
@@ -479,10 +483,10 @@ type BackendRun struct {
 // record shared with the report renderer) and adds per-backend states and the
 // script audit trail. Credentials are never part of this value.
 type TaskResult struct {
-	StartedAt *time.Time        `json:"started_at,omitempty"`
-	NodeKeys  map[string]string `json:"node_keys,omitempty"`
-	ActorID   string            `json:"actor_id"`
-	CreatedAt time.Time         `json:"created_at"`
+	StartedAt      *time.Time        `json:"started_at,omitempty"`
+	NodeKeys       map[string]string `json:"node_keys,omitempty"`
+	ActorID        string            `json:"actor_id"`
+	CreatedAt      time.Time         `json:"created_at"`
 	GroupID        string            `json:"group_id,omitempty"`
 	Ephemeral      bool              `json:"ephemeral,omitempty"`
 	ExpiresAt      *time.Time        `json:"expires_at,omitempty"`

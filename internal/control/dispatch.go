@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tideecho/tideecho/internal/diagnostics"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/importer"
 	"github.com/tideecho/tideecho/internal/model"
@@ -112,6 +113,7 @@ func (c *Controller) Cancel(ctx context.Context, actor, id string) (model.TaskSt
 	}
 	return c.Status(ctx, actor, id)
 }
+
 func (c *Controller) cancelState(ctx context.Context, id string) error {
 	tx, err := c.store.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -308,6 +310,7 @@ func (c *Controller) DispatchTask(ctx context.Context, id string) error {
 	c.publishTaskStatus(ctx, id)
 	return errors.Join(append(all, aggErr)...)
 }
+
 func (c *Controller) initPipelineSignals(taskID string, backends []string) map[string]chan struct{} {
 	sigs := make(map[string]chan struct{}, len(backends))
 	for _, bid := range backends {
@@ -362,6 +365,7 @@ func (c *Controller) skip(ctx context.Context, id, bid, code, msg string, owner 
 	_, err = c.store.db.ExecContext(ctx, "UPDATE task_backends SET state=?,failure_json=?,updated_at=? WHERE task_id=? AND backend_id=? AND state=?", state, string(data), c.now().UnixNano(), id, bid, RunPending)
 	return err
 }
+
 func (c *Controller) markUncertain(ctx context.Context, id, bid string) error {
 	tx, err := c.store.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -706,6 +710,7 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 	journal := ""
 	resolverHonored := false
 	multiThreadHonored := false
+	var diagCaps diagnostics.Capability
 	canManage := false
 	isMetered := false
 	isDurable := false
@@ -729,6 +734,9 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 		}
 		resolverHonored = caps.SubscriptionDNS
 		multiThreadHonored = caps.MultiThreadSpeed
+		if caps.Diagnostics != nil {
+			diagCaps = *caps.Diagnostics
+		}
 		if e != nil {
 			if !pending {
 				return c.markUncertain(ctx, id, bid)
@@ -833,6 +841,13 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 		PerNodeLimit: limit, Deadline: time.Now().Add(c.cfg.TaskTimeout), MaxConcurrentNodes: maxConcurrent,
 		Resolver: rec.Resolver,
 	}
+	if mode := req.Params.Diagnostic; mode != "" {
+		policy, present := c.diagnosticPolicy(ctx, bid)
+		if !present || !diagCaps.Available || validateDiagnostic(policy, diagCaps, mode, req.Nodes, req.Selection.Selected) != nil || !c.sameDiagnosticPolicies(ctx, rec.Task.Backends, req.Params.DiagnosticRevision) {
+			return c.skip(ctx, id, bid, "diagnostic_denied", "diagnostic policy or capability changed", model.OwnerBackend, RunFailed)
+		}
+		req.DiagnosticPolicy = &policy
+	}
 	ok, err := c.claim(ctx, rec.Task.UserID, group, req, journal, run, unmetered)
 	if err != nil || !ok {
 		return err
@@ -882,6 +897,7 @@ func (c *Controller) dispatchBackendOnce(ctx context.Context, rec *taskRecord, g
 	_, err = c.ApplyReceipt(ctx, receiptFromResult(result, id, bid, attempt))
 	return err
 }
+
 func (c *Controller) replayDispatch(ctx context.Context, m worker.ManagedExecutor, rec *taskRecord, run BackendRun, prior durableDispatch) error {
 	if len(prior.request) == 0 {
 		return nil
@@ -970,6 +986,7 @@ func (c *Controller) monitor(ctx context.Context, m worker.ManagedExecutor, id, 
 		}
 	}
 }
+
 func (c *Controller) observe(ctx context.Context, id, bid string, attempt int, st worker.ExecStatus, durable bool) (bool, error) {
 	terminal := st.State == worker.ExecCompleted || st.State == worker.ExecCanceled || st.State == worker.ExecFailed
 	interrupted := st.State == worker.ExecInterrupted || st.State == worker.ExecUnknown

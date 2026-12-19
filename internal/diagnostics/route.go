@@ -1,0 +1,209 @@
+package diagnostics
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"net/netip"
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const maxReport = 1 << 20
+
+// Run never passes a hostname to the program. Validate and use the same
+// literal address, so DNS changes cannot change a diagnostic's destination.
+func Run(ctx context.Context, p Policy, mode, server string, candidates []string) *Observation {
+	out := &Observation{Mode: mode}
+	if strings.HasPrefix(mode, "trace_") {
+		p.Rounds = 1
+	}
+	ip, candidate, authorized := authorize(ctx, p, server, candidates)
+	if WantsEntry(mode) {
+		seg := base(p, "entry", "backend", "node")
+
+		seg.Candidate = candidate
+		if authorized {
+			seg.Target = fmt.Sprintf("entry_%d", slices.Index(p.Entries, ip.String())+1)
+		}
+		if !authorized {
+			seg.State = "unauthorized_entry"
+		} else {
+			seg = measure(ctx, p, ip, seg)
+		}
+		out.Segments = append(out.Segments, seg)
+	}
+	if WantsExit(mode) {
+		seg := base(p, "exit", "probe", p.Target)
+		if !authorized {
+			seg.State = "unauthorized_entry"
+		} else if ctx.Err() == nil {
+			seg = remote(ctx, p, seg)
+		} else {
+			seg.State = "canceled"
+		}
+		out.Segments = append(out.Segments, seg)
+	}
+	return out
+}
+
+func base(p Policy, side, origin, target string) Segment {
+	return Segment{Side: side, Origin: origin, Target: target, Family: p.Family, Protocol: p.Protocol, Port: p.Port, Rounds: p.Rounds, State: "unavailable", Started: time.Now().Unix()}
+}
+
+func authorize(ctx context.Context, p Policy, server string, ips []string) (netip.Addr, bool, bool) {
+	if p.Validate() != nil || ctx.Err() != nil {
+		return netip.Addr{}, false, false
+	}
+	host := strings.Trim(server, "[]")
+	if ip, e := netip.ParseAddr(host); e == nil {
+		return ip, false, slices.Contains(p.Entries, ip.String())
+	}
+	if len(ips) == 0 {
+		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		addrs, e := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		if e != nil {
+			return netip.Addr{}, true, false
+		}
+		for _, a := range addrs {
+			ips = append(ips, a.Unmap().String())
+		}
+	}
+	for _, s := range ips {
+		if slices.Contains(p.Entries, s) {
+			ip, err := netip.ParseAddr(s)
+			return ip, true, err == nil
+		}
+	}
+	return netip.Addr{}, true, false
+}
+
+func measure(ctx context.Context, p Policy, ip netip.Addr, s Segment) Segment {
+	if p.Validate() != nil || !allowed(ip, p.Family) {
+		s.State = "unauthorized_target"
+		return s
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(p.Timeout)*time.Second)
+	defer cancel()
+	args := []string{"--json", "--no-dns", "--report-cycles", strconv.Itoa(p.Rounds), "--max-ttl", strconv.Itoa(p.Hops), "-" + strconv.Itoa(p.Family), "--order", "LSRNBAWV"}
+	if p.Protocol != "icmp" {
+		args = append(args, "--"+p.Protocol, "--port", strconv.Itoa(p.Port))
+	}
+	args = append(args, ip.String())
+	cmd := exec.CommandContext(ctx, "mtr", args...)
+	cmd.WaitDelay = time.Second
+	cmd.Env = toolEnv()
+	var messages boundedLog
+	cmd.Stderr = &messages
+	pipe, e := cmd.StdoutPipe()
+	if e != nil || cmd.Start() != nil {
+		s.State = "mtr_unavailable"
+		return s
+	}
+	data, err := io.ReadAll(io.LimitReader(pipe, maxReport+1))
+	if err != nil || len(data) > maxReport {
+		cancel()
+	}
+	wait := cmd.Wait()
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		s.State = "timeout"
+	case ctx.Err() != nil:
+		s.State = "canceled"
+	case wait != nil:
+		s.State = "mtr_failed"
+		detail := strings.ToLower(string(messages))
+		if strings.Contains(detail, "permission") || strings.Contains(detail, "permitted") || strings.Contains(detail, "raw socket") {
+			s.State = "permission_denied"
+		} else if strings.Contains(detail, "json") {
+			s.State = "json_unavailable"
+		}
+	default:
+		if decodeReport(data, ip, &s, p.Hops) != nil {
+			s.State = "invalid_report"
+			s.Hops = nil
+			s.Destination = nil
+		}
+	}
+	return s
+}
+
+// Keep a bounded diagnostic hint for classification only. Never forward tool output.
+type boundedLog []byte
+
+func (b *boundedLog) Write(data []byte) (int, error) {
+	n := min(len(data), 4096-len(*b))
+	*b = append(*b, data[:n]...)
+	return len(data), nil
+}
+
+type hub struct {
+	Number   int      `json:"count"`
+	Host     string   `json:"host"`
+	Sent     int      `json:"Snt"`
+	Received *int     `json:"Rcv"`
+	Loss     *float64 `json:"Loss%"`
+	Last     *float64 `json:"Last"`
+	Avg      *float64 `json:"Avg"`
+	Best     *float64 `json:"Best"`
+	Worst    *float64 `json:"Wrst"`
+	StdDev   *float64 `json:"StDev"`
+}
+
+func decodeReport(data []byte, target netip.Addr, s *Segment, limit int) error {
+	var wire struct {
+		Report struct {
+			Hubs []hub `json:"hubs"`
+		} `json:"report"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	if len(wire.Report.Hubs) == 0 || len(wire.Report.Hubs) > limit*8 {
+		return errors.New("invalid hop count")
+	}
+	aliases := map[netip.Addr]string{}
+	s.State = "no_destination_reply"
+	for _, h := range wire.Report.Hubs {
+		if h.Number < 1 || h.Number > limit || h.Sent < 0 || h.Sent > s.Rounds || h.Loss != nil && (*h.Loss < 0 || *h.Loss > 100) {
+			return errors.New("invalid hop")
+		}
+		hop := Hop{Number: h.Number, Sent: h.Sent, Received: h.Received, Loss: h.Loss}
+		if hop.Sent == 0 {
+			hop.Loss = nil
+			hop.Received = nil
+		}
+		if hop.Received == nil && hop.Loss != nil {
+			n := int(math.Round(float64(hop.Sent) * (1 - *hop.Loss/100)))
+			hop.Received = &n
+		}
+		if hop.Received != nil {
+			if *hop.Received < 0 || *hop.Received > hop.Sent {
+				return errors.New("invalid received count")
+			}
+			pct := 100 * float64(hop.Sent-*hop.Received) / float64(hop.Sent)
+			hop.Loss = &pct
+		}
+		if ip, e := netip.ParseAddr(h.Host); e == nil && hop.Sent > 0 && (hop.Received == nil || *hop.Received > 0) {
+			if aliases[ip] == "" {
+				aliases[ip] = fmt.Sprintf("H%d", len(aliases)+1)
+			}
+			hop.Responders = []string{aliases[ip]}
+			hop.Last, hop.Avg, hop.Best, hop.Worst, hop.StdDev = h.Last, h.Avg, h.Best, h.Worst, h.StdDev
+			if ip == target {
+				s.State = "reached"
+				s.Destination = &hop
+			}
+		}
+		s.Hops = append(s.Hops, hop)
+	}
+	return nil
+}

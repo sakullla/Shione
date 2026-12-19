@@ -247,7 +247,15 @@ func httpLatencyItem(ctx context.Context, r *run, item model.TestItem) model.Mea
 	var firstErr error
 	for i := 0; i < samples; i++ {
 		begin := r.engine.Config.Clock.Now()
-		result := r.fetch(ctx, FetchRequest{URL: target.URL, MaxBytes: 64 << 10, Timeout: r.engine.Config.SingleTimeout})
+		requestCtx := ctx
+		var finish func()
+		if i == 0 && r.engine.Config.Diagnostic == "http_timing" {
+			requestCtx, finish = traceHTTP(ctx, r)
+		}
+		result := r.fetch(requestCtx, FetchRequest{URL: target.URL, MaxBytes: 64 << 10, Timeout: r.engine.Config.SingleTimeout})
+		if finish != nil {
+			finish()
+		}
 		ms := float64(result.Duration) / float64(time.Millisecond)
 		offset := begin.Sub(r.start)
 		switch {

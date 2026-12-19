@@ -151,6 +151,10 @@ func (e *LocalExecutor) execute(ctx context.Context, req ExecRequest, progress *
 		return result
 	}
 
+	if req.Params.Diagnostic != "" && (req.DiagnosticPolicy == nil || req.DiagnosticPolicy.Validate() != nil || len(req.Nodes) > req.DiagnosticPolicy.MaxNodes || req.Params.Validate() != nil) {
+		result.Failure = backendFailure(req, "diagnostic_denied", "diagnostic policy unavailable")
+		return result
+	}
 	concurrency := req.MaxConcurrentNodes
 	if concurrency <= 0 {
 		concurrency = progress.maxNodes
@@ -163,6 +167,9 @@ func (e *LocalExecutor) execute(ctx context.Context, req ExecRequest, progress *
 	if concurrency <= 0 {
 		concurrency = 1
 	}
+	if req.Params.Diagnostic != "" {
+		concurrency = min(concurrency, req.DiagnosticPolicy.Parallel)
+	}
 	if concurrency > len(req.Nodes) {
 		concurrency = len(req.Nodes)
 	}
@@ -172,6 +179,7 @@ func (e *LocalExecutor) execute(ctx context.Context, req ExecRequest, progress *
 	servers, serversErr := engine.NewServerResolver(req.Resolver)
 
 	cfg := engine.Config{
+		Diagnostic: req.Params.Diagnostic, DiagnosticPolicy: req.DiagnosticPolicy,
 		PayloadLimit: req.PerNodeLimit,
 		PayloadRead:  progress.recordBytes,
 		Measured:     progress.recordMeasurement,
