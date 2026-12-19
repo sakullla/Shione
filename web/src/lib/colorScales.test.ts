@@ -719,3 +719,33 @@ describe("mergeReportPreferences (Go ReportPreferences.Merge parity)", () => {
     assert.equal(base.latency_thresholds[0], 50);
   });
 });
+
+describe("ThemeChrome semantic unlock & accent tokens (Go theme.go parity)", () => {
+  it("provides WCAG AA (>=4.5:1) distinct unlock badges (native ok, DNS?, partial, restricted, bad) and brand accents across all 4 themes", () => {
+    for (const theme of REPORT_THEMES) {
+      const { chrome } = resolveColorScales({ theme, style: "modern" });
+      assert.match(chrome.accent, /^#[0-9A-F]{6}$/);
+      assert.match(chrome.accent2, /^#[0-9A-F]{6}$/);
+      assert.match(chrome.rule, /^#[0-9A-F]{6}$/);
+      assert.match(chrome.plotBg, /^#[0-9A-F]{6}$/);
+
+      const badges = [
+        { name: "ok", bg: chrome.okBg, fg: chrome.okFg, border: chrome.okBorder },
+        { name: "dns", bg: chrome.dnsBg, fg: chrome.dnsFg, border: chrome.dnsBorder },
+        { name: "warn", bg: chrome.warnBg, fg: chrome.warnFg, border: chrome.warnBorder },
+        { name: "restricted", bg: chrome.restrictedBg, fg: chrome.restrictedFg, border: chrome.restrictedBorder },
+        { name: "bad", bg: chrome.badBg, fg: chrome.badFg, border: chrome.badBorder },
+      ];
+      const bgSet = new Set<string>();
+      for (const b of badges) {
+        assert.match(b.border, /^#[0-9A-F]{6}$/);
+        const crBg = wcagContrastRatio(b.fg, b.bg);
+        assert.ok(crBg >= 4.5, `${theme} ${b.name} fg/bg CR=${crBg.toFixed(2)} < 4.5`);
+        const crSurface = wcagContrastRatio(b.fg, chrome.surface);
+        assert.ok(crSurface >= 4.5, `${theme} ${b.name} fg/surface CR=${crSurface.toFixed(2)} < 4.5`);
+        bgSet.add(b.bg);
+      }
+      assert.equal(bgSet.size, badges.length, `${theme} unlock badge backgrounds must all be distinct`);
+    }
+  });
+});

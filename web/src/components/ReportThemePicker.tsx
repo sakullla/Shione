@@ -138,24 +138,30 @@ export function ReportThemePicker({
               }}
             >
               <div
-                className="h-[3px] w-full"
+                className="flex items-center justify-between gap-1 border-b px-1.5 py-1"
                 style={{
-                  background: `linear-gradient(90deg, ${item.ribbonFrom}, ${item.ribbonTo})`,
+                  backgroundColor: item.surface,
+                  borderColor: item.border,
                 }}
-              />
-              <div className="space-y-1.5 p-1.5">
-                <div className="flex items-center justify-between gap-1">
+              >
+                <div className="flex items-center gap-1">
                   <span
-                    className="h-1.5 w-10 rounded-full opacity-85"
+                    className="h-2.5 w-[2.5px] shrink-0 rounded-full"
+                    style={{ backgroundColor: item.accent }}
+                  />
+                  <span
+                    className="h-1.5 w-9 rounded-full opacity-85"
                     style={{ backgroundColor: item.ink }}
                   />
-                  <span
-                    className="h-1.5 w-4 rounded-full"
-                    style={{ backgroundColor: item.ok }}
-                  />
                 </div>
+                <span
+                  className="h-1.5 w-3.5 rounded-full"
+                  style={{ backgroundColor: item.ok }}
+                />
+              </div>
+              <div className="px-1.5 py-1">
                 <div
-                  className="flex items-center justify-between gap-1 rounded-md border px-1.5 py-0.5"
+                  className="flex items-center justify-between gap-1 rounded-md border px-1.5 py-1"
                   style={{
                     backgroundColor: item.surface,
                     borderColor: item.border,

@@ -298,9 +298,11 @@ const UNLOCK_DOT_TONE: Record<Tone, string> = {
 function UnlockBadgeChip({
   label,
   measurement,
+  colorScales,
 }: {
   label: string;
   measurement?: Measurement | null;
+  colorScales: ResolvedColorScales;
 }) {
   const cell = formatMetricCell(measurement);
   const titleText = [label, cell.text, cell.sub || readableReason(measurement)]
@@ -317,15 +319,47 @@ function UnlockBadgeChip({
         : cell.text;
 
   const flagCode = parseFlagCode(region);
+  const chrome = colorScales.chrome;
+  const isDNSUnlock =
+    measurement?.kind === "service" &&
+    measurement.status === "success" &&
+    measurement.unlock_relation === "cross_region";
+  const isServiceRestricted =
+    measurement?.kind === "service" && measurement.status === "restricted";
+
+  const customPillStyle = isDNSUnlock
+    ? {
+        backgroundColor: chrome.dnsBg,
+        borderColor: chrome.dnsBorder,
+        color: chrome.dnsFg,
+      }
+    : isServiceRestricted
+      ? {
+          backgroundColor: chrome.restrictedBg,
+          borderColor: chrome.restrictedBorder,
+          color: chrome.restrictedFg,
+        }
+      : undefined;
+  const customDotColor = isDNSUnlock
+    ? chrome.accent2
+    : isServiceRestricted
+      ? chrome.restricted
+      : undefined;
 
   return (
     <span
       title={titleText}
-      className={`inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-tight ${UNLOCK_BADGE_TONE[cell.tone]}`}
+      className={`inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-tight ${
+        customPillStyle ? "" : UNLOCK_BADGE_TONE[cell.tone]
+      }`}
+      style={customPillStyle}
     >
       <span
         aria-hidden="true"
-        className={`h-1.5 w-1.5 shrink-0 rounded-full ${UNLOCK_DOT_TONE[cell.tone]}`}
+        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+          customDotColor ? "" : UNLOCK_DOT_TONE[cell.tone]
+        }`}
+        style={customDotColor ? { backgroundColor: customDotColor } : undefined}
       />
       <span className="truncate font-semibold">{label}</span>
       {flagCode && <FlagSprite code={flagCode} size="xs" />}
@@ -333,7 +367,19 @@ function UnlockBadgeChip({
         <span className="shrink-0 opacity-85">{suffix}</span>
       )}
       {cell.badge && (
-        <span className="rounded-full bg-[var(--surface)]/80 px-1 font-mono text-[9px] font-bold">
+        <span
+          className={`rounded-full px-1 font-mono text-[9px] font-bold ${
+            isDNSUnlock ? "" : "bg-[var(--surface)]/80"
+          }`}
+          style={
+            isDNSUnlock
+              ? {
+                  backgroundColor: `color-mix(in srgb, ${chrome.dnsBorder} 35%, ${chrome.dnsBg})`,
+                  color: chrome.dnsFg,
+                }
+              : undefined
+          }
+        >
           {cell.badge}
         </span>
       )}
@@ -1168,6 +1214,7 @@ export function NodeResultsTable({
                                     key={itemId}
                                     label={label}
                                     measurement={meas}
+                                    colorScales={effectiveColorScales}
                                   />
                                 );
                               })}

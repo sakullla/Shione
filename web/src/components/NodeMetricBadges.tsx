@@ -546,12 +546,48 @@ export function MetricCellView({
       measurement.kind === "service"
         ? parseFlagCode(measurement.service_region)
         : null;
+    const scales = effectiveScales(colorScales);
+    const chrome = scales.chrome;
+    const isDNSUnlock =
+      measurement.kind === "service" &&
+      measurement.status === "success" &&
+      measurement.unlock_relation === "cross_region";
+    const isServiceRestricted =
+      measurement.kind === "service" && measurement.status === "restricted";
+
+    const customPillStyle = isDNSUnlock
+      ? {
+          backgroundColor: chrome.dnsBg,
+          borderColor: chrome.dnsBorder,
+          color: chrome.dnsFg,
+        }
+      : isServiceRestricted
+        ? {
+            backgroundColor: chrome.restrictedBg,
+            borderColor: chrome.restrictedBorder,
+            color: chrome.restrictedFg,
+          }
+        : undefined;
+    const customDotColor = isDNSUnlock
+      ? chrome.accent2
+      : isServiceRestricted
+        ? chrome.restricted
+        : undefined;
+
     return (
       <span
         title={titleText}
-        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium leading-snug ${TONE_PILL[cell.tone]}`}
+        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium leading-snug ${
+          customPillStyle ? "" : TONE_PILL[cell.tone]
+        }`}
+        style={customPillStyle}
       >
-        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT[cell.tone]}`} />
+        <span
+          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+            customDotColor ? "" : TONE_DOT[cell.tone]
+          }`}
+          style={customDotColor ? { backgroundColor: customDotColor } : undefined}
+        />
         {svcFlagCode && <FlagSprite code={svcFlagCode} size="xs" />}
         <span className="truncate">
           <FlagText text={cell.text} size="xs" />
@@ -559,10 +595,20 @@ export function MetricCellView({
         {cell.badge && (
           <span
             className={`rounded-full px-1.5 py-px font-mono text-[9px] font-semibold ${
-              cell.badgeTone === "warn"
-                ? "bg-[var(--warn-soft)] text-[var(--warn)]"
-                : "bg-[var(--surface)]/85 text-[var(--muted)]"
+              isDNSUnlock
+                ? ""
+                : cell.badgeTone === "warn"
+                  ? "bg-[var(--warn-soft)] text-[var(--warn)]"
+                  : "bg-[var(--surface)]/85 text-[var(--muted)]"
             }`}
+            style={
+              isDNSUnlock
+                ? {
+                    backgroundColor: `color-mix(in srgb, ${chrome.dnsBorder} 35%, ${chrome.dnsBg})`,
+                    color: chrome.dnsFg,
+                  }
+                : undefined
+            }
           >
             {cell.badge}
           </span>

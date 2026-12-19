@@ -201,6 +201,18 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
   }
   if (refMax <= 0) refMax = 1;
 
+  // Calibrated area gradient opacities aligned with internal/report/speed_series.go
+  const isClassicStyle = scales.style === "classic";
+  const isMinimalStyle = scales.style === "minimal";
+  const baseTopOpacity = isClassicStyle ? 0.58 : isMinimalStyle ? 0.26 : 0.36;
+  const baseBotOpacity = isClassicStyle ? 0.22 : isMinimalStyle ? 0.03 : 0.05;
+  const fillTopOpacity = scales.chrome.dark
+    ? Math.min(0.72, baseTopOpacity + 0.08)
+    : baseTopOpacity;
+  const fillBotOpacity = scales.chrome.dark
+    ? Math.min(0.32, baseBotOpacity + 0.04)
+    : baseBotOpacity;
+
   // Flat 0- or 1-sample -> proportional smooth horizon waveform.
   if (data.kind === "flat") {
     const pt = data.points[0];
@@ -241,8 +253,12 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
         >
           <defs>
             <linearGradient id={fillId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={barColor} stopOpacity={isHovered ? 0.56 : 0.44} />
-              <stop offset="100%" stopColor={barColor} stopOpacity={0.08} />
+              <stop
+                offset="0%"
+                stopColor={barColor}
+                stopOpacity={isHovered ? Math.min(0.75, fillTopOpacity + 0.12) : fillTopOpacity}
+              />
+              <stop offset="100%" stopColor={barColor} stopOpacity={fillBotOpacity} />
             </linearGradient>
           </defs>
           <rect
@@ -376,8 +392,8 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
                 ))}
               </linearGradient>
               <linearGradient id={maskGradId} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="white" stopOpacity={0.54} />
-                <stop offset="100%" stopColor="white" stopOpacity={0.08} />
+                <stop offset="0%" stopColor="white" stopOpacity={fillTopOpacity} />
+                <stop offset="100%" stopColor="white" stopOpacity={fillBotOpacity} />
               </linearGradient>
               <mask id={areaMaskId}>
                 <rect x={0} y={0} width={svgW} height={svgH} fill={`url(#${maskGradId})`} />
@@ -388,12 +404,12 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
               <stop
                 offset="0%"
                 stopColor={avgCell.bar}
-                stopOpacity={0.5}
+                stopOpacity={fillTopOpacity}
               />
               <stop
                 offset="100%"
                 stopColor={avgCell.bar}
-                stopOpacity={0.07}
+                stopOpacity={fillBotOpacity}
               />
             </linearGradient>
           )}
@@ -406,7 +422,7 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
           x2={svgW}
           y2={svgH * 0.5}
           stroke="var(--line)"
-          strokeOpacity={0.45}
+          strokeOpacity={0.35}
           strokeDasharray="2 3"
           strokeWidth={1}
           vectorEffect="non-scaling-stroke"

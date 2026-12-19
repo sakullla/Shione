@@ -161,16 +161,33 @@ export interface ThemeChrome {
   surfaceSubtle: string;
   headerBg: string;
   rowStripe: string;
+  plotBg: string;
+  rule: string;
   border: string;
   borderStrong: string;
   ink: string;
   inkSecondary: string;
   muted: string;
+  accent: string;
+  accent2: string;
+  success: string;
+  partial: string;
+  restricted: string;
+  failure: string;
   okBg: string;
+  okBorder: string;
   okFg: string;
+  dnsBg: string;
+  dnsBorder: string;
+  dnsFg: string;
   warnBg: string;
+  warnBorder: string;
   warnFg: string;
+  restrictedBg: string;
+  restrictedBorder: string;
+  restrictedFg: string;
   badBg: string;
+  badBorder: string;
   badFg: string;
 }
 
@@ -396,16 +413,33 @@ export function getThemeChrome(
         surfaceSubtle: "#151E2E",
         headerBg: rgbaToHex(surf.headerBg),
         rowStripe: "#121A29",
+        plotBg: "#0C121D",
+        rule: "#1B2536",
         border: "#243045",
         borderStrong: "#344561",
         ink: "#F3F6FA",
         inkSecondary: "#CFD8E3",
         muted: "#9FB0C6",
+        accent: "#38BDF8",
+        accent2: "#2DD4BF",
+        success: "#34D399",
+        partial: "#FBBF24",
+        restricted: "#FB923C",
+        failure: "#FB7185",
         okBg: "#0B2922",
+        okBorder: "#165242",
         okFg: "#6EE7B7",
+        dnsBg: "#0D2536",
+        dnsBorder: "#1B4D6B",
+        dnsFg: "#7DD3FC",
         warnBg: "#2A200C",
+        warnBorder: "#594112",
         warnFg: "#FCD34D",
+        restrictedBg: "#2C1910",
+        restrictedBorder: "#5E3219",
+        restrictedFg: "#FDBA74",
         badBg: "#30111B",
+        badBorder: "#632033",
         badFg: "#FB7185",
       };
     case "ocean":
@@ -417,16 +451,33 @@ export function getThemeChrome(
         surfaceSubtle: "#102633",
         headerBg: rgbaToHex(surf.headerBg),
         rowStripe: "#0D212D",
+        plotBg: "#081720",
+        rule: "#143140",
         border: "#1B3F52",
         borderStrong: "#295870",
         ink: "#F0FDFE",
         inkSecondary: "#C2EAFB",
         muted: "#97C6D9",
+        accent: "#2DD4BF",
+        accent2: "#22D3EE",
+        success: "#34D399",
+        partial: "#FCD34D",
+        restricted: "#FB923C",
+        failure: "#FB7185",
         okBg: "#0A2E2A",
+        okBorder: "#155A4E",
         okFg: "#6EE7B7",
+        dnsBg: "#0A2C3B",
+        dnsBorder: "#175973",
+        dnsFg: "#67E8F9",
         warnBg: "#2A220C",
+        warnBorder: "#5A4614",
         warnFg: "#FDE047",
+        restrictedBg: "#2E1B12",
+        restrictedBorder: "#60351B",
+        restrictedFg: "#FDBA74",
         badBg: "#31121E",
+        badBorder: "#652236",
         badFg: "#FB7185",
       };
     case "paper":
@@ -438,16 +489,33 @@ export function getThemeChrome(
         surfaceSubtle: "#F6F2EA",
         headerBg: rgbaToHex(surf.headerBg),
         rowStripe: "#FAF7F1",
+        plotBg: "#F9F6F0",
+        rule: "#ECE6DC",
         border: "#E2DACD",
         borderStrong: "#CBC1B0",
         ink: "#1C1916",
         inkSecondary: "#423C34",
         muted: "#544C42",
+        accent: "#0F6B6B",
+        accent2: "#1D6B85",
+        success: "#15803D",
+        partial: "#B45309",
+        restricted: "#C2410C",
+        failure: "#BE123C",
         okBg: "#EEF6F0",
+        okBorder: "#C2DFCA",
         okFg: "#146131",
+        dnsBg: "#EDF4F7",
+        dnsBorder: "#C0DAE4",
+        dnsFg: "#115A72",
         warnBg: "#FBF4E5",
+        warnBorder: "#ECD6A4",
         warnFg: "#8C470A",
+        restrictedBg: "#FAF0E6",
+        restrictedBorder: "#EFCBB0",
+        restrictedFg: "#943914",
         badBg: "#F9EAEE",
+        badBorder: "#EBB2BF",
         badFg: "#9B1237",
       };
     default:
@@ -459,16 +527,33 @@ export function getThemeChrome(
         surfaceSubtle: "#F8FAFC",
         headerBg: rgbaToHex(surf.headerBg),
         rowStripe: "#FAFBFC",
+        plotBg: "#F8FAFC",
+        rule: "#EEF2F6",
         border: "#E2E8F0",
         borderStrong: "#CBD5E1",
         ink: "#0B1220",
         inkSecondary: "#364152",
         muted: "#475569",
+        accent: "#0F6E82",
+        accent2: "#1D6FA5",
+        success: "#059669",
+        partial: "#D97706",
+        restricted: "#C2410C",
+        failure: "#E11D48",
         okBg: "#EDF8F2",
+        okBorder: "#BFE8D2",
         okFg: "#0A664A",
+        dnsBg: "#EEF6FA",
+        dnsBorder: "#C4E0EC",
+        dnsFg: "#0E5B78",
         warnBg: "#FCF7EB",
+        warnBorder: "#EFE0B8",
         warnFg: "#8F4E08",
+        restrictedBg: "#FAF3EC",
+        restrictedBorder: "#EED3BC",
+        restrictedFg: "#9A4117",
         badBg: "#FAECF0",
+        badBorder: "#EEB8C4",
         badFg: "#9F1239",
       };
   }

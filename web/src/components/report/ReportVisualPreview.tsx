@@ -14,6 +14,7 @@ import {
   type ReportStyle,
   type ReportTheme,
   type ResolvedColorScales,
+  type ThemeChrome,
 } from "@/lib/colorScales";
 import {
   DEFAULT_SPEED_UNIT,
@@ -41,6 +42,8 @@ export interface ReportVisualPreviewProps {
   brand?: string;
 }
 
+type MockUnlockKind = "ok" | "dns" | "partial" | "restricted" | "bad";
+
 interface MockMatrixRow {
   id: string;
   name: string;
@@ -51,7 +54,8 @@ interface MockMatrixRow {
   peakMbps: number;
   samplesMbps: readonly number[];
   unlockLabel: string;
-  unlockKind: "ok" | "warn" | "bad";
+  unlockBadge?: string;
+  unlockKind: MockUnlockKind;
 }
 
 const MOCK_MATRIX_ROWS: readonly MockMatrixRow[] = [
@@ -77,7 +81,8 @@ const MOCK_MATRIX_ROWS: readonly MockMatrixRow[] = [
     peakMbps: 340,
     samplesMbps: [180, 240, 290, 340, 280, 250, 270, 230],
     unlockLabel: "YouTube · JP",
-    unlockKind: "ok",
+    unlockBadge: "DNS?",
+    unlockKind: "dns",
   },
   {
     id: "us",
@@ -89,7 +94,7 @@ const MOCK_MATRIX_ROWS: readonly MockMatrixRow[] = [
     peakMbps: 96,
     samplesMbps: [72, 96, 44, 18, 52, 64, 38, 28],
     unlockLabel: "仅自制 · US",
-    unlockKind: "warn",
+    unlockKind: "partial",
   },
   {
     id: "eu",
@@ -101,11 +106,73 @@ const MOCK_MATRIX_ROWS: readonly MockMatrixRow[] = [
     peakMbps: 6,
     samplesMbps: [5, 6, 3, 0, 4, 5, 2, 3],
     unlockLabel: "受限",
-    unlockKind: "bad",
+    unlockKind: "restricted",
   },
 ];
 
 const LOSS_LABELS = ["0%", "≤1%", "≤5%", ">5%"] as const;
+
+interface UnlockBadgeStyle {
+  bg: string;
+  border: string;
+  fg: string;
+  dot: string;
+}
+
+function getUnlockBadgeStyle(
+  chrome: ThemeChrome,
+  kind: MockUnlockKind
+): UnlockBadgeStyle {
+  switch (kind) {
+    case "ok":
+      return {
+        bg: chrome.okBg,
+        border: chrome.okBorder,
+        fg: chrome.okFg,
+        dot: chrome.success,
+      };
+    case "dns":
+      return {
+        bg: chrome.dnsBg,
+        border: chrome.dnsBorder,
+        fg: chrome.dnsFg,
+        dot: chrome.accent2,
+      };
+    case "partial":
+      return {
+        bg: chrome.warnBg,
+        border: chrome.warnBorder,
+        fg: chrome.warnFg,
+        dot: chrome.partial,
+      };
+    case "restricted":
+      return {
+        bg: chrome.restrictedBg,
+        border: chrome.restrictedBorder,
+        fg: chrome.restrictedFg,
+        dot: chrome.restricted,
+      };
+    default:
+      return {
+        bg: chrome.badBg,
+        border: chrome.badBorder,
+        fg: chrome.badFg,
+        dot: chrome.failure,
+      };
+  }
+}
+
+function cardElevationShadow(chrome: ThemeChrome, style: ReportStyle): string {
+  if (style !== "modern") return "none";
+  if (chrome.dark) {
+    return chrome.theme === "ocean"
+      ? "inset 0 1px 0 rgba(153, 246, 228, 0.14), 0 2px 6px rgba(1, 8, 13, 0.30)"
+      : "inset 0 1px 0 rgba(226, 232, 240, 0.12), 0 2px 6px rgba(2, 4, 10, 0.32)";
+  }
+  return chrome.theme === "paper"
+    ? "0 1px 2px rgba(54, 44, 30, 0.055), 0 4px 10px -3px rgba(54, 44, 30, 0.045)"
+    : "0 1px 2px rgba(9, 17, 31, 0.045), 0 4px 10px -3px rgba(9, 17, 31, 0.04)";
+}
 
 function MiniPreviewSpark({
   samplesMbps,
@@ -119,13 +186,19 @@ function MiniPreviewSpark({
   uid: string;
 }) {
   const w = 78;
-  const h = 20;
+  const h = 22;
   const n = samplesMbps.length;
+  const chrome = scales.chrome;
+  const isClassic = scales.style === "classic";
+  const isMinimal = scales.style === "minimal";
+
+  let peakIdx = 0;
   const pts = samplesMbps.map((mbps, i) => {
+    if (mbps > samplesMbps[peakIdx]) peakIdx = i;
     const x = n > 1 ? (i / (n - 1)) * w : 0;
     const ratio = mbps > 0 && refMax > 0 ? Math.min(1, mbps / refMax) : 0;
-    const frac = mbps > 0 ? 0.16 + 0.76 * Math.pow(ratio, 0.48) : 0;
-    const y = mbps > 0 ? Math.max(2, h - h * frac) : h - 1;
+    const frac = mbps > 0 ? 0.14 + 0.76 * Math.pow(ratio, 0.48) : 0;
+    const y = mbps > 0 ? Math.max(2.5, h - (h - 2) * frac) : h - 1;
     const cell = getSpeedCell(scales, mbps);
     return { x, y, mbps, cell };
   });
@@ -147,14 +220,31 @@ function MiniPreviewSpark({
   const maskId = `rvp-m-${uid}`;
   const maskGradId = `rvp-mg-${uid}`;
 
+  // Calibrated gradient alphas mirroring internal/report/speed_series.go
+  let topAlpha = isClassic ? 0.62 : isMinimal ? 0.24 : 0.34;
+  let botAlpha = isClassic ? 0.28 : isMinimal ? 0.02 : 0.04;
+  if (chrome.dark) {
+    topAlpha = Math.min(0.75, topAlpha + 0.08);
+    botAlpha = Math.min(0.36, botAlpha + 0.04);
+  }
+  const peakPt = pts[peakIdx];
+
   return (
     <svg
       viewBox={`0 0 ${w} ${h}`}
       preserveAspectRatio="none"
-      className="h-[20px] w-[78px] shrink-0 overflow-hidden rounded"
+      className={`h-[22px] w-[78px] shrink-0 overflow-hidden ${
+        isClassic ? "rounded-[3px]" : "rounded-[5px]"
+      }`}
       style={{
-        backgroundColor: scales.chrome.surfaceSubtle,
-        border: `1px solid ${scales.chrome.border}`,
+        backgroundColor: isClassic ? chrome.surface : chrome.plotBg,
+        border: `1px solid ${
+          isClassic
+            ? chrome.borderStrong
+            : isMinimal
+              ? chrome.rule
+              : chrome.border
+        }`,
       }}
       aria-hidden="true"
     >
@@ -178,23 +268,44 @@ function MiniPreviewSpark({
           ))}
         </linearGradient>
         <linearGradient id={maskGradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="white" stopOpacity={0.58} />
-          <stop offset="100%" stopColor="white" stopOpacity={0.12} />
+          <stop offset="0%" stopColor="white" stopOpacity={topAlpha} />
+          <stop offset="100%" stopColor="white" stopOpacity={botAlpha} />
         </linearGradient>
         <mask id={maskId}>
           <rect x={0} y={0} width={w} height={h} fill={`url(#${maskGradId})`} />
         </mask>
       </defs>
+      {!isClassic && (
+        <line
+          x1={2}
+          y1={h / 2}
+          x2={w - 2}
+          y2={h / 2}
+          stroke={chrome.border}
+          strokeOpacity={0.4}
+          strokeDasharray="2 3"
+          strokeWidth={1}
+          vectorEffect="non-scaling-stroke"
+        />
+      )}
       <path d={area} fill={`url(#${fillGradId})`} mask={`url(#${maskId})`} />
       <path
         d={line}
         fill="none"
         stroke={`url(#${strokeGradId})`}
-        strokeWidth={1.6}
+        strokeWidth={1.75}
         strokeLinecap="round"
         strokeLinejoin="round"
         vectorEffect="non-scaling-stroke"
       />
+      {peakPt && peakPt.mbps > 0 && (
+        <circle
+          cx={peakPt.x}
+          cy={peakPt.y}
+          r={1.8}
+          fill={peakPt.cell.barTop}
+        />
+      )}
     </svg>
   );
 }
@@ -202,25 +313,129 @@ function MiniPreviewSpark({
 function LegendChip({
   label,
   cell,
-  borderColor,
+  chrome,
+  style,
   isHighContrast,
 }: {
   label: string;
   cell: HeatCell;
-  borderColor: string;
+  chrome: ThemeChrome;
+  style: ReportStyle;
   isHighContrast: boolean;
 }) {
+  if (style === "minimal") {
+    return (
+      <span
+        className="inline-flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 font-mono text-[10.5px] font-semibold leading-tight tabular-nums"
+        style={{
+          backgroundColor: chrome.surface,
+          color: cell.fg,
+          border: `1px solid ${isHighContrast ? chrome.borderStrong : chrome.rule}`,
+        }}
+      >
+        <span
+          aria-hidden="true"
+          className="h-1.5 w-1.5 shrink-0 rounded-full"
+          style={{ backgroundColor: cell.bar }}
+        />
+        <span>{label}</span>
+      </span>
+    );
+  }
+
+  const isClassic = style === "classic";
   return (
     <span
-      className="rounded-md px-1.5 py-0.5 font-mono text-[10.5px] font-semibold leading-tight tabular-nums"
+      className={`${
+        isClassic ? "rounded-[3px]" : "rounded-[5px]"
+      } px-1.5 py-0.5 font-mono text-[10.5px] font-semibold leading-tight tabular-nums`}
       style={{
         backgroundColor: cell.bg,
         color: cell.fg,
-        border: `1px solid ${isHighContrast ? borderColor : "color-mix(in srgb, currentColor 20%, transparent)"}`,
+        border: `1px solid ${
+          isHighContrast || isClassic
+            ? chrome.borderStrong
+            : `color-mix(in srgb, ${cell.bar} 22%, ${cell.bg})`
+        }`,
       }}
     >
       {label}
     </span>
+  );
+}
+
+function PreviewHeatMetricCell({
+  text,
+  cell,
+  chrome,
+  style,
+  isHighContrast,
+  borderLeft,
+}: {
+  text: string;
+  cell: HeatCell;
+  chrome: ThemeChrome;
+  style: ReportStyle;
+  isHighContrast: boolean;
+  borderLeft?: string;
+}) {
+  if (style === "classic") {
+    return (
+      <td
+        className="px-2 py-1.5 text-center font-mono font-semibold whitespace-nowrap"
+        style={{
+          backgroundColor: cell.bg,
+          color: cell.fg,
+          borderLeft,
+        }}
+      >
+        {text}
+      </td>
+    );
+  }
+
+  if (style === "minimal") {
+    return (
+      <td
+        className="px-2 py-1.5 text-center font-mono font-semibold whitespace-nowrap"
+        style={{ borderLeft }}
+      >
+        <span
+          className="inline-flex items-center justify-center gap-1.5"
+          style={{ color: cell.fg }}
+        >
+          <span
+            aria-hidden="true"
+            className="h-1.5 w-1.5 shrink-0 rounded-full"
+            style={{ backgroundColor: cell.bar }}
+          />
+          <span>{text}</span>
+        </span>
+      </td>
+    );
+  }
+
+  // modern: inset rounded heat pill floating on clean row surface
+  return (
+    <td
+      className="px-1.5 py-1 text-center whitespace-nowrap"
+      style={{ borderLeft }}
+    >
+      <span
+        className="inline-flex min-w-[54px] items-center justify-center rounded-[5px] px-2 py-0.5 font-mono text-[10.5px] font-semibold leading-tight"
+        style={{
+          backgroundColor: cell.bg,
+          color: cell.fg,
+          border: `1px solid ${
+            isHighContrast
+              ? chrome.borderStrong
+              : `color-mix(in srgb, ${cell.bar} 20%, ${cell.bg})`
+          }`,
+        }}
+      >
+        {text}
+      </span>
+    </td>
   );
 }
 
@@ -300,16 +515,29 @@ export function ReportVisualPreview({
   const chrome = scales.chrome;
   const isHC = scales.preset === "high_contrast";
   const isClassic = scales.style === "classic";
-  const cellBorder = isClassic ? chrome.borderStrong : chrome.border;
+  const isMinimal = scales.style === "minimal";
+  const isModern = scales.style === "modern";
+  const rowDivider = isClassic ? chrome.borderStrong : chrome.rule;
+  const groupSep = `1px solid ${isClassic ? chrome.borderStrong : chrome.rule}`;
+  const innerColBorder = isClassic
+    ? `1px solid ${chrome.borderStrong}`
+    : undefined;
+  const cardRadius = isClassic ? "4px" : isMinimal ? "6px" : "10px";
+  const cardBorder = isClassic
+    ? chrome.borderStrong
+    : isMinimal
+      ? chrome.rule
+      : chrome.border;
+  const cardShadow = cardElevationShadow(chrome, scales.style);
   const rate75Color = getRateTone(scales, 75);
 
   return (
     <div
       data-testid="report-visual-preview"
-      className="relative overflow-hidden rounded-xl border p-3.5 transition-colors sm:p-4"
+      className="relative overflow-hidden rounded-xl border transition-colors"
       style={{
-        backgroundColor: chrome.surface,
-        borderColor: chrome.borderStrong,
+        backgroundColor: chrome.paper,
+        borderColor: isClassic ? chrome.borderStrong : chrome.border,
         color: chrome.ink,
       }}
     >
@@ -335,45 +563,67 @@ export function ReportVisualPreview({
         </div>
       )}
 
-      <div className="relative z-0 space-y-3 text-xs">
-        {/* Preview Header */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-semibold">
-              {t("实时视觉预览")} · {t(presetLabel)}
-            </span>
+      {/* Preview Header Chrome — matches redesigned Go chrome.go across 3 styles */}
+      <div
+        className="relative z-0 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs sm:px-4"
+        style={{
+          backgroundColor: isClassic ? chrome.headerBg : chrome.surface,
+          borderTop: isClassic ? `2px solid ${chrome.borderStrong}` : undefined,
+          borderBottom: `1px solid ${
+            isClassic
+              ? chrome.borderStrong
+              : isMinimal
+                ? chrome.rule
+                : chrome.border
+          }`,
+        }}
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          {isModern && (
             <span
-              className="rounded-md px-1.5 py-0.5 text-[10.5px] font-medium"
-              style={{
-                backgroundColor: chrome.surfaceSubtle,
-                color: chrome.inkSecondary,
-                border: `1px solid ${chrome.border}`,
-              }}
-            >
-              {t(styleLabel)}
-            </span>
-            <span
-              className="rounded-md px-1.5 py-0.5 font-mono text-[10.5px] font-medium tabular-nums"
-              style={{
-                backgroundColor: chrome.surfaceSubtle,
-                color: chrome.inkSecondary,
-                border: `1px solid ${chrome.border}`,
-              }}
-            >
-              {scales.latencyCells.length}T · {unit}
-            </span>
-          </div>
-          <span className="text-[11px]" style={{ color: chrome.muted }}>
-            {watermarkEnabled ? t("水印 {0}%", wmOpacity) : t("无水印")}
+              aria-hidden="true"
+              className="h-4 w-[3px] shrink-0 rounded-full"
+              style={{ backgroundColor: chrome.accent }}
+            />
+          )}
+          <span className="font-semibold">
+            {t("实时视觉预览")} · {t(presetLabel)}
+          </span>
+          <span
+            className="rounded-[5px] px-1.5 py-0.5 text-[10.5px] font-medium"
+            style={{
+              backgroundColor: chrome.surfaceSubtle,
+              color: chrome.inkSecondary,
+              border: `1px solid ${isMinimal ? chrome.rule : chrome.border}`,
+            }}
+          >
+            {t(styleLabel)}
+          </span>
+          <span
+            className="rounded-[5px] px-1.5 py-0.5 font-mono text-[10.5px] font-medium tabular-nums"
+            style={{
+              backgroundColor: chrome.surfaceSubtle,
+              color: chrome.inkSecondary,
+              border: `1px solid ${isMinimal ? chrome.rule : chrome.border}`,
+            }}
+          >
+            {scales.latencyCells.length}T · {unit}
           </span>
         </div>
+        <span className="text-[11px]" style={{ color: chrome.muted }}>
+          {watermarkEnabled ? t("水印 {0}%", wmOpacity) : t("无水印")}
+        </span>
+      </div>
 
+      <div className="relative z-0 space-y-3 p-3.5 text-xs sm:p-4">
         {/* Layer 1: Authentic {bg, fg} Legend Strips */}
         <div
-          className="space-y-2 rounded-lg p-2.5"
+          className="space-y-2 p-2.5"
           style={{
-            backgroundColor: chrome.surfaceSubtle,
-            border: `1px solid ${chrome.border}`,
+            borderRadius: cardRadius,
+            backgroundColor: chrome.surface,
+            border: `1px solid ${cardBorder}`,
+            boxShadow: cardShadow,
           }}
         >
           <div className="flex flex-wrap items-center gap-1.5">
@@ -389,7 +639,8 @@ export function ReportVisualPreview({
                   key={`lat-${idx}`}
                   label={lbl}
                   cell={scales.latencyCells[idx]}
-                  borderColor={chrome.borderStrong}
+                  chrome={chrome}
+                  style={scales.style}
                   isHighContrast={isHC}
                 />
               ))}
@@ -409,7 +660,8 @@ export function ReportVisualPreview({
                   key={`spd-${idx}`}
                   label={lbl}
                   cell={scales.speedCells[idx]}
-                  borderColor={chrome.borderStrong}
+                  chrome={chrome}
+                  style={scales.style}
                   isHighContrast={isHC}
                 />
               ))}
@@ -429,7 +681,8 @@ export function ReportVisualPreview({
                   key={`loss-${idx}`}
                   label={lbl}
                   cell={scales.lossCells[idx]}
-                  borderColor={chrome.borderStrong}
+                  chrome={chrome}
+                  style={scales.style}
                   isHighContrast={isHC}
                 />
               ))}
@@ -437,37 +690,64 @@ export function ReportVisualPreview({
           </div>
         </div>
 
-        {/* Layer 2: Compact Realistic 4-Row Speedtest Matrix */}
+        {/* Layer 2: Compact Realistic 4-Row Speedtest Matrix Card */}
         <div
-          className="overflow-x-auto rounded-lg"
-          style={{ border: `1px solid ${cellBorder}` }}
+          className="overflow-x-auto"
+          style={{
+            borderRadius: cardRadius,
+            backgroundColor: chrome.surface,
+            border: `1px solid ${cardBorder}`,
+            boxShadow: cardShadow,
+          }}
         >
-          <table className="w-full min-w-[540px] border-collapse text-left text-[11px] tabular-nums">
+          <table className="w-full min-w-[560px] border-collapse text-left text-[11px] tabular-nums">
             <thead>
               <tr
                 style={{
                   backgroundColor: chrome.headerBg,
                   color: chrome.muted,
-                  borderBottom: `1px solid ${cellBorder}`,
+                  borderBottom: `1px solid ${
+                    isClassic ? chrome.borderStrong : chrome.border
+                  }`,
                 }}
               >
-                <th className="px-2.5 py-1.5 font-semibold">{t("代理节点")}</th>
-                <th className="px-2 py-1.5 text-center font-semibold">
+                <th className="px-2.5 py-2 font-semibold">{t("代理节点")}</th>
+                <th
+                  className="px-2 py-2 text-center font-semibold"
+                  style={{ borderLeft: groupSep }}
+                >
                   {t("延迟")}
                 </th>
-                <th className="px-2 py-1.5 text-center font-semibold">
+                <th
+                  className="px-2 py-2 text-center font-semibold"
+                  style={{ borderLeft: innerColBorder }}
+                >
                   {t("丢包")}
                 </th>
-                <th className="px-2 py-1.5 text-center font-semibold">
+                <th
+                  className="px-2 py-2 text-center font-semibold"
+                  style={{ borderLeft: innerColBorder }}
+                >
                   {t("平均速度")}
                 </th>
-                <th className="px-2 py-1.5 text-center font-semibold">
+                <th
+                  className="px-2 py-2 text-center font-semibold"
+                  style={{ borderLeft: innerColBorder }}
+                >
                   {t("峰值速度")}
                 </th>
-                <th className="px-2 py-1.5 text-center font-semibold">
+                <th
+                  className="px-2 py-2 text-center font-semibold"
+                  style={{ borderLeft: innerColBorder }}
+                >
                   {t("每秒波形")}
                 </th>
-                <th className="px-2 py-1.5 font-semibold">{t("解锁")}</th>
+                <th
+                  className="px-2.5 py-2 font-semibold"
+                  style={{ borderLeft: groupSep }}
+                >
+                  {t("解锁")}
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -477,22 +757,17 @@ export function ReportVisualPreview({
                 const avgCell = getSpeedCell(scales, row.avgMbps);
                 const peakCell = getSpeedCell(scales, row.peakMbps);
                 const rowBg = rowIdx % 2 === 1 ? chrome.rowStripe : chrome.surface;
-                const unlockStyle =
-                  row.unlockKind === "ok"
-                    ? { backgroundColor: chrome.okBg, color: chrome.okFg }
-                    : row.unlockKind === "warn"
-                      ? { backgroundColor: chrome.warnBg, color: chrome.warnFg }
-                      : { backgroundColor: chrome.badBg, color: chrome.badFg };
+                const unlockBadge = getUnlockBadgeStyle(chrome, row.unlockKind);
 
                 return (
                   <tr
                     key={row.id}
                     style={{
                       backgroundColor: rowBg,
-                      borderBottom: `1px solid ${cellBorder}`,
+                      borderBottom: `1px solid ${rowDivider}`,
                     }}
                   >
-                    <td className="px-2.5 py-1.5">
+                    <td className="px-2.5 py-1.5 whitespace-nowrap">
                       <div className="flex items-center gap-1.5">
                         <span
                           className="font-semibold"
@@ -505,56 +780,50 @@ export function ReportVisualPreview({
                           style={{
                             backgroundColor: chrome.surfaceSubtle,
                             color: chrome.muted,
-                            border: `1px solid ${chrome.border}`,
+                            border: `1px solid ${
+                              isMinimal ? chrome.rule : chrome.border
+                            }`,
                           }}
                         >
                           {row.protocol}
                         </span>
                       </div>
                     </td>
-                    <td
-                      className="px-2 py-1.5 text-center font-mono font-semibold"
-                      style={{
-                        backgroundColor: latCell.bg,
-                        color: latCell.fg,
-                        borderLeft: `1px solid ${cellBorder}`,
-                      }}
-                    >
-                      {row.latencyMs} ms
-                    </td>
-                    <td
-                      className="px-2 py-1.5 text-center font-mono font-semibold"
-                      style={{
-                        backgroundColor: lossCell.bg,
-                        color: lossCell.fg,
-                        borderLeft: `1px solid ${cellBorder}`,
-                      }}
-                    >
-                      {row.lossPct}%
-                    </td>
-                    <td
-                      className="px-2 py-1.5 text-center font-mono font-semibold"
-                      style={{
-                        backgroundColor: avgCell.bg,
-                        color: avgCell.fg,
-                        borderLeft: `1px solid ${cellBorder}`,
-                      }}
-                    >
-                      {formatSpeedCompact(row.avgMbps, unit)}
-                    </td>
-                    <td
-                      className="px-2 py-1.5 text-center font-mono font-semibold"
-                      style={{
-                        backgroundColor: peakCell.bg,
-                        color: peakCell.fg,
-                        borderLeft: `1px solid ${cellBorder}`,
-                      }}
-                    >
-                      {formatSpeedCompact(row.peakMbps, unit)}
-                    </td>
+                    <PreviewHeatMetricCell
+                      text={`${row.latencyMs} ms`}
+                      cell={latCell}
+                      chrome={chrome}
+                      style={scales.style}
+                      isHighContrast={isHC}
+                      borderLeft={groupSep}
+                    />
+                    <PreviewHeatMetricCell
+                      text={`${row.lossPct}%`}
+                      cell={lossCell}
+                      chrome={chrome}
+                      style={scales.style}
+                      isHighContrast={isHC}
+                      borderLeft={innerColBorder}
+                    />
+                    <PreviewHeatMetricCell
+                      text={formatSpeedCompact(row.avgMbps, unit)}
+                      cell={avgCell}
+                      chrome={chrome}
+                      style={scales.style}
+                      isHighContrast={isHC}
+                      borderLeft={innerColBorder}
+                    />
+                    <PreviewHeatMetricCell
+                      text={formatSpeedCompact(row.peakMbps, unit)}
+                      cell={peakCell}
+                      chrome={chrome}
+                      style={scales.style}
+                      isHighContrast={isHC}
+                      borderLeft={innerColBorder}
+                    />
                     <td
                       className="px-2 py-1 text-center"
-                      style={{ borderLeft: `1px solid ${cellBorder}` }}
+                      style={{ borderLeft: innerColBorder }}
                     >
                       <div className="flex justify-center">
                         <MiniPreviewSpark
@@ -565,23 +834,92 @@ export function ReportVisualPreview({
                         />
                       </div>
                     </td>
-                    <td
-                      className="px-2 py-1.5"
-                      style={{ borderLeft: `1px solid ${cellBorder}` }}
-                    >
-                      <span
-                        className="inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold"
-                        style={unlockStyle}
+                    {isClassic ? (
+                      <td
+                        className="px-2.5 py-1.5 whitespace-nowrap font-semibold"
+                        style={{
+                          backgroundColor: unlockBadge.bg,
+                          color: unlockBadge.fg,
+                          borderLeft: groupSep,
+                        }}
                       >
-                        {t(row.unlockLabel)}
-                      </span>
-                    </td>
+                        <span className="inline-flex items-center gap-1 text-[10.5px]">
+                          <span>{t(row.unlockLabel)}</span>
+                          {row.unlockBadge && (
+                            <span
+                              className="rounded px-1 py-px font-mono text-[9px] font-bold"
+                              style={{
+                                border: `1px solid ${unlockBadge.border}`,
+                              }}
+                            >
+                              {row.unlockBadge}
+                            </span>
+                          )}
+                        </span>
+                      </td>
+                    ) : isMinimal ? (
+                      <td
+                        className="px-2.5 py-1.5 whitespace-nowrap"
+                        style={{ borderLeft: groupSep }}
+                      >
+                        <span
+                          className="inline-flex items-center gap-1.5 text-[10.5px] font-semibold"
+                          style={{ color: unlockBadge.fg }}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="h-1.5 w-1.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: unlockBadge.dot }}
+                          />
+                          <span>{t(row.unlockLabel)}</span>
+                          {row.unlockBadge && (
+                            <span className="font-mono text-[9.5px] opacity-85">
+                              · {row.unlockBadge}
+                            </span>
+                          )}
+                        </span>
+                      </td>
+                    ) : (
+                      <td
+                        className="px-2 py-1 whitespace-nowrap"
+                        style={{ borderLeft: groupSep }}
+                      >
+                        <span
+                          className="inline-flex items-center gap-1 rounded-[5px] px-2 py-0.5 text-[10px] font-semibold leading-tight"
+                          style={{
+                            backgroundColor: unlockBadge.bg,
+                            color: unlockBadge.fg,
+                            border: `1px solid ${unlockBadge.border}`,
+                          }}
+                        >
+                          <span>{t(row.unlockLabel)}</span>
+                          {row.unlockBadge && (
+                            <span className="font-mono text-[9px] font-bold opacity-85">
+                              · {row.unlockBadge}
+                            </span>
+                          )}
+                        </span>
+                      </td>
+                    )}
                   </tr>
                 );
               })}
             </tbody>
             <tfoot>
-              <tr style={{ backgroundColor: chrome.headerBg }}>
+              <tr
+                style={{
+                  backgroundColor: isClassic
+                    ? chrome.headerBg
+                    : chrome.surfaceSubtle,
+                  borderTop: `1px solid ${
+                    isClassic
+                      ? chrome.borderStrong
+                      : isMinimal
+                        ? chrome.rule
+                        : chrome.border
+                  }`,
+                }}
+              >
                 <td
                   colSpan={7}
                   className="px-2.5 py-1.5 text-[10.5px]"
