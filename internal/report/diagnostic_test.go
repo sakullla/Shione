@@ -199,6 +199,18 @@ func TestDiagnosticHTTPFirstSampleTone(t *testing.T) {
 	}
 }
 
+func TestDiagnosticPartialTaskLabel(t *testing.T) {
+	if got := TaskStateLabelLang(model.TaskPartial, "zh"); got != "部分完成" {
+		t.Errorf("partial task badge = %q", got)
+	}
+	if got := TaskStateLabelLang(model.TaskPartial, "en"); got != "Partial" {
+		t.Errorf("English partial task badge = %q", got)
+	}
+	if got := StatusLabelLang(model.StatusPartial, "zh"); got != "部分失败" {
+		t.Errorf("partial measurement = %q", got)
+	}
+}
+
 func TestDiagnosticTracePartialAndFailures(t *testing.T) {
 	rs := diagnosticFixture()
 	o := rs.Measurements[0].Diagnostic

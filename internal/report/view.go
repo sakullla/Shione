@@ -1847,7 +1847,7 @@ func TaskStateLabel(state model.TaskState) string {
 	case model.TaskRunning:
 		return "运行中"
 	case model.TaskPartial:
-		return "部分失败"
+		return "部分完成"
 	case model.TaskCompleted:
 		return "完成"
 	case model.TaskFailed:
