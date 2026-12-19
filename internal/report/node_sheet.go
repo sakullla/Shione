@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	nodeSheetHeaderH    = 56
+	nodeSheetHeaderH    = 60
 	speedAxisFontSize   = 11
 	speedAvgTagFontSize = 11
 )
@@ -91,34 +91,42 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 	groups := groupNodeMetricsByBackend(v, n, loc)
 	multiBackend := len(groups) > 1
 
-	cardR := 8
-	cardBorder := pal.border
-	if pal.style == model.ReportStyleClassic {
-		cardR = 4
-		cardBorder = pal.borderStrong
-	}
+	cardR := cardRadius(pal.style)
+	cardBorder := cardBorderColor(pal)
 
-	// 1. Unified Top Bar (56pt) matching modern / classic / minimal visual language
+	// 1. Unified 60pt Top Bar matching chrome.go across modern / classic / minimal
 	hdrBg := pal.surface
 	hdrBorder := pal.border
-	if pal.style == model.ReportStyleClassic {
+	switch pal.style {
+	case model.ReportStyleClassic:
 		hdrBg = pal.headerBg
 		hdrBorder = pal.borderStrong
+	case model.ReportStyleMinimal:
+		hdrBg = pal.surface
+		hdrBorder = pal.rule
 	}
 	c.rect(0, 0, width, nodeSheetHeaderH, hdrBg)
-	topOff := 0
-	if pal.style == model.ReportStyleModern {
-		c.hGradRect(0, 0, width, modernAccentBarH)
-		topOff = modernAccentBarH
+	if pal.style == model.ReportStyleClassic {
+		c.rect(0, 0, width, 2, pal.borderStrong)
 	}
 	c.rect(0, nodeSheetHeaderH-1, width, 1, hdrBorder)
 
+	row1Y := 8
+	row1H := 24
+	if pal.style == model.ReportStyleClassic {
+		row1Y++
+	}
 	tsText := v.GeneratedAt.Format(reportTimestampFormat)
 	tsW := int(math.Ceil(face.measureW(tsText, 11, weightRegular)))
-	c.textRightMidW(width-margin, topOff+4, 22, 11, weightRegular, tsText, pal.subtle)
+	c.textRightMidW(width-margin, row1Y, row1H, 11, weightRegular, tsText, pal.subtle)
 
-	nodeTitle := fitW(face, printableName(n.Name), 17, weightBold, max(80, w-tsW-14))
-	c.textMidW(margin, topOff+4, 22, 17, weightBold, nodeTitle, pal.ink)
+	titleX := margin
+	if pal.style == model.ReportStyleModern {
+		drawHeaderBrandPill(c, margin, row1Y, row1H, pal.accent)
+		titleX = margin + brandPillW + brandPillGap
+	}
+	nodeTitle := fitW(face, printableName(n.Name), 17, weightBold, max(80, width-margin-tsW-14-titleX))
+	c.textMidW(titleX, row1Y, row1H, 17, weightBold, nodeTitle, pal.ink)
 
 	var siteIDs []string
 	var siteNames []string
@@ -131,32 +139,34 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 		}
 	}
 
-	row2Y := topOff + 29
+	const row2Y = 36
+	const row2PillH = 20
+	rightEdge := width - margin
+	if len(siteNames) > 0 {
+		bStr := loc.backendLabel(siteNames)
+		maxBW := max(80, w/3)
+		fittedB := fitW(face, bStr, 11, weightMedium, maxBW-14)
+		bw := int(math.Ceil(face.measureW(fittedB, 11, weightMedium))) + 16
+		if rightEdge-bw > margin+100 {
+			bx := rightEdge - bw
+			c.roundRectBorder(bx, row2Y, bw, row2PillH, 5, pal.badgeNeutral.bg, pal.badgeNeutral.border)
+			c.textCenterMidW(bx, bw, row2Y, row2PillH, 11, weightMedium, fittedB, pal.badgeNeutral.fg)
+			rightEdge = bx - 8
+		}
+	}
+
 	pc := pal.statePill(v.State)
 	stateText := TaskStateLabelLang(v.State, lang)
-	stateW := int(math.Ceil(face.measureW(stateText, 11, weightSemiBold))) + 14
-	c.roundRectBorder(margin, row2Y, stateW, 18, 4, pc.bg, pc.border)
-	c.textCenterMidW(margin, stateW, row2Y, 18, 11, weightSemiBold, stateText, pc.fg)
+	stateW := drawStatusCapsule(c, margin, row2Y, stateText, pc)
 
 	metaX := margin + stateW + 6
 	if n.Protocol != "" {
 		protoStr := strings.ToUpper(strings.TrimSpace(n.Protocol))
 		pw := int(math.Ceil(face.measureW(protoStr, 11, weightSemiBold))) + 12
-		if metaX+pw < width-margin-40 {
-			c.roundRectBorder(metaX, row2Y, pw, 18, 4, pal.badgeNeutral.bg, pal.badgeNeutral.border)
-			c.textCenterMidW(metaX, pw, row2Y, 18, 11, weightSemiBold, protoStr, pal.badgeNeutral.fg)
-			metaX += pw + 6
-		}
-	}
-	if len(siteNames) > 0 {
-		bStr := loc.backendLabel(siteNames)
-		maxBW := max(60, width-margin-metaX)
-		fittedB := fitW(face, bStr, 11, weightMedium, maxBW-12)
-		bw := int(math.Ceil(face.measureW(fittedB, 11, weightMedium))) + 14
-		if metaX+bw <= width-margin {
-			c.roundRectBorder(metaX, row2Y, bw, 18, 4, pal.badgeEntry.bg, pal.badgeEntry.border)
-			c.textCenterMidW(metaX, bw, row2Y, 18, 11, weightMedium, fittedB, pal.badgeEntry.fg)
-			metaX += bw + 8
+		if metaX+pw <= rightEdge {
+			c.roundRectBorder(metaX, row2Y, pw, 19, 5, pal.badgeNeutral.bg, pal.badgeNeutral.border)
+			c.textCenterMidW(metaX, pw, row2Y, 19, 11, weightSemiBold, protoStr, pal.badgeNeutral.fg)
+			metaX += pw + 8
 		}
 	}
 	var extraParts []string
@@ -166,12 +176,12 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 	if n.Entrance != "" && !hasEntryMetric(n) && isPassiveEntranceNote(n.Entrance) {
 		extraParts = append(extraParts, n.Entrance)
 	}
-	if len(extraParts) > 0 && metaX < width-margin-40 {
+	if len(extraParts) > 0 && metaX < rightEdge-24 {
 		metaLine := strings.Join(extraParts, " · ")
-		c.textMidW(metaX, row2Y, 18, 11, weightMedium, fitW(face, metaLine, 11, weightMedium, width-margin-metaX), pal.muted)
+		c.textMidW(metaX, row2Y, row2PillH, 11, weightMedium, fitW(face, metaLine, 11, weightMedium, rightEdge-metaX), pal.muted)
 	}
 
-	y := nodeSheetHeaderH + 10
+	y := nodeSheetHeaderH + reportTopGap
 
 	// 2. Compact Resolved Entry Route Strip (only when actual entry data is present)
 	if n.Entrance != "" && !hasEntryMetric(n) && !isPassiveEntranceNote(n.Entrance) {
@@ -180,7 +190,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 		entryLines := wrapTextW(face, n.Entrance, 12, weightMedium, margin+w-12-entryX)
 		stripH := max(34, len(entryLines)*17+16)
 		c.cardBordered(margin, y, w, stripH, cardR, cardBorder)
-		c.roundRect(margin+10, y+(stripH-20)/2, tagW, 20, 4, pal.badgeEntry.bg)
+		c.roundRect(margin+10, y+(stripH-20)/2, tagW, 20, 5, pal.badgeEntry.bg)
 		c.textCenterMidW(margin+10, tagW, y+(stripH-20)/2, 20, 11, weightSemiBold, loc.entryTag, pal.badgeEntry.fg)
 		if len(entryLines) == 1 {
 			c.textMidW(entryX, y, stripH, 12, weightMedium, entryLines[0], pal.inkSecondary)
@@ -190,7 +200,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 				c.textMidW(entryX, startY+i*17, 17, 12, weightMedium, line, pal.inkSecondary)
 			}
 		}
-		y += stripH + 10
+		y += stripH + reportTopGap
 	}
 
 	var kernelText string
@@ -259,7 +269,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 						c.textMidW(margin+20, startY+i*19, 19, 13, weightSemiBold, line, pal.calloutErrorTitle)
 					}
 				}
-				y += bh + 10
+				y += bh + reportTopGap
 				banneredTCP = true
 				break
 			}
@@ -280,20 +290,21 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 					panelX := margin + j*(pw+gap)
 					c.speedPanel(panelX, y, pw, ph, m, opts)
 				}
-				y += ph + 10
+				y += ph + reportTopGap
 			}
 		}
 
-		// 5. Unified Structured Metrics Table with heatmap tinting & crisp 1px grid
+		// 5. Unified Structured Observation Table (36pt rows, semantic dots only on status/graded metrics)
 		type metricRow struct {
-			label   string
-			lines   []string
-			metric  model.MetricView
-			tone    color.RGBA
-			cellBg  color.RGBA
-			hasFill bool
-			isBadge bool
-			h       int
+			label      string
+			lines      []string
+			metric     model.MetricView
+			tone       color.RGBA
+			cellBg     color.RGBA
+			cellBorder color.RGBA
+			hasFill    bool
+			isBadge    bool
+			h          int
 		}
 		var rows []metricRow
 		labelColW := 180
@@ -339,7 +350,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 			}
 
 			tone := pal.ink
-			var cellBg color.RGBA
+			var cellBg, cellBorder color.RGBA
 			hasFill := false
 			if hasSTUNNATType(m) {
 				tone = pal.natTone(m.NATType)
@@ -352,6 +363,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 				tone = hc.fg
 				if hc.bg != pal.surface && (pal.grading.tintCells || pal.style == model.ReportStyleMinimal) {
 					cellBg = hc.bg
+					cellBorder = blendRGBA(hc.bg, hc.bar, 0.18)
 					hasFill = true
 				}
 			} else if m.ItemID == "latency.loss" && m.HasValue {
@@ -359,6 +371,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 				tone = hc.fg
 				if hc.bg != pal.surface && (pal.grading.tintCells || pal.style == model.ReportStyleMinimal) {
 					cellBg = hc.bg
+					cellBorder = blendRGBA(hc.bg, hc.bar, 0.18)
 					hasFill = true
 				}
 			}
@@ -374,19 +387,20 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 				fontSize = 12
 			}
 			lines := wrapTextW(face, val, fontSize, weightSemiBold, wrapW)
-			rh := max(34, len(lines)*18+16)
+			rh := max(36, len(lines)*18+16)
 			if (isBadge || hasFill) && len(lines) > 1 {
 				rh = max(rh, len(lines)*18+20)
 			}
 			rows = append(rows, metricRow{
-				label:   label,
-				lines:   lines,
-				metric:  m,
-				tone:    tone,
-				cellBg:  cellBg,
-				hasFill: hasFill,
-				isBadge: isBadge,
-				h:       rh,
+				label:      label,
+				lines:      lines,
+				metric:     m,
+				tone:       tone,
+				cellBg:     cellBg,
+				cellBorder: cellBorder,
+				hasFill:    hasFill,
+				isBadge:    isBadge,
+				h:          rh,
 			})
 		}
 
@@ -407,6 +421,11 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 			c.textMidW(margin+14, y, headH, 12, weightSemiBold, loc.colMetric, pal.inkSecondary)
 			c.textRightMidW(margin+w-14, y, headH, 12, weightSemiBold, loc.colResult, pal.inkSecondary)
 
+			rowDividerCol := pal.rule
+			if pal.style == model.ReportStyleClassic {
+				rowDividerCol = pal.gridH
+			}
+
 			ry := y + headH
 			for i, r := range rows {
 				if i%2 == 1 {
@@ -419,43 +438,55 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 						c.rect(margin+1, ry, w-2, r.h-1, pal.rowStripe)
 					}
 				}
-				dot := r.tone
-				if r.metric.Unit == model.UnitMillisecond && r.metric.Status == model.StatusSuccess {
+				// Show colored semantic dot ONLY on status/graded metrics; use quiet
+				// neutral pal.borderStrong on informational geo/ASN rows.
+				dot := pal.borderStrong
+				switch {
+				case r.metric.Status != model.StatusSuccess:
+					dot = pal.metricDotColor(r.metric)
+				case r.metric.Unit == model.UnitMillisecond && r.metric.HasValue:
 					dot = pal.latencyHeatCell(r.metric.Value).bar
-				} else if r.metric.ItemID == "latency.loss" && r.metric.Status == model.StatusSuccess {
+				case r.metric.ItemID == "latency.loss" && r.metric.HasValue:
 					dot = pal.lossHeatCell(r.metric.Value).bar
-				} else if dot == pal.ink {
-					dot = pal.success
+				case strings.HasPrefix(r.metric.ItemID, "service."):
+					dot = pal.metricDotColor(r.metric)
+				case hasSTUNNATType(r.metric):
+					dot = pal.natTone(r.metric.NATType)
+				case r.metric.ItemID == "network.ip_risk":
+					dot = pal.ipQualityTone(r.metric.IPQuality)
 				}
 				c.circle(float64(margin+16), float64(ry)+float64(r.h)/2.0, 2.5, dot)
 				c.textMidW(margin+26, ry, r.h, 13, weightMedium, fitW(face, r.label, 13, weightMedium, labelColW), pal.inkSecondary)
 
 				if r.isBadge || r.hasFill {
-					bg, fg := r.cellBg, r.tone
+					bg, border, fg := r.cellBg, r.cellBorder, r.tone
 					if r.isBadge {
-						bg, _, fg = pal.metricBadge(r.metric)
+						bg, border, fg = pal.metricBadge(r.metric)
+					}
+					if pal.style == model.ReportStyleMinimal {
+						border = pal.rule
 					}
 					if len(r.lines) == 1 {
 						tw := int(math.Ceil(face.measureW(r.lines[0], 12, weightSemiBold)))
-						bw := min(valMaxW, tw+16)
-						bh := 22
+						bw := min(valMaxW, tw+18)
+						bh := 23
 						bx := margin + w - 14 - bw
 						by := ry + (r.h-bh)/2
-						c.roundRect(bx, by, bw, bh, 5, bg)
+						c.roundRectBorder(bx, by, bw, bh, 6, bg, border)
 						c.textCenterMidW(bx, bw, by, bh, 12, weightSemiBold, r.lines[0], fg)
 					} else {
 						maxTW := 0
 						for _, line := range r.lines {
 							maxTW = max(maxTW, int(math.Ceil(face.measureW(line, 12, weightSemiBold))))
 						}
-						bw := min(valMaxW, maxTW+16)
+						bw := min(valMaxW, maxTW+18)
 						bh := len(r.lines)*18 + 10
 						bx := margin + w - 14 - bw
 						by := ry + (r.h-bh)/2
-						c.roundRect(bx, by, bw, bh, 5, bg)
+						c.roundRectBorder(bx, by, bw, bh, 6, bg, border)
 						startY := by + 5
 						for j, line := range r.lines {
-							c.textMidW(bx+8, startY+j*18, 18, 12, weightSemiBold, line, fg)
+							c.textMidW(bx+9, startY+j*18, 18, 12, weightSemiBold, line, fg)
 						}
 					}
 				} else if len(r.lines) == 1 {
@@ -467,11 +498,11 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 					}
 				}
 				if i < len(rows)-1 {
-					c.rect(margin+14, ry+r.h-1, w-28, 1, pal.gridH)
+					c.rect(margin+14, ry+r.h-1, w-28, 1, rowDividerCol)
 				}
 				ry += r.h
 			}
-			y += cardH + 10
+			y += cardH + reportTopGap
 		}
 
 		// Collect diagnostics for this backend group
@@ -503,7 +534,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 			dh += len(lines)*18 + 4
 		}
 		dh += 6
-		c.roundRectBorder(margin, y, w, dh, 6, pal.calloutErrorBg, pal.calloutErrorBorder)
+		c.roundRectBorder(margin, y, w, dh, cardR, pal.calloutErrorBg, pal.calloutErrorBorder)
 		dy := y + 8
 		for idx, lines := range diagLines {
 			isTaskFail := v.Failure != nil && idx == len(diagLines)-1
@@ -519,7 +550,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 			}
 			dy += len(lines)*18 + 4
 		}
-		y += dh + 10
+		y += dh + reportTopGap
 	}
 
 	// 7. Unified 2-Line Structured Metadata Footer
@@ -535,7 +566,7 @@ func speedPanelHeight(m model.MetricView) int {
 	if len(m.Samples) == 0 {
 		return 112
 	}
-	return 270
+	return 278
 }
 
 func formatAxisSpeed(v float64) string {
@@ -726,25 +757,22 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 		accentCol = pal.speedUp
 		tintBadge = pal.badgeIndigo
 	}
+	speedHC := heatCell{bg: tintBadge.bg, fg: tintBadge.fg, bar: accentCol, barTop: accentCol}
 	if m.Status == model.StatusSuccess && m.HasValue && pal.speedGraded() {
-		hc := pal.speedHeatCell(m.Value)
-		accentCol = hc.barTop
+		speedHC = pal.speedHeatCell(m.Value)
+		accentCol = speedHC.barTop
 		if style == model.ReportStyleClassic {
-			accentCol = hc.bar
+			accentCol = speedHC.bar
 		}
-		tintBadge = badgeColors{bg: hc.bg, border: blendRGBA(pal.surface, hc.bar, 0.45), fg: hc.fg}
 	}
 
-	cardR := 8
-	cardBorder := pal.border
-	if style == model.ReportStyleClassic {
-		cardR = 4
-		cardBorder = pal.borderStrong
-	}
+	cardR := cardRadius(style)
+	cardBorder := cardBorderColor(pal)
 	c.cardBordered(x, y, w, h, cardR, cardBorder)
 
-	// Header row: directional icon badge + title (+ optional multi-thread chip) on left, duration/sample meta on right
-	drawDirectionBadge(c, x+14, y+12, isUpload, tintBadge.fg, tintBadge.bg)
+	// Calm header row: soft tinted 24x24 arrow badge + 14pt SemiBold title + optional thread chip + subtle sampling meta
+	arrowBg := blendRGBA(pal.surface, speedHC.bar, 0.12)
+	drawDirectionBadge(c, x+14, y+12, isUpload, speedHC.fg, arrowBg)
 	title := localizeItemLabel(m.ItemID, m.Label, lang, true)
 	c.textMidW(x+46, y+12, 24, 14, weightSemiBold, title, pal.ink)
 
@@ -757,8 +785,9 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 		chipX := x + 46 + titleW + 8
 		chipW := int(math.Ceil(c.face.measureW(chip, 11, weightSemiBold))) + 12
 		if chipX+chipW <= rightLimit {
-			c.roundRect(chipX, y+14, chipW, 20, 4, tintBadge.bg)
-			c.textCenterMidW(chipX, chipW, y+14, 20, 11, weightSemiBold, chip, tintBadge.fg)
+			chipBg := blendRGBA(pal.surface, speedHC.bar, 0.10)
+			c.roundRect(chipX, y+14, chipW, 20, 5, chipBg)
+			c.textCenterMidW(chipX, chipW, y+14, 20, 11, weightSemiBold, chip, speedHC.fg)
 		}
 	}
 
@@ -776,11 +805,13 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 		tagX := x + w - 14 - tw
 		drawThreadChip(tagX - 6)
 		c.textRightMidW(x+w-14, y+14, 20, 11, weightMedium, loc.noSamples, pal.subtle)
-		numY := y + 46
-		c.textW(x+14, numY, 30, weightBold, numStr, pal.ink)
-		baseline := float64(numY) + c.face.ascentPixels(30)
-		numW := c.face.measureW(numStr, 30, weightBold)
-		c.textBaselineW(float64(x+14)+numW+6, baseline, 13, weightSemiBold, unitStr, pal.muted)
+		numY := y + 42
+		numX := x + 25
+		baseline := float64(numY) + c.face.ascentPixels(32)
+		c.roundRectAlphaF(float64(x+14), baseline-22.5, 3, 22, 1.5, speedHC.bar, 1.0)
+		c.textW(numX, numY, 32, weightBold, numStr, pal.ink)
+		numW := c.face.measureW(numStr, 32, weightBold)
+		c.textBaselineW(float64(numX)+numW+6, baseline, 13, weightMedium, unitStr, pal.muted)
 		// Subtle flat heatmap bar indicator at bottom of unsampled panel
 		barY := y + h - 14
 		c.roundRect(x+14, barY, w-28, 5, 2, pal.gaugeTrack)
@@ -816,18 +847,20 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 	if end > 0 {
 		metaRight = loc.samplesDuration(end.Seconds(), len(m.Samples))
 	}
-	metaW := int(math.Ceil(c.face.measureW(metaRight, 11, weightMedium))) + 8
+	metaW := int(math.Ceil(c.face.measureW(metaRight, 11, weightRegular))) + 8
 	metaX := x + w - 14 - metaW
 	drawThreadChip(metaX - 6)
-	c.textRightMidW(x+w-14, y+14, 20, 11, weightMedium, metaRight, pal.muted)
+	c.textRightMidW(x+w-14, y+14, 20, 11, weightRegular, metaRight, pal.subtle)
 
-	// Hero readout row: bold average speed on left + heatmap-tinted Peak badge on right
-	numY := y + 42
-	c.textW(x+14, numY, 30, weightBold, numStr, pal.ink)
-	baseline := float64(numY) + c.face.ascentPixels(30)
-	numW := c.face.measureW(numStr, 30, weightBold)
-	unitX := float64(x+14) + numW + 6
-	c.textBaselineW(unitX, baseline, 13, weightSemiBold, unitStr, pal.muted)
+	// Hero KPI row: slim 3x22pt vertical tier-color pill + 32pt Bold average + 13pt Medium unit + sleek hairline peak chip
+	numY := y + 40
+	numX := x + 25
+	baseline := float64(numY) + c.face.ascentPixels(32)
+	c.roundRectAlphaF(float64(x+14), baseline-22.5, 3, 22, 1.5, speedHC.bar, 1.0)
+	c.textW(numX, numY, 32, weightBold, numStr, pal.ink)
+	numW := c.face.measureW(numStr, 32, weightBold)
+	unitX := float64(numX) + numW + 6
+	c.textBaselineW(unitX, baseline, 13, weightMedium, unitStr, pal.muted)
 
 	peakChipText := loc.peakLabel + " " + formatSpeed(peak, speedUnit)
 	peakHC := pal.speedHeatCell(peak)
@@ -837,13 +870,15 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 	chipX := x + w - 14 - chipW
 	chipY := y + 47
 	if float64(chipX) > unitX+20 {
-		c.roundRectBorder(chipX, chipY, chipW, chipH, 5, peakHC.bg, blendRGBA(pal.surface, peakHC.bar, 0.40))
+		peakBg := blendRGBA(pal.surface, peakHC.bar, 0.10)
+		peakBorder := blendRGBA(pal.surface, peakHC.bar, 0.28)
+		c.roundRectBorder(chipX, chipY, chipW, chipH, 6, peakBg, peakBorder)
 		c.textCenterMidW(chipX, chipW, chipY, chipH, 12, weightSemiBold, peakChipText, peakHC.fg)
 	}
 
-	// Combined Per-Second Heatmap Bars + Smooth Trend Spline Plot Container
-	plotX, plotY, plotW, plotH := x+14, y+88, w-28, 126
-	c.roundRectBorder(plotX, plotY, plotW, plotH, 6, pal.plotBg, pal.rule)
+	// Combined Per-Second Heatmap Bars + Smooth Trend Spline Plot Container (r=8, plotH=132)
+	plotX, plotY, plotW, plotH := x+14, y+84, w-28, 132
+	c.roundRectBorder(plotX, plotY, plotW, plotH, 8, pal.plotBg, pal.rule)
 
 	// Compute ceiling in display unit so Y-axis ticks are crisp round numbers in MB/s or Mbps!
 	peakDisp := speedDisplayValue(math.Max(peak, m.Value), speedUnit)
@@ -859,14 +894,14 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 	yAxisW := max(58, min(102, int(math.Ceil(c.face.measureW(yTopLabel, speedAxisFontSize, weightMedium)))+16))
 
 	innerX := plotX + yAxisW
-	innerY := plotY + 14
+	innerY := plotY + 12
 	innerW := max(48, plotW-yAxisW-14)
-	innerH := 82
+	innerH := 84
 	baseLineY := float64(innerY + innerH)
 
-	majorGridA, minorGridA := 0.34, 0.16
+	majorGridA, minorGridA := 0.30, 0.14
 	if pal.dark {
-		majorGridA, minorGridA = 0.40, 0.20
+		majorGridA, minorGridA = 0.36, 0.18
 	}
 	drawDashedHLine(c, innerX, innerY, innerW, pal.borderStrong, majorGridA, 2, 4)
 	drawDashedHLine(c, innerX, innerY+innerH/4, innerW, pal.borderStrong, minorGridA, 2, 5)
@@ -885,7 +920,7 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 
 	// X-axis time ticks & >= 11pt labels
 	xTickY := innerY + innerH + 1
-	xLabelY := innerY + innerH + 6
+	xLabelY := innerY + innerH + 5
 	c.rect(innerX, xTickY, 1, 3, pal.borderStrong)
 	c.rect(innerX+innerW-1, xTickY, 1, 3, pal.borderStrong)
 	if end > 0 {
@@ -909,10 +944,10 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 		}
 	}
 
-	// Layer 1: Per-second heatmap bars
+	// Layer 1: Per-second soft faded rounded-top heatmap bars
 	drawSingleNodeHeatmapBars(c, innerX, innerY, innerW, innerH, rawVals, yCeilMbps, style)
 
-	// Layer 2: Smooth trend spline + average dashed line + peak highlight dot
+	// Layer 2: Smooth trend spline + average dashed line + peak halo dot
 	nSamples := len(rawVals)
 	valToY := func(v float64) float64 {
 		clamped := math.Max(0, math.Min(yCeilMbps, v))
@@ -938,43 +973,60 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 
 	if nSamples == 1 {
 		sy := ys[0]
-		c.lineSegment(float64(innerX), sy, float64(innerX+innerW), sy, 2.0, curveCol, 0.95)
-		c.circle(xs[0], sy, 3.8, pal.surface)
-		c.circle(xs[0], sy, 2.5, curveCol)
+		c.lineSegment(float64(innerX), sy, float64(innerX+innerW), sy, singleNodeSplineWidth, curveCol, 0.95)
+		drawSingleNodeSpeedPeakDot(c, xs[0], sy, curveCol)
 	} else {
 		hasAvgLine := m.Value > 0 && m.Value <= yCeilMbps
 		avgY := 0
 		if hasAvgLine {
 			avgY = int(math.Round(valToY(m.Value)))
-			drawDashedHLine(c, innerX, avgY, innerW, pal.inkSecondary, 0.55, 3, 4)
+			drawDashedHLine(c, innerX, avgY, innerW, pal.inkSecondary, 0.48, 3, 4)
 		}
 
 		steps := max(72, min(200, innerW/2))
 		sx, sy := monotoneSpline(xs, ys, steps, float64(innerY), baseLineY)
 		for i := 1; i < len(sx); i++ {
-			c.lineSegment(sx[i-1], sy[i-1], sx[i], sy[i], 2.0, curveCol, 0.95)
+			c.lineSegment(sx[i-1], sy[i-1], sx[i], sy[i], singleNodeSplineWidth, curveCol, 0.95)
 		}
 
 		if peak > 0 && peakIdx >= 0 && peakIdx < len(xs) {
-			px, py := xs[peakIdx], ys[peakIdx]
-			c.circle(px, py, 4.0, pal.surface)
-			c.circle(px, py, 2.6, peakHC.barTop)
+			drawSingleNodeSpeedPeakDot(c, xs[peakIdx], ys[peakIdx], peakHC.barTop)
 		}
 
 		if hasAvgLine {
+			// Place the Avg pill at the left edge above the dashed avg line
+			// (clamped safely within plot bounds and away from curve start) so
+			// it never overlaps bars at the right edge.
 			avgLabel := loc.avgLabel
-			aw := int(math.Ceil(c.face.measureW(avgLabel, speedAvgTagFontSize, weightSemiBold))) + 10
+			aw := int(math.Ceil(c.face.measureW(avgLabel, speedAvgTagFontSize, weightMedium))) + 10
 			ah := 16
-			ax := innerX + innerW - aw - 3
-			ay := max(innerY+1, min(innerY+innerH-ah-1, avgY-ah/2))
-			c.roundRectBorder(ax, ay, aw, ah, 4, pal.surface, tintBadge.border)
-			c.textCenterMidW(ax, aw, ay, ah, speedAvgTagFontSize, weightSemiBold, avgLabel, tintBadge.fg)
+			ax := innerX + 4
+			ay := avgY - ah - 3
+			if ay < innerY+2 {
+				ay = avgY + 4
+			}
+			// If bar 0 rises above avgY and crosses the pill band while space
+			// exists above bar 0, lift cleanly above the curve start; otherwise
+			// stay safely clamped inside the plot frame.
+			if len(ys) > 0 {
+				curveStartY := int(math.Round(ys[0]))
+				if curveStartY >= ay && curveStartY <= ay+ah+2 {
+					if aboveStart := curveStartY - ah - 4; aboveStart >= innerY+2 {
+						ay = aboveStart
+					} else if belowAvg := avgY + 4; belowAvg+ah <= innerY+innerH-2 && curveStartY < belowAvg {
+						ay = belowAvg
+					}
+				}
+			}
+			ay = max(innerY+2, min(innerY+innerH-ah-2, ay))
+			c.roundRectBorder(ax, ay, aw, ah, 4, pal.surface, pal.border)
+			c.textCenterMidW(ax, aw, ay, ah, speedAvgTagFontSize, weightMedium, avgLabel, pal.muted)
 		}
 	}
 
-	// Bottom 3-column telemetry footer strip inside the card (>= 11pt labels)
-	footY := y + 220
-	c.rect(x+14, footY-1, w-28, 1, pal.rule)
+	// Bottom 3-column telemetry footer strip inside the card (11pt muted labels + 13pt SemiBold values)
+	footY := y + 224
+	c.rect(x+14, footY, w-28, 1, pal.rule)
 
 	type kvCell struct {
 		k, v string
@@ -1000,14 +1052,14 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 	for i, cell := range cells {
 		cx := x + 14 + i*colW
 		if i > 0 {
-			c.rect(cx, footY+8, 1, 28, pal.rule)
+			c.rect(cx, footY+10, 1, 30, pal.rule)
 		}
 		padL := 0
 		if i > 0 {
-			padL = 10
+			padL = 12
 		}
-		c.textMidW(cx+padL, footY+5, 16, 11, weightMedium, cell.k, pal.muted)
-		c.textMidW(cx+padL, footY+23, 18, 12, weightSemiBold, fitW(c.face, cell.v, 12, weightSemiBold, colW-padL-6), pal.ink)
+		c.textMidW(cx+padL, footY+7, 16, 11, weightMedium, cell.k, pal.muted)
+		c.textMidW(cx+padL, footY+25, 19, 13, weightSemiBold, fitW(c.face, cell.v, 13, weightSemiBold, colW-padL-6), pal.ink)
 	}
 }
 

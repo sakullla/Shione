@@ -13,13 +13,13 @@ import (
 )
 
 const (
-	matrixMargin        = 16
-	matrixHeaderH       = 54
-	matrixContHeaderH   = 30
-	matrixRowMinH       = 32
-	matrixSeriesRowMinH = 34
+	matrixMargin        = 20
+	matrixHeaderH       = 60
+	matrixContHeaderH   = 32
+	matrixRowMinH       = 34
+	matrixSeriesRowMinH = 36
 	matrixBadgeRowH     = 34
-	matrixSummaryRowH   = 28
+	matrixSummaryRowH   = 32
 	reportFooterH       = footerMinH
 	matrixColIdxW       = 36
 	matrixColProtoW     = 74
@@ -307,7 +307,15 @@ func sizeMatrix(face *fontFace, v model.ReportView, opts Options) matrixLayout {
 	seriesDefaultW := 120
 	speedMinW := 94
 
-	if ultraWide {
+	if colCount >= 24 {
+		minColW = 74
+		maxColW = 144
+		maxNameW = 196
+		maxEntryW = 160
+		colPad = 14
+		seriesDefaultW = 90
+		speedMinW = 82
+	} else if ultraWide {
 		minColW = 78
 		maxColW = 148
 		maxNameW = 204
@@ -482,12 +490,9 @@ type preparedMatrix struct {
 func (l matrixLayout) prepare(face *fontFace, v model.ReportView, pureUnlock bool, opts Options) preparedMatrix {
 	lang := opts.effectiveLang()
 
-	headerRowH := 34
-	if l.style == model.ReportStyleClassic {
-		headerRowH = 32
-	}
+	headerRowH := 36
 	if len(l.backends) > 1 {
-		headerRowH = 46
+		headerRowH = 48
 	}
 
 	colN := len(l.cols)
@@ -740,7 +745,7 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 		plainSub = loc.nodeCount(0)
 	}
 
-	// 1. Unified Top Bar (54pt first page, 30pt continuation pages)
+	// 1. Unified Top Bar (60pt first page, 32pt continuation pages)
 	headerH := drawReportTopBar(c, l.width, topBarInfo{
 		title:     v.Title,
 		state:     v.State,
@@ -754,18 +759,14 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 		page:      v.Page,
 		lang:      lang,
 	})
-	topGap := 10
+	topGap := reportTopGap
 	if isContinuationPage(v.Page) {
-		topGap = 8
+		topGap = reportContTopGap
 	}
 	y := headerH + topGap
 
-	cardR := 8
-	cardBorder := pal.border
-	if pal.style == model.ReportStyleClassic {
-		cardR = 4
-		cardBorder = pal.borderStrong
-	}
+	cardR := cardRadius(pal.style)
+	cardBorder := cardBorderColor(pal)
 
 	// Empty node set fallback card
 	if len(v.Nodes) == 0 {
@@ -784,7 +785,7 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 		for i, line := range lines {
 			c.textMidW(margin+16, startY+i*20, 20, 13, weightSemiBold, line, col)
 		}
-		y += eh + 10
+		y += eh + reportTopGap
 		if showBottomFooter(v.Page) {
 			return y + drawStructuredFooter(c, l.width, y, p.footer)
 		}
@@ -810,37 +811,64 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 	metricsStartX := entryX + l.entry
 	cardRightInner := margin + cardW - 1
 
+	rowDividerCol := pal.rule
+	if pal.style == model.ReportStyleClassic {
+		rowDividerCol = pal.gridH
+	}
+
 	// Helper to draw vertical column gridlines across a horizontal band [topY, topY+h).
-	drawVertGrid := func(topY, h int, lineCol color.RGBA) {
+	// Classic keeps full 1px column cage gridlines; modern & minimal retain subtle
+	// 1px separators only between logical column groups:
+	//   (a) after fixed left columns (# / node / protocol / entry) before metrics,
+	//   (b) between node-info metrics and streaming unlock service columns, and
+	//   (c) between distinct backends in multi-backend mode.
+	drawVertGrid := func(topY, h int) {
 		if h <= 0 {
 			return
 		}
-		c.rect(nameX, topY, 1, h, lineCol)
-		if !l.hideProto {
-			c.rect(protoX, topY, 1, h, lineCol)
-		}
-		if l.entry > 0 {
-			c.rect(entryX, topY, 1, h, lineCol)
+		if pal.style == model.ReportStyleClassic {
+			c.rect(nameX, topY, 1, h, pal.gridV)
+			if !l.hideProto {
+				c.rect(protoX, topY, 1, h, pal.gridV)
+			}
+			if l.entry > 0 {
+				c.rect(entryX, topY, 1, h, pal.gridV)
+			}
+			gx := metricsStartX
+			for i, col := range l.cols {
+				vc := pal.gridV
+				if len(l.backends) > 1 && i > 0 && col.backendID != l.cols[i-1].backendID {
+					vc = pal.borderStrong
+				}
+				c.rect(gx, topY, 1, h, vc)
+				gx += col.width
+			}
+			return
 		}
 		gx := metricsStartX
 		for i, col := range l.cols {
-			vc := lineCol
-			if len(l.backends) > 1 && i > 0 && col.backendID != l.cols[i-1].backendID {
-				vc = pal.borderStrong
+			if i == 0 {
+				// (a) Separator between fixed left columns and metrics
+				c.rect(gx, topY, 1, h, pal.rule)
+			} else if len(l.backends) > 1 && col.backendID != l.cols[i-1].backendID {
+				// (c) Separator between distinct backends
+				c.rect(gx, topY, 1, h, pal.border)
+			} else if strings.HasPrefix(col.itemID, "service.") != strings.HasPrefix(l.cols[i-1].itemID, "service.") {
+				// (b) Separator between node-info/speed metrics and streaming unlock services
+				c.rect(gx, topY, 1, h, pal.rule)
 			}
-			c.rect(gx, topY, 1, h, vc)
 			gx += col.width
 		}
 	}
 
-	// 2. Crisp Table Header with 1px column gridlines
+	// 2. Crisp Table Header with restrained column separators
 	if img == nil || ((y+p.headerRowH)*s > bandMinY && y*s < bandMaxY) {
 		hdrR := max(0, cardR-1)
 		c.roundRect(margin+1, y+1, cardW-2, p.headerRowH-1, hdrR, pal.headerBg)
 		if hdrR > 0 {
 			c.rect(margin+1, y+p.headerRowH-hdrR-1, cardW-2, hdrR+1, pal.headerBg)
 		}
-		drawVertGrid(y+1, p.headerRowH-2, pal.gridV)
+		drawVertGrid(y+1, p.headerRowH-2)
 		c.rect(margin+1, y+p.headerRowH-1, cardW-2, 1, cardBorder)
 
 		c.textCenterMidW(colX, matrixColIdxW, y, p.headerRowH, 12, weightSemiBold, "#", pal.subtle)
@@ -855,9 +883,9 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 		for _, col := range l.cols {
 			cw := col.width
 			if len(l.backends) > 1 {
-				c.textCenterMidW(x, cw, y+5, 19, 12, weightSemiBold, fitW(face, col.label, 12, weightSemiBold, cw-10), pal.ink)
+				c.textCenterMidW(x, cw, y+6, 19, 12, weightSemiBold, fitW(face, col.label, 12, weightSemiBold, cw-10), pal.ink)
 				bName := loc.localizeBackendName(v.BackendNames[col.backendID])
-				c.textCenterMidW(x, cw, y+25, 17, 11, weightMedium, fitW(face, bName, 11, weightMedium, cw-10), pal.muted)
+				c.textCenterMidW(x, cw, y+26, 17, 11, weightMedium, fitW(face, bName, 11, weightMedium, cw-10), pal.muted)
 			} else {
 				c.textCenterMidW(x, cw, y, p.headerRowH, 12, weightSemiBold, fitW(face, col.label, 12, weightSemiBold, cw-10), pal.ink)
 			}
@@ -950,51 +978,32 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 					}
 					if ok {
 						hc := pal.speedHeatCell(valMbps)
-						if hc.bg != pal.surface && (pal.grading.tintCells || pal.style == model.ReportStyleMinimal) {
-							c.rect(cellX, ry, cellW, rowFillH, hc.bg)
-						}
 						wt := weightSemiBold
 						if i < len(p.colMaxBW) && p.colBWCount[i] >= 2 && p.colMaxBW[i] > 0 && valMbps >= p.colMaxBW[i]*0.999 {
 							wt = weightBold
 						}
-						drawMatrixCellLines(c, face, cellX, cellW, ry, mr.h, mr.cells[i], 12, wt, hc.fg)
+						drawMatrixGradedCell(c, face, pal, cellX, ry, cellW, rowFillH, mr.h, hc, mr.cells[i], wt)
 					} else {
 						drawMatrixCellLines(c, face, cellX, cellW, ry, mr.h, mr.cells[i], 12, weightMedium, pal.muted)
 					}
 				} else {
-					bg, _, fg := pal.metricBadge(m)
-					if pal.style == model.ReportStyleMinimal {
-						bg = blendRGBA(pal.surface, bg, 0.45)
-					}
-					c.rect(cellX, ry, cellW, rowFillH, bg)
-					drawMatrixCellLines(c, face, cellX, cellW, ry, mr.h, mr.cells[i], 12, weightSemiBold, fg)
+					drawMatrixStatusCell(c, face, pal, cellX, ry, cellW, rowFillH, mr.h, m, mr.cells[i])
 				}
 
 			default: // colKindMetric
 				if useMatrixBadge(m) {
 					if m.Status == model.StatusUnknown || m.Status == StatusMissing || m.Status == StatusUnselected {
-						// Quiet neutral states stay on clean row surface instead of muddy gray blocks.
+						// Quiet neutral states stay on clean row surface without box or dot.
 						drawMatrixCellLines(c, face, cellX, cellW, ry, mr.h, mr.cells[i], 12, weightRegular, pal.subtle)
 					} else {
-						bg, _, fg := pal.metricBadge(m)
-						if pal.style == model.ReportStyleMinimal {
-							bg = blendRGBA(pal.surface, bg, 0.45)
-						}
-						c.rect(cellX, ry, cellW, rowFillH, bg)
-						drawMatrixCellLines(c, face, cellX, cellW, ry, mr.h, mr.cells[i], 12, weightSemiBold, fg)
+						drawMatrixStatusCell(c, face, pal, cellX, ry, cellW, rowFillH, mr.h, m, mr.cells[i])
 					}
 				} else if m.Status == model.StatusSuccess && m.HasValue && m.Unit == model.UnitMillisecond {
 					hc := pal.latencyHeatCell(m.Value)
-					if hc.bg != pal.surface && (pal.grading.tintCells || pal.style == model.ReportStyleMinimal) {
-						c.rect(cellX, ry, cellW, rowFillH, hc.bg)
-					}
-					drawMatrixCellLines(c, face, cellX, cellW, ry, mr.h, mr.cells[i], 12, weightSemiBold, hc.fg)
+					drawMatrixGradedCell(c, face, pal, cellX, ry, cellW, rowFillH, mr.h, hc, mr.cells[i], weightSemiBold)
 				} else if m.Status == model.StatusSuccess && m.HasValue && m.ItemID == "latency.loss" {
 					hc := pal.lossHeatCell(m.Value)
-					if hc.bg != pal.surface && (pal.grading.tintCells || pal.style == model.ReportStyleMinimal) {
-						c.rect(cellX, ry, cellW, rowFillH, hc.bg)
-					}
-					drawMatrixCellLines(c, face, cellX, cellW, ry, mr.h, mr.cells[i], 12, weightSemiBold, hc.fg)
+					drawMatrixGradedCell(c, face, pal, cellX, ry, cellW, rowFillH, mr.h, hc, mr.cells[i], weightSemiBold)
 				} else {
 					drawMatrixCellLines(c, face, cellX, cellW, ry, mr.h, mr.cells[i], 12, weightMedium, pal.inkSecondary)
 				}
@@ -1002,12 +1011,12 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 			x += cw
 		}
 
-		// Crisp 1px vertical & horizontal gridlines for this row
-		drawVertGrid(ry, rowFillH, pal.gridV)
-		c.rect(margin+1, ry+rowFillH, cardW-2, 1, pal.gridH)
+		// Restrained vertical group separators & crisp 1px horizontal row divider
+		drawVertGrid(ry, rowFillH)
+		c.rect(margin+1, ry+rowFillH, cardW-2, 1, rowDividerCol)
 	}
 
-	// 4. Compact Availability & Peak Summary Row (28pt)
+	// 4. Compact Availability & Peak Summary Row (32pt)
 	ry := bodyY + p.bodyH
 	if img != nil && (ry+matrixSummaryRowH)*s > bandMinY && ry*s < bandMaxY {
 		botR := max(0, cardR-1)
@@ -1016,7 +1025,7 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 			c.rect(margin+1, ry, cardW-2, botR+1, pal.headerBg)
 		}
 		c.rect(margin+1, ry, cardW-2, 1, cardBorder)
-		drawVertGrid(ry+1, matrixSummaryRowH-2, pal.gridV)
+		drawVertGrid(ry+1, matrixSummaryRowH-2)
 
 		hasMixedSummary := false
 		for _, col := range l.cols {
@@ -1073,17 +1082,17 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 		}
 	}
 
-	y += totalCardH + 10
+	y += totalCardH + reportTopGap
 
 	// Optional task-level failure banner
 	if v.Failure != nil {
 		fLines := wrapTextW(face, failureTextLang(v.Failure, lang), 12, weightSemiBold, cardW-28)
 		fh := len(fLines)*18 + 16
-		c.roundRectBorder(margin, y, cardW, fh, 6, pal.calloutErrorBg, pal.calloutErrorBorder)
+		c.roundRectBorder(margin, y, cardW, fh, cardR, pal.calloutErrorBg, pal.calloutErrorBorder)
 		for i, line := range fLines {
 			c.textW(margin+12, y+8+i*18, 12, weightSemiBold, line, pal.calloutErrorTitle)
 		}
-		y += fh + 8
+		y += fh + reportContTopGap
 	}
 
 	// 5. Structured 2-Line Metadata Footer (single-page or last page only)
@@ -1091,6 +1100,121 @@ func (p preparedMatrix) draw(img *image.RGBA, face *fontFace, v model.ReportView
 		return y
 	}
 	return y + drawStructuredFooter(c, l.width, y, p.footer)
+}
+
+// drawMatrixGradedCell renders a calibrated numeric heat cell (latency, packet
+// loss, avg/max speed) according to the active visual style:
+//   - modern: inset rounded heat pill (r=6) with subtle inner-tone border
+//   - classic: full-bleed cell fill with crisp high-contrast text
+//   - minimal: clean row surface + 2.5px tier indicator dot + crisp text
+func drawMatrixGradedCell(c sheetCanvas, face *fontFace, pal reportPalette, cellX, ry, cellW, rowFillH, rowH int, hc heatCell, lines []string, wt int) {
+	switch pal.style {
+	case model.ReportStyleClassic:
+		if hc.bg != pal.surface && pal.grading.tintCells {
+			c.rect(cellX, ry, cellW, rowFillH, hc.bg)
+		}
+		drawMatrixCellLines(c, face, cellX, cellW, ry, rowH, lines, 12, wt, hc.fg)
+	case model.ReportStyleMinimal:
+		drawMatrixMinimalDotLines(c, face, cellX, cellW, ry, rowFillH, lines, 12, wt, hc.bar, hc.fg)
+	default: // modern
+		if hc.bg != pal.surface && pal.grading.tintCells {
+			borderCol := blendRGBA(hc.bg, hc.bar, 0.16)
+			drawMatrixInsetPill(c, face, cellX, ry, cellW, rowFillH, 6, hc.bg, borderCol, lines, 12, wt, hc.fg)
+		} else {
+			drawMatrixCellLines(c, face, cellX, cellW, ry, rowH, lines, 12, wt, hc.fg)
+		}
+	}
+}
+
+// drawMatrixStatusCell renders a non-unknown unlock/status/NAT/IP-risk badge
+// cell according to the active visual style:
+//   - modern: compact inset rounded pill (padX=4, padY=4, r=5) floating on clean surface
+//   - classic: full-bleed semantic fill
+//   - minimal: clean surface + 2.5px semantic status dot + colored text
+func drawMatrixStatusCell(c sheetCanvas, face *fontFace, pal reportPalette, cellX, ry, cellW, rowFillH, rowH int, m model.MetricView, lines []string) {
+	bg, border, fg := pal.metricBadge(m)
+	switch pal.style {
+	case model.ReportStyleClassic:
+		c.rect(cellX, ry, cellW, rowFillH, bg)
+		drawMatrixCellLines(c, face, cellX, cellW, ry, rowH, lines, 12, weightSemiBold, fg)
+	case model.ReportStyleMinimal:
+		drawMatrixMinimalDotLines(c, face, cellX, cellW, ry, rowFillH, lines, 12, weightSemiBold, pal.metricDotColor(m), fg)
+	default: // modern
+		drawMatrixInsetPill(c, face, cellX, ry, cellW, rowFillH, 5, bg, border, lines, 12, weightSemiBold, fg)
+	}
+}
+
+// drawMatrixInsetPill draws an inset rounded capsule inside a matrix cell with
+// proportional padding clamping on tight columns/rows so text never touches
+// the capsule edge.
+func drawMatrixInsetPill(c sheetCanvas, face *fontFace, cellX, cellY, cellW, cellH, radius int, bg, border color.RGBA, lines []string, size, weight int, fg color.RGBA) {
+	if cellW <= 12 || cellH <= 12 {
+		c.rect(cellX, cellY, cellW, cellH, bg)
+		drawMatrixCellLines(c, face, cellX, cellW, cellY, cellH, lines, size, weight, fg)
+		return
+	}
+	maxTW := 0.0
+	for _, line := range lines {
+		if tw := face.measureW(line, size, weight); tw > maxTW {
+			maxTW = tw
+		}
+	}
+	padX := 4
+	if avail := cellW - 2*padX; avail < int(math.Ceil(maxTW))+6 {
+		padX = max(2, min(4, (cellW-int(math.Ceil(maxTW))-6)/2))
+	}
+	padY := 4
+	minInnerH := max(16, len(lines)*17+4)
+	if cellH-2*padY < minInnerH {
+		padY = max(2, min(4, (cellH-minInnerH)/2))
+	}
+	px, py := cellX+padX, cellY+padY
+	pw, ph := cellW-2*padX, cellH-2*padY
+	r := min(radius, pw/2, ph/2)
+	c.roundRectBorder(px, py, pw, ph, r, bg, border)
+	drawMatrixCellLines(c, face, px, pw, py, ph, lines, size, weight, fg)
+}
+
+// drawMatrixMinimalDotLines draws centered cell text prefixed by a crisp 2.5px
+// semantic/tier indicator dot on the clean row surface for minimal style.
+func drawMatrixMinimalDotLines(c sheetCanvas, face *fontFace, x, w, y, h int, lines []string, size, weight int, dotCol, fg color.RGBA) {
+	if len(lines) == 0 {
+		return
+	}
+	const dotR = 2.5
+	const dotGap = 5.0
+	if len(lines) == 1 {
+		tw := face.measureW(lines[0], size, weight)
+		totalW := 2*dotR + dotGap + tw
+		if totalW <= float64(w-4) {
+			startX := float64(x) + (float64(w)-totalW)/2.0
+			c.circle(startX+dotR, float64(y)+float64(h)/2.0, dotR, dotCol)
+			c.textMidW(int(math.Round(startX+2*dotR+dotGap)), y, h, size, weight, lines[0], fg)
+			return
+		}
+		drawMatrixCellLines(c, face, x, w, y, h, lines, size, weight, fg)
+		return
+	}
+	maxTW := 0.0
+	for _, line := range lines {
+		if tw := face.measureW(line, size, weight); tw > maxTW {
+			maxTW = tw
+		}
+	}
+	totalW := 2*dotR + dotGap + maxTW
+	if totalW <= float64(w-4) {
+		startX := float64(x) + (float64(w)-totalW)/2.0
+		textBoxX := int(math.Round(startX + 2*dotR + dotGap))
+		textBoxW := int(math.Ceil(maxTW))
+		c.circle(startX+dotR, float64(y)+float64(h)/2.0, dotR, dotCol)
+		startY := y + (h-len(lines)*17)/2
+		for j, line := range lines {
+			tw := face.measureW(line, size, weight)
+			c.textW(textBoxX+int((float64(textBoxW)-tw)/2.0), startY+j*17, size, weight, line, fg)
+		}
+		return
+	}
+	drawMatrixCellLines(c, face, x, w, y, h, lines, size, weight, fg)
 }
 
 func drawMatrixCellLines(c sheetCanvas, face *fontFace, x, w, y, h int, lines []string, size, weight int, col color.RGBA) {
