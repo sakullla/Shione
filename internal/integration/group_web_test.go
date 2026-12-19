@@ -8,12 +8,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -460,5 +462,396 @@ func TestGroupMiniAppGuestInviteEndToEnd(t *testing.T) {
 	// Guest STILL has zero personal testing access after completing the invite!
 	if code := doJSON("GET", "/v1/backends", nil, nil); code != http.StatusForbidden {
 		t.Fatalf("post-invite guest /v1/backends = %d, want 403", code)
+	}
+}
+
+// TestGroupScaleTiersOverridesInstanceCustomThresholdsEndToEnd verifies across
+// real HTTP endpoints (/v1/catalog?group_id=, /v1/tasks/{id}/report.png, and
+// /v1/shares/{token}) that when Instance report_defaults defines custom
+// latency_thresholds/speed_thresholds:
+//  1. A group's independent report_prefs with scale_tiers=9 (no custom
+//     thresholds) clears the inherited custom thresholds in rendered PNGs and
+//     SharedTaskView.ReportPrefs.
+//  2. A one-off ?scale_tiers=7 or ?scale_tiers=9 query clears inherited custom
+//     thresholds on both task and shared PNGs.
+//  3. A non-tier override (group theme=dark or query ?theme=dark without
+//     scale_tiers) preserves inherited custom thresholds.
+func TestGroupScaleTiersOverridesInstanceCustomThresholdsEndToEnd(t *testing.T) {
+	ctx := context.Background()
+	target := newTestTarget(t)
+	app, err := Start(ctx, Config{
+		Role:    RoleStandalone,
+		DataDir: t.TempDir(),
+		Control: Control{
+			Listen:       "127.0.0.1:0",
+			Admins:       []string{"root"},
+			AutoDispatch: boolPtr(false),
+			APIAuth: APIAuth{
+				Mode: "bearer",
+				Tokens: map[string]string{
+					"root-token":  "root",
+					"alice-token": "7001",
+				},
+			},
+		},
+		Users:   []User{{ID: "7001", Name: "AliceAdmin", Grant: true}},
+		Targets: latencyTargets(target),
+		Backends: []Backend{
+			{ID: "edge-local", Name: "Edge Local", Kind: string(model.BackendLocal), State: string(model.BackendOnline), MaxConcurrentNodes: 4},
+		},
+	})
+	if err != nil {
+		t.Fatalf("start standalone app: %v", err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+
+	const (
+		groupFine      = "-100961"
+		groupThemeOnly = "-100962"
+		groupInherit   = "-100963"
+	)
+	app.Controller().SetGroupMemberVerifier(func(_ context.Context, groupID, tg string) (control.GroupMembership, error) {
+		if tg == "7001" && (groupID == groupFine || groupID == groupThemeOnly || groupID == groupInherit) {
+			return control.GroupMembership{Member: true, Admin: true}, nil
+		}
+		return control.GroupMembership{}, nil
+	})
+	for _, gid := range []string{groupFine, groupThemeOnly, groupInherit} {
+		if _, err := app.Controller().AllocateGroup(ctx, "root", control.GroupAllocation{
+			ID:       gid,
+			Name:     "TierOverride-" + gid,
+			Enabled:  true,
+			Backends: []string{"edge-local"},
+			Limits:   control.GroupLimits{Tasks: 20, DownloadBytes: -1, UploadBytes: -1},
+		}); err != nil {
+			t.Fatalf("allocate group %s: %v", gid, err)
+		}
+	}
+
+	base := app.ControlURL()
+	client := &http.Client{Timeout: 30 * time.Second}
+
+	// 1. Instance defaults define custom 4-threshold latency & speed scales.
+	instLat := []int{50, 150, 300, 600}
+	instSpd := []float64{20, 100, 300, 800}
+	if code := putJSON(t, client, base+"/v1/admin/settings/report", "root-token", model.ReportPreferences{
+		Theme:             model.ReportThemeLight,
+		Style:             model.ReportStyleModern,
+		ColorPreset:       model.ColorPresetDefault,
+		ScaleTiers:        model.ScaleTiersStandard,
+		LatencyThresholds: instLat,
+		SpeedThresholds:   instSpd,
+		Brand:             "InstCustomThresh",
+	}, nil); code != http.StatusOK {
+		t.Fatalf("PUT /v1/admin/settings/report status = %d", code)
+	}
+
+	// 2. Configure the three groups via HTTP PUT /v1/groups/{id}/policy.
+	putGroupPolicy := func(gid string, rp *model.ReportPreferences) {
+		t.Helper()
+		if code := putJSON(t, client, base+"/v1/groups/"+gid+"/policy", "alice-token", control.GroupPolicy{
+			Enabled:          true,
+			Backends:         []string{"edge-local"},
+			Limits:           control.GroupLimits{Tasks: 20, DownloadBytes: -1, UploadBytes: -1},
+			AllowPublicShare: true,
+			ReportPrefs:      rp,
+		}, nil); code != http.StatusOK {
+			t.Fatalf("PUT /v1/groups/%s/policy status = %d", gid, code)
+		}
+	}
+	putGroupPolicy(groupFine, &model.ReportPreferences{ScaleTiers: model.ScaleTiersFine})
+	putGroupPolicy(groupThemeOnly, &model.ReportPreferences{Theme: model.ReportThemeDark})
+	putGroupPolicy(groupInherit, nil)
+
+	// 3. Verify GET /v1/catalog?group_id=... surfaces instance custom thresholds
+	//    and each group's stored independent report_prefs accurately.
+	var catFine, catThemeOnly, catInherit control.CatalogView
+	if code := getJSON(t, client, base+"/v1/catalog?group_id="+groupFine, "alice-token", &catFine); code != http.StatusOK {
+		t.Fatalf("GET catalog groupFine = %d", code)
+	}
+	if !slices.Equal(catFine.ReportDefaults.LatencyThresholds, instLat) || !slices.Equal(catFine.ReportDefaults.SpeedThresholds, instSpd) {
+		t.Fatalf("catalog groupFine report_defaults thresholds = (%v, %v), want (%v, %v)",
+			catFine.ReportDefaults.LatencyThresholds, catFine.ReportDefaults.SpeedThresholds, instLat, instSpd)
+	}
+	if catFine.GroupReportPrefs == nil || catFine.GroupReportPrefs.ScaleTiers != model.ScaleTiersFine ||
+		len(catFine.GroupReportPrefs.LatencyThresholds) != 0 || len(catFine.GroupReportPrefs.SpeedThresholds) != 0 {
+		t.Fatalf("catalog groupFine group_report_prefs = %+v, want scale_tiers=9 with empty custom thresholds", catFine.GroupReportPrefs)
+	}
+
+	if code := getJSON(t, client, base+"/v1/catalog?group_id="+groupThemeOnly, "alice-token", &catThemeOnly); code != http.StatusOK {
+		t.Fatalf("GET catalog groupThemeOnly = %d", code)
+	}
+	if catThemeOnly.GroupReportPrefs == nil || catThemeOnly.GroupReportPrefs.Theme != model.ReportThemeDark ||
+		catThemeOnly.GroupReportPrefs.ScaleTiers != 0 || len(catThemeOnly.GroupReportPrefs.LatencyThresholds) != 0 {
+		t.Fatalf("catalog groupThemeOnly group_report_prefs = %+v, want theme=dark without scale_tiers/thresholds", catThemeOnly.GroupReportPrefs)
+	}
+
+	if code := getJSON(t, client, base+"/v1/catalog?group_id="+groupInherit, "alice-token", &catInherit); code != http.StatusOK {
+		t.Fatalf("GET catalog groupInherit = %d", code)
+	}
+	if catInherit.GroupReportPrefs != nil {
+		t.Fatalf("catalog groupInherit group_report_prefs = %+v, want nil", catInherit.GroupReportPrefs)
+	}
+
+	// 4. Create deterministic completed tasks in each group (Latency=130ms and
+	//    Download=50Mbps map to distinct color tiers across custom [50,150,300,600]/
+	//    [20,100,300,800], built-in 7-tier, and built-in 9-tier scales).
+	createDeterministicTask := func(gid string) model.TaskStatus {
+		t.Helper()
+		var created model.TaskStatus
+		if code := postJSON(t, client, base+"/v1/tasks", "alice-token", control.SubmitRequest{
+			Direct:   true,
+			GroupID:  gid,
+			Backends: []string{"edge-local"},
+			Input:    control.InputRequest{Kind: model.InputNativeYAML, Value: workingOnlyYAML(1080)},
+			Items:    []string{engine.ItemTCPPing, engine.ItemDownload},
+		}, &created); code != http.StatusCreated {
+			t.Fatalf("POST /v1/tasks (group=%s) status = %d", gid, code)
+		}
+		var res control.TaskResult
+		if code := getJSON(t, client, base+"/v1/tasks/"+created.TaskID+"/result", "alice-token", &res); code != http.StatusOK || len(res.NodeOrder) != 1 {
+			t.Fatalf("GET /v1/tasks/%s/result status=%d nodes=%d", created.TaskID, code, len(res.NodeOrder))
+		}
+		nodeID := res.NodeOrder[0]
+		if _, err := app.Controller().ApplyReceipt(ctx, control.Receipt{
+			TaskID:    created.TaskID,
+			BackendID: "edge-local",
+			Attempt:   1,
+			Final:     true,
+			Measurements: []model.Measurement{
+				{NodeID: nodeID, BackendID: "edge-local", ItemID: engine.ItemTCPPing, Kind: model.MetricLatency, Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 130},
+				{NodeID: nodeID, BackendID: "edge-local", ItemID: engine.ItemDownload, Kind: model.MetricDownload, Unit: model.UnitMegabit, Status: model.StatusSuccess, HasValue: true, Value: 50},
+			},
+		}); err != nil {
+			t.Fatalf("ApplyReceipt(%s): %v", created.TaskID, err)
+		}
+		return created
+	}
+
+	taskFine := createDeterministicTask(groupFine)
+	taskThemeOnly := createDeterministicTask(groupThemeOnly)
+	taskInherit := createDeterministicTask(groupInherit)
+
+	fetchPNG := func(route, token string) []byte {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, base+route, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", route, err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status=%d body=%s", route, resp.StatusCode, raw)
+		}
+		if _, err := png.DecodeConfig(bytes.NewReader(raw)); err != nil {
+			t.Fatalf("GET %s invalid PNG: %v", route, err)
+		}
+		return raw
+	}
+	// fetchPNGPair fetches two PNGs within the same wall-clock minute so the
+	// header timestamp ("2006-01-02 15:04 MST") cannot flake across :59 -> :00.
+	fetchPNGPair := func(routeA, routeB, token string) ([]byte, []byte) {
+		t.Helper()
+		for attempt := 0; attempt < 2; attempt++ {
+			minBefore := time.Now().Minute()
+			a := fetchPNG(routeA, token)
+			b := fetchPNG(routeB, token)
+			if time.Now().Minute() == minBefore {
+				return a, b
+			}
+		}
+		return fetchPNG(routeA, token), fetchPNG(routeB, token)
+	}
+
+	const explicitInstThreshQuery = "&latency_thresholds=50,150,300,600&speed_thresholds=20,100,300,800"
+
+	// 5. Verify /v1/tasks/{id}/report.png:
+	//    - groupFine (scale_tiers=9, no custom thresholds): clears instance custom thresholds.
+	fineBase, fineQ9 := fetchPNGPair(
+		"/v1/tasks/"+taskFine.TaskID+"/report.png?scale=1",
+		"/v1/tasks/"+taskFine.TaskID+"/report.png?scale=1&scale_tiers=9",
+		"alice-token",
+	)
+	if !bytes.Equal(fineBase, fineQ9) {
+		t.Fatal("groupFine default task PNG diverged from ?scale_tiers=9 (inherited instance custom thresholds were not cleared)")
+	}
+	fineBase, fineQ7 := fetchPNGPair(
+		"/v1/tasks/"+taskFine.TaskID+"/report.png?scale=1",
+		"/v1/tasks/"+taskFine.TaskID+"/report.png?scale=1&scale_tiers=7",
+		"alice-token",
+	)
+	if bytes.Equal(fineBase, fineQ7) {
+		t.Fatal("groupFine default task PNG (9-tier) unexpectedly matched ?scale_tiers=7")
+	}
+	fineBase, fineExplicitCustom := fetchPNGPair(
+		"/v1/tasks/"+taskFine.TaskID+"/report.png?scale=1",
+		"/v1/tasks/"+taskFine.TaskID+"/report.png?scale=1"+explicitInstThreshQuery,
+		"alice-token",
+	)
+	if bytes.Equal(fineBase, fineExplicitCustom) {
+		t.Fatal("groupFine default task PNG unexpectedly matched instance custom thresholds")
+	}
+
+	//    - groupInherit (inherits instance custom thresholds): ?scale_tiers=7|9
+	//      overrides custom thresholds, while ?theme=dark preserves them.
+	inhBase, inhExplicitCustom := fetchPNGPair(
+		"/v1/tasks/"+taskInherit.TaskID+"/report.png?scale=1",
+		"/v1/tasks/"+taskInherit.TaskID+"/report.png?scale=1"+explicitInstThreshQuery,
+		"alice-token",
+	)
+	if !bytes.Equal(inhBase, inhExplicitCustom) {
+		t.Fatal("groupInherit default task PNG did not apply inherited instance custom thresholds")
+	}
+	inhBase, inhQ7 := fetchPNGPair(
+		"/v1/tasks/"+taskInherit.TaskID+"/report.png?scale=1",
+		"/v1/tasks/"+taskInherit.TaskID+"/report.png?scale=1&scale_tiers=7",
+		"alice-token",
+	)
+	if bytes.Equal(inhBase, inhQ7) {
+		t.Fatal("one-off ?scale_tiers=7 query did not override inherited instance custom thresholds on task PNG")
+	}
+	inhQ7, inhQ9 := fetchPNGPair(
+		"/v1/tasks/"+taskInherit.TaskID+"/report.png?scale=1&scale_tiers=7",
+		"/v1/tasks/"+taskInherit.TaskID+"/report.png?scale=1&scale_tiers=9",
+		"alice-token",
+	)
+	if bytes.Equal(inhBase, inhQ9) {
+		t.Fatal("one-off ?scale_tiers=9 query did not override inherited instance custom thresholds on task PNG")
+	}
+	if bytes.Equal(inhQ7, inhQ9) {
+		t.Fatal("one-off ?scale_tiers=7 and ?scale_tiers=9 produced identical task PNGs")
+	}
+	inhDark, inhDarkExplicitCustom := fetchPNGPair(
+		"/v1/tasks/"+taskInherit.TaskID+"/report.png?scale=1&theme=dark",
+		"/v1/tasks/"+taskInherit.TaskID+"/report.png?scale=1&theme=dark"+explicitInstThreshQuery,
+		"alice-token",
+	)
+	if !bytes.Equal(inhDark, inhDarkExplicitCustom) {
+		t.Fatal("non-tier ?theme=dark query failed to preserve inherited instance custom thresholds on task PNG")
+	}
+	inhDark, inhDarkQ7 := fetchPNGPair(
+		"/v1/tasks/"+taskInherit.TaskID+"/report.png?scale=1&theme=dark",
+		"/v1/tasks/"+taskInherit.TaskID+"/report.png?scale=1&theme=dark&scale_tiers=7",
+		"alice-token",
+	)
+	if bytes.Equal(inhDark, inhDarkQ7) {
+		t.Fatal("?theme=dark&scale_tiers=7 did not differ from ?theme=dark preserving custom thresholds")
+	}
+
+	//    - groupThemeOnly (group theme=dark without scale_tiers): preserves
+	//      inherited instance custom thresholds until overridden by ?scale_tiers=7|9.
+	themeBase, themeExplicitCustom := fetchPNGPair(
+		"/v1/tasks/"+taskThemeOnly.TaskID+"/report.png?scale=1",
+		"/v1/tasks/"+taskThemeOnly.TaskID+"/report.png?scale=1"+explicitInstThreshQuery,
+		"alice-token",
+	)
+	if !bytes.Equal(themeBase, themeExplicitCustom) {
+		t.Fatal("groupThemeOnly default task PNG failed to preserve inherited instance custom thresholds")
+	}
+	themeBase, themeQ9 := fetchPNGPair(
+		"/v1/tasks/"+taskThemeOnly.TaskID+"/report.png?scale=1",
+		"/v1/tasks/"+taskThemeOnly.TaskID+"/report.png?scale=1&scale_tiers=9",
+		"alice-token",
+	)
+	if bytes.Equal(themeBase, themeQ9) {
+		t.Fatal("groupThemeOnly ?scale_tiers=9 did not override inherited instance custom thresholds")
+	}
+
+	// 6. Verify /v1/shares/{token} and /v1/shares/{token}/report.png:
+	createShare := func(taskID string) control.TaskShare {
+		t.Helper()
+		var sh control.TaskShare
+		if code := postJSON(t, client, base+"/v1/tasks/"+taskID+"/shares", "alice-token", control.CreateShareRequest{TTL: "24h"}, &sh); code != http.StatusCreated {
+			t.Fatalf("POST share for %s status = %d", taskID, code)
+		}
+		return sh
+	}
+	shareFine := createShare(taskFine.TaskID)
+	shareThemeOnly := createShare(taskThemeOnly.TaskID)
+	shareInherit := createShare(taskInherit.TaskID)
+
+	var svFine, svThemeOnly, svInherit control.SharedTaskView
+	if code := getJSON(t, client, base+"/v1/shares/"+shareFine.Token, "", &svFine); code != http.StatusOK {
+		t.Fatalf("GET shareFine view = %d", code)
+	}
+	if svFine.ReportPrefs.ScaleTiers != model.ScaleTiersFine ||
+		len(svFine.ReportPrefs.LatencyThresholds) != 0 ||
+		len(svFine.ReportPrefs.SpeedThresholds) != 0 {
+		t.Fatalf("shareFine ReportPrefs = %+v, want scale_tiers=9 and cleared custom thresholds", svFine.ReportPrefs)
+	}
+
+	if code := getJSON(t, client, base+"/v1/shares/"+shareThemeOnly.Token, "", &svThemeOnly); code != http.StatusOK {
+		t.Fatalf("GET shareThemeOnly view = %d", code)
+	}
+	if svThemeOnly.ReportPrefs.Theme != model.ReportThemeDark ||
+		!slices.Equal(svThemeOnly.ReportPrefs.LatencyThresholds, instLat) ||
+		!slices.Equal(svThemeOnly.ReportPrefs.SpeedThresholds, instSpd) {
+		t.Fatalf("shareThemeOnly ReportPrefs = %+v, want theme=dark and preserved instance custom thresholds", svThemeOnly.ReportPrefs)
+	}
+
+	if code := getJSON(t, client, base+"/v1/shares/"+shareInherit.Token, "", &svInherit); code != http.StatusOK {
+		t.Fatalf("GET shareInherit view = %d", code)
+	}
+	if !slices.Equal(svInherit.ReportPrefs.LatencyThresholds, instLat) ||
+		!slices.Equal(svInherit.ReportPrefs.SpeedThresholds, instSpd) {
+		t.Fatalf("shareInherit ReportPrefs = %+v, want preserved instance custom thresholds", svInherit.ReportPrefs)
+	}
+
+	// Shared PNGs mirror the exact same override vs preservation semantics.
+	shFineBase, shFineQ9 := fetchPNGPair(
+		"/v1/shares/"+shareFine.Token+"/report.png?scale=1",
+		"/v1/shares/"+shareFine.Token+"/report.png?scale=1&scale_tiers=9",
+		"",
+	)
+	if !bytes.Equal(shFineBase, shFineQ9) {
+		t.Fatal("shareFine PNG diverged from ?scale_tiers=9 (inherited custom thresholds were not cleared)")
+	}
+	shFineBase, shFineQ7 := fetchPNGPair(
+		"/v1/shares/"+shareFine.Token+"/report.png?scale=1",
+		"/v1/shares/"+shareFine.Token+"/report.png?scale=1&scale_tiers=7",
+		"",
+	)
+	if bytes.Equal(shFineBase, shFineQ7) {
+		t.Fatal("shareFine PNG unexpectedly matched ?scale_tiers=7")
+	}
+
+	shInhBase, shInhQ9 := fetchPNGPair(
+		"/v1/shares/"+shareInherit.Token+"/report.png?scale=1",
+		"/v1/shares/"+shareInherit.Token+"/report.png?scale=1&scale_tiers=9",
+		"",
+	)
+	if bytes.Equal(shInhBase, shInhQ9) {
+		t.Fatal("shareInherit ?scale_tiers=9 did not override inherited instance custom thresholds")
+	}
+	shInhBase, shInhQ7 := fetchPNGPair(
+		"/v1/shares/"+shareInherit.Token+"/report.png?scale=1",
+		"/v1/shares/"+shareInherit.Token+"/report.png?scale=1&scale_tiers=7",
+		"",
+	)
+	if bytes.Equal(shInhBase, shInhQ7) {
+		t.Fatal("shareInherit ?scale_tiers=7 did not override inherited instance custom thresholds")
+	}
+	shInhDark, shInhDarkExplicitCustom := fetchPNGPair(
+		"/v1/shares/"+shareInherit.Token+"/report.png?scale=1&theme=dark",
+		"/v1/shares/"+shareInherit.Token+"/report.png?scale=1&theme=dark"+explicitInstThreshQuery,
+		"",
+	)
+	if !bytes.Equal(shInhDark, shInhDarkExplicitCustom) {
+		t.Fatal("shareInherit non-tier ?theme=dark query failed to preserve inherited instance custom thresholds")
+	}
+	shInhDark, shInhDarkQ7 := fetchPNGPair(
+		"/v1/shares/"+shareInherit.Token+"/report.png?scale=1&theme=dark",
+		"/v1/shares/"+shareInherit.Token+"/report.png?scale=1&theme=dark&scale_tiers=7",
+		"",
+	)
+	if bytes.Equal(shInhDark, shInhDarkQ7) {
+		t.Fatal("shareInherit ?theme=dark&scale_tiers=7 did not override inherited custom thresholds")
 	}
 }
