@@ -381,7 +381,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
         aria-modal="true"
         aria-label={t("命令面板")}
         tabIndex={-1}
-        className="panel-elevated palette-enter flex max-h-[72vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl focus:outline-none"
+        className="panel-elevated palette-enter flex max-h-[72vh] w-full max-w-lg flex-col overflow-hidden rounded-xl focus:outline-none"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >
@@ -430,7 +430,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
                           type="button"
                           onMouseEnter={() => setActiveIndex(index)}
                           onClick={() => execute(item)}
-                          className={`flex w-full items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-colors ${
+                          className={`flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left transition-colors ${
                             isHighlighted
                               ? isDanger
                                 ? "bg-[var(--bad-soft)] text-[var(--bad)]"
@@ -441,12 +441,12 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
                           }`}
                         >
                           <span
-                            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition-colors ${
+                            className={`flex h-6 w-6 shrink-0 items-center justify-center transition-colors ${
                               isHighlighted
                                 ? isDanger
-                                  ? "border-[var(--bad-line)] bg-[var(--surface)] text-[var(--bad)]"
-                                  : "border-[var(--brand-line)] bg-[var(--surface)] text-[var(--brand)] shadow-[var(--shadow-xs)]"
-                                : "border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)]"
+                                  ? "text-[var(--bad)]"
+                                  : "text-[var(--brand-ink)]"
+                                : "text-[var(--muted)]"
                             }`}
                           >
                             {item.icon}

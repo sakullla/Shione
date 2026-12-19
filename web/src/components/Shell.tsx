@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
-  Globe,
   History,
   LogOut,
   Moon,
@@ -104,7 +103,7 @@ export function Shell({
     },
   ];
 
-  const mobileNavItems = showAdmin
+  const navItems = showAdmin
     ? [
         ...dailyNavItems,
         {
@@ -153,10 +152,6 @@ export function Shell({
     document.title = `${titles[route.page]} · ${t("汐音")}`;
   }, [route.page, route.rawPage, activeGroup, showAdmin, lang]);
 
-  const displayName =
-    account?.name || account?.username || t("Telegram 用户");
-  const avatarChar = Array.from(displayName)[0]?.toUpperCase() || "汐";
-
   const workspaceOptions = useMemo(
     () => [
       {
@@ -180,39 +175,38 @@ export function Shell({
   );
 
   const mainMaxWidth = isAdminMode
-    ? "max-w-[1340px]"
+    ? "max-w-[1320px]"
     : route.page === "history" &&
         (route.rawPage === "task" || route.rawPage === "compare")
-      ? "max-w-[1380px]"
+      ? "max-w-[1360px]"
       : route.page === "test"
-        ? "max-w-[1280px]"
-        : "max-w-[1160px]";
+        ? "max-w-[1200px]"
+        : "max-w-[1120px]";
 
   const paletteTooltip = `${t("命令面板")} (${isMac ? "⌘K" : "Ctrl+K"})`;
 
   return (
-    <div className="tide-backdrop flex min-h-screen flex-col bg-[var(--bg)] text-[var(--ink)]">
+    <div className="flex min-h-screen flex-col bg-[var(--bg)] text-[var(--ink)]">
       <a
         href="#content"
-        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-xl focus:border focus:border-[var(--brand-line)] focus:bg-[var(--surface)] focus:px-3.5 focus:py-2 focus:text-xs focus:font-medium focus:text-[var(--ink)] focus:shadow-[var(--shadow-md)]"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-lg focus:border focus:border-[var(--brand-line)] focus:bg-[var(--surface)] focus:px-3 focus:py-1.5 focus:text-xs focus:font-medium focus:text-[var(--ink)] focus:shadow-[var(--shadow-sm)]"
       >
         {t("跳到主要内容")}
       </a>
 
-      {/* Dual-Mode Floating Crystal Navigation Bar */}
+      {/* Clean Minimal Top Navigation Bar */}
       <header className="nav-glass sticky top-0 z-30 border-b border-[var(--line)]">
-        <div aria-hidden="true" className="prism-ribbon opacity-75" />
-        <div className="mx-auto flex h-14 w-full max-w-[1380px] items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
+        <div className="mx-auto flex h-[52px] w-full max-w-[1360px] items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
           {isAdminMode ? (
-            /* Admin Workspace Header Left: One-click Return + Workspace Context */
-            <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+            /* Admin Workspace Header Left: One-click Return + Context */
+            <div className="flex min-w-0 items-center gap-2.5">
               <a
                 href="#home"
                 title={t("返回测速")}
-                className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full border border-[var(--line-strong)] bg-[var(--surface)] text-xs font-medium text-[var(--ink-2)] shadow-[var(--shadow-xs)] transition-all hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-ink)] ${
+                className={`btn-ghost inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg text-xs font-medium text-[var(--ink-2)] hover:text-[var(--ink)] ${
                   groups.length > 0
-                    ? "h-8 w-8 sm:h-auto sm:w-auto sm:px-3 sm:py-1.5"
-                    : "px-3 py-1.5"
+                    ? "h-8 w-8 sm:h-auto sm:w-auto sm:px-2.5 sm:py-1.5"
+                    : "px-2.5 py-1.5"
                 }`}
               >
                 <ArrowLeft aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
@@ -226,90 +220,69 @@ export function Shell({
                 className="hidden h-4 w-px bg-[var(--line-strong)] sm:block"
               />
 
-              <div className="hidden min-w-0 items-center gap-2.5 sm:flex">
+              <div className="hidden min-w-0 items-center gap-2 sm:flex">
                 <img
                   src="/assets/mark.svg"
                   alt=""
-                  width={26}
-                  height={26}
-                  className="h-6.5 w-6.5 shrink-0 rounded-lg shadow-[var(--shadow-xs)]"
+                  width={22}
+                  height={22}
+                  className="h-5.5 w-5.5 shrink-0 rounded-md"
                 />
-                <span className="truncate text-[14px] font-bold tracking-tight text-[var(--ink)]">
+                <span className="truncate text-[13.5px] font-semibold tracking-tight text-[var(--ink)]">
                   {activeGroup ? t("群空间管理") : t("管理控制台")}
                 </span>
                 {activeGroupObj && (
-                  <span className="hidden max-w-[180px] truncate rounded-full border border-[var(--brand-line)] bg-[var(--brand-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--brand-ink)] md:inline-block">
+                  <span className="hidden max-w-[180px] truncate rounded-md bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--brand-ink)] md:inline-block">
                     {activeGroupObj.name}
                   </span>
                 )}
               </div>
             </div>
           ) : (
-            /* Daily Testing Header Left: Crystalline Brand Lockup */
-            <div className="flex min-w-0 items-center gap-2.5">
+            /* Daily Header Left: Simple Brand Lockup */
+            <div className="flex min-w-0 items-center">
               <a
                 href="#home"
-                className="group flex shrink-0 items-center gap-2.5 rounded-xl py-1 pr-1.5"
+                className="flex shrink-0 items-center gap-2 rounded-lg py-1 pr-1.5 transition-opacity hover:opacity-85"
               >
-                <span className="relative flex shrink-0">
-                  <span
-                    aria-hidden="true"
-                    className="absolute -inset-1 rounded-xl opacity-0 blur-md transition-opacity duration-200 group-hover:opacity-75"
-                    style={{
-                      background:
-                        "linear-gradient(135deg, var(--brand), var(--brand-2))",
-                    }}
-                  />
-                  <img
-                    src="/assets/mark.svg"
-                    alt=""
-                    width={30}
-                    height={30}
-                    className="relative h-7.5 w-7.5 shrink-0 rounded-xl shadow-[var(--shadow-xs)] transition-transform duration-200 group-hover:scale-[1.06]"
-                  />
-                </span>
+                <img
+                  src="/assets/mark.svg"
+                  alt=""
+                  width={26}
+                  height={26}
+                  className="h-6.5 w-6.5 shrink-0 rounded-lg"
+                />
                 <span
-                  className={`flex items-baseline gap-1.5 ${
-                    groups.length > 0 ? "hidden min-[400px]:inline-flex" : "inline-flex"
+                  className={`text-[15px] font-bold tracking-tight text-[var(--ink)] ${
+                    groups.length > 0 ? "hidden min-[400px]:inline" : "inline"
                   }`}
                 >
-                  <span className="text-[15.5px] font-extrabold tracking-tight text-[var(--ink)]">
-                    Shione
-                  </span>
-                  <span className="hidden items-center rounded-md border border-[var(--brand-line)] bg-[var(--brand-soft)] px-1.5 py-px font-mono text-[10px] font-semibold tracking-wider text-[var(--brand-ink)] sm:inline-flex">
-                    汐音
-                  </span>
+                  Shione
                 </span>
               </a>
             </div>
           )}
 
-          {/* Daily Testing Header Center: Crystalline Capsule Navigation */}
+          {/* Daily Header Center: Flat Primary Navigation */}
           {!isAdminMode && (
             <nav
               aria-label={t("主导航")}
-              className="hidden items-center gap-1 rounded-full border border-[var(--line-strong)] bg-[var(--surface-2)]/75 p-1 shadow-[var(--shadow-xs)] md:flex"
+              className="hidden items-center gap-1 md:flex"
             >
-              {dailyNavItems.map((item) => {
+              {navItems.map((item) => {
                 const active = route.page === item.id;
                 return (
                   <a
                     key={item.id}
                     href={item.href}
                     aria-current={active ? "page" : undefined}
-                    className={`relative inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[13px] font-semibold transition-all duration-150 ${
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors ${
                       active
-                        ? "bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)] ring-1 ring-[var(--brand-line)]"
-                        : "text-[var(--ink-2)] hover:text-[var(--ink)]"
+                        ? "bg-[var(--brand-soft)] font-semibold text-[var(--brand-ink)]"
+                        : "text-[var(--muted)] hover:bg-[var(--surface-2)]/70 hover:text-[var(--ink)]"
                     }`}
                   >
-                    <span
-                      className={
-                        active ? "text-[var(--brand)]" : "text-[var(--muted)]"
-                      }
-                    >
-                      {item.icon}
-                    </span>
+                    {item.icon}
                     <span>{item.label}</span>
                   </a>
                 );
@@ -317,10 +290,10 @@ export function Shell({
             </nav>
           )}
 
-          {/* Right Controls: Workspace Switcher, Admin Entry, Search Pill & Utilities */}
-          <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
+          {/* Right Utilities: Workspace Switcher (when groups exist) + Compact Icon Actions */}
+          <div className="flex min-w-0 items-center gap-0.5 sm:gap-1">
             {groups.length > 0 && (
-              <div className="min-w-0">
+              <div className="mr-1 min-w-0">
                 <Select
                   ariaLabel={t("资源空间")}
                   value={activeGroup}
@@ -328,50 +301,31 @@ export function Shell({
                   options={workspaceOptions}
                   align="right"
                   minMenuWidth={216}
-                  className={`min-w-[76px] max-w-[144px] rounded-full px-2.5 py-1.5 text-xs font-semibold min-[420px]:max-w-[168px] sm:max-w-[196px] ${
+                  className={`min-w-[76px] max-w-[144px] rounded-lg px-2.5 py-1 text-xs font-medium min-[420px]:max-w-[168px] sm:max-w-[196px] ${
                     activeGroup
                       ? "border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                      : "border-[var(--line)] bg-[var(--surface-2)]/75"
+                      : "border-transparent bg-[var(--surface-2)]/70"
                   }`}
                 />
               </div>
             )}
-
-            {!isAdminMode && showAdmin && (
-              <a
-                href="#admin"
-                className="hidden items-center gap-1.5 rounded-full border border-[var(--line-strong)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-2)] shadow-[var(--shadow-xs)] transition-all hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-ink)] md:inline-flex"
-              >
-                <SlidersHorizontal aria-hidden="true" className="h-3.5 w-3.5" />
-                <span>{t("管理")}</span>
-              </a>
-            )}
-
-            <span
-              aria-hidden="true"
-              className="mx-0.5 hidden h-4 w-px bg-[var(--line-strong)] md:block"
-            />
 
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
               title={paletteTooltip}
               aria-label={t("命令面板")}
-              className="btn-ghost inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full px-2 text-xs text-[var(--muted)] hover:text-[var(--ink)] lg:border lg:border-[var(--line)] lg:bg-[var(--surface)]/75 lg:px-2.5"
+              className="btn-ghost inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--ink)]"
             >
-              <Search aria-hidden="true" className="h-3.5 w-3.5" />
-              <kbd className="hidden font-mono text-[10px] font-semibold text-[var(--muted)] lg:inline">
-                {isMac ? "⌘K" : "Ctrl K"}
-              </kbd>
+              <Search aria-hidden="true" className="h-4 w-4" />
             </button>
 
             <button
               type="button"
               onClick={toggleLang}
-              className="btn-ghost inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 text-xs font-semibold sm:px-2.5"
+              className="btn-ghost inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-lg px-2 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
             >
-              <Globe aria-hidden="true" className="hidden h-3.5 w-3.5 sm:block" />
-              <span>{lang === "en" ? "中文" : "EN"}</span>
+              {lang === "en" ? "中文" : "EN"}
             </button>
 
             <button
@@ -381,30 +335,21 @@ export function Shell({
                 theme === "dark" ? t("切换到浅色") : t("切换到深色")
               }
               title={theme === "dark" ? t("切换到浅色") : t("切换到深色")}
-              className="btn-ghost inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
+              className="btn-ghost inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--ink)]"
             >
               {theme === "dark" ? (
-                <Sun aria-hidden="true" className="h-4 w-4 text-amber-300" />
+                <Sun aria-hidden="true" className="h-4 w-4" />
               ) : (
-                <Moon aria-hidden="true" className="h-4 w-4 text-indigo-500" />
+                <Moon aria-hidden="true" className="h-4 w-4" />
               )}
             </button>
-
-            <a
-              href="#account"
-              title={displayName}
-              aria-label={displayName}
-              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[var(--brand)] to-[var(--brand-2)] text-xs font-bold text-white shadow-[0_2px_10px_-2px_var(--brand-glow)] ring-2 ring-[var(--surface)] transition-transform hover:scale-[1.06] sm:inline-flex"
-            >
-              {avatarChar}
-            </a>
 
             <button
               type="button"
               onClick={logout}
               title={t("退出登录")}
               aria-label={t("退出登录")}
-              className="btn-ghost inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--muted)] hover:text-[var(--bad)]"
+              className="btn-ghost inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--bad)]"
             >
               <LogOut aria-hidden="true" className="h-4 w-4" />
             </button>
@@ -423,36 +368,36 @@ export function Shell({
         </div>
       )}
 
-      {/* Centered Airy Main Canvas */}
+      {/* Main Content Canvas */}
       <main
         id="content"
         tabIndex={-1}
-        className={`mx-auto w-full flex-1 px-3 pb-24 pt-3.5 sm:px-6 sm:pt-7 md:pb-14 lg:px-8 lg:pt-8 ${mainMaxWidth}`}
+        className={`mx-auto w-full flex-1 px-3 pb-24 pt-4 sm:px-6 sm:pt-6 md:pb-12 lg:px-8 ${mainMaxWidth}`}
       >
         {children}
       </main>
 
-      {/* Mobile Native-Feel Solid-Frosted Bottom Dock */}
+      {/* Mobile Bottom Navigation Dock */}
       <nav
         aria-label={t("主导航")}
-        className="safe-bottom fixed inset-x-0 bottom-0 z-40 flex border-t border-[var(--line)] bg-[var(--surface)]/96 px-2 shadow-[0_-8px_24px_-12px_rgba(0,0,0,0.35)] backdrop-blur-md md:hidden"
+        className="safe-bottom fixed inset-x-0 bottom-0 z-40 flex border-t border-[var(--line)] bg-[var(--surface)]/95 px-2 backdrop-blur-md md:hidden"
       >
-        {mobileNavItems.map((item) => {
+        {navItems.map((item) => {
           const active = route.page === item.id;
           return (
             <a
               key={item.id}
               href={item.href}
               aria-current={active ? "page" : undefined}
-              className={`relative flex min-h-[56px] flex-1 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[11px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)] ${
-                active ? "text-[var(--brand-ink)]" : "text-[var(--muted)]"
+              className={`relative flex min-h-[54px] flex-1 flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)] ${
+                active
+                  ? "font-semibold text-[var(--brand-ink)]"
+                  : "text-[var(--muted)]"
               }`}
             >
               <span
-                className={`flex h-7 w-11 items-center justify-center rounded-full transition-colors ${
-                  active
-                    ? "bg-[var(--brand-soft)] text-[var(--brand)]"
-                    : ""
+                className={`flex h-6.5 w-10 items-center justify-center rounded-full transition-colors ${
+                  active ? "bg-[var(--brand-soft)] text-[var(--brand-ink)]" : ""
                 }`}
               >
                 {item.icon}

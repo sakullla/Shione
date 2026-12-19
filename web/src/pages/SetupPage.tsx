@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
-  Globe,
   Loader2,
   Moon,
   Shield,
@@ -220,41 +219,40 @@ export function SetupPage({ info }: { info: SetupStatus }) {
     .map((p) => p.name);
 
   return (
-    <div className="tide-backdrop min-h-screen bg-[var(--bg)] px-4 py-8 sm:py-12">
+    <div className="min-h-screen bg-[var(--bg)] px-4 py-8 sm:py-10">
       <div className="mx-auto max-w-2xl">
         {/* Top brand & utility header */}
-        <div className="mb-6 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3.5">
+        <div className="mb-5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
             <img
               src="/assets/mark.svg"
               alt=""
-              width={40}
-              height={40}
-              className="h-10 w-10 rounded-2xl shadow-[var(--shadow-sm)]"
+              width={36}
+              height={36}
+              className="h-9 w-9 rounded-xl"
             />
             <div>
-              <h1 className="text-xl font-bold tracking-tight text-[var(--ink)] sm:text-2xl">
+              <h1 className="text-lg font-bold tracking-tight text-[var(--ink)] sm:text-xl">
                 {t("初始化汐音实例")}
               </h1>
-              <p className="mt-0.5 text-xs text-[var(--muted)] sm:text-[13px]">
+              <p className="mt-0.5 text-xs text-[var(--muted)]">
                 {t("创建首位管理员账号并选择推荐检测预设，完成即可开测。")}
               </p>
             </div>
           </div>
-          <div className="nav-glass flex shrink-0 items-center gap-1 rounded-full border border-[var(--line)] p-1 shadow-[var(--shadow-xs)]">
+          <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
               onClick={toggleLang}
-              className="btn-ghost inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-xs font-medium"
+              className="btn-ghost inline-flex h-8 items-center rounded-lg px-2.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
             >
-              <Globe className="h-3.5 w-3.5" />
               {lang === "en" ? "中文" : "EN"}
             </button>
             <button
               type="button"
               onClick={toggleTheme}
               aria-label={theme === "dark" ? t("切换到浅色") : t("切换到深色")}
-              className="btn-ghost inline-flex h-8 w-8 items-center justify-center rounded-full"
+              className="btn-ghost inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--ink)]"
             >
               {theme === "dark" ? (
                 <Sun className="h-4 w-4" />
@@ -265,10 +263,10 @@ export function SetupPage({ info }: { info: SetupStatus }) {
           </div>
         </div>
 
-        {/* Interactive Crystalline Stepper Bar */}
+        {/* Clean Stepper Bar */}
         <nav
           aria-label={t("初始化步骤")}
-          className="card-surface relative mb-6 grid grid-cols-2 gap-1.5 overflow-hidden rounded-2xl p-1.5 sm:flex sm:items-center"
+          className="mb-5 grid grid-cols-2 gap-1 rounded-xl bg-[var(--surface-2)]/70 p-1 sm:flex sm:items-center"
         >
           {steps.map((st, idx) => {
             const active = idx === stepIdx;
@@ -280,16 +278,16 @@ export function SetupPage({ info }: { info: SetupStatus }) {
                 type="button"
                 aria-current={active ? "step" : undefined}
                 onClick={() => goToStep(idx)}
-                className={`inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-medium transition-all ${
+                className={`inline-flex flex-1 items-center justify-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                   active
-                    ? "border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)] shadow-[var(--shadow-xs)]"
+                    ? "bg-[var(--surface)] font-semibold text-[var(--ink)] shadow-[var(--shadow-xs)]"
                     : blocked
-                      ? "text-[var(--muted)] opacity-60 hover:opacity-80"
-                      : "text-[var(--muted)] hover:bg-[var(--surface-2)]/70 hover:text-[var(--ink)]"
+                      ? "text-[var(--muted)] opacity-55 hover:opacity-80"
+                      : "text-[var(--muted)] hover:text-[var(--ink)]"
                 }`}
               >
                 <span
-                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold tabular-nums ${
+                  className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full text-[10.5px] font-bold tabular-nums ${
                     passed
                       ? "bg-[var(--ok)] text-white"
                       : active
@@ -297,7 +295,7 @@ export function SetupPage({ info }: { info: SetupStatus }) {
                         : "bg-[var(--surface-3)] text-[var(--muted)]"
                   }`}
                 >
-                  {passed ? <Check className="h-3 w-3" /> : idx + 1}
+                  {passed ? <Check className="h-2.5 w-2.5" /> : idx + 1}
                 </span>
                 <span className="truncate">{st.label}</span>
               </button>
@@ -308,7 +306,7 @@ export function SetupPage({ info }: { info: SetupStatus }) {
         <form onSubmit={onSubmit} noValidate className="space-y-4">
           {/* Step 1: Admin Account with Inline Real-time Validation */}
           {currentStep.id === "account" && (
-            <section className="card-surface rounded-2xl p-5 sm:p-6">
+            <section className="card-surface rounded-xl p-5">
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <h2 className="text-base font-semibold tracking-tight text-[var(--ink)]">
@@ -464,7 +462,7 @@ export function SetupPage({ info }: { info: SetupStatus }) {
 
           {/* Step 2: Recommended Targets & Regional Probe Packs */}
           {currentStep.id === "presets" && (
-            <section className="card-surface space-y-5 rounded-2xl p-5 sm:p-6">
+            <section className="card-surface space-y-5 rounded-xl p-5">
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <h2 className="inline-flex items-center gap-1.5 text-base font-semibold tracking-tight text-[var(--ink)]">
@@ -620,7 +618,7 @@ export function SetupPage({ info }: { info: SetupStatus }) {
 
           {/* Step 3: Retention Policy */}
           {currentStep.id === "retention" && (
-            <section className="card-surface space-y-4 rounded-2xl p-5 sm:p-6">
+            <section className="card-surface space-y-4 rounded-xl p-5">
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <h2 className="inline-flex items-center gap-1.5 text-base font-semibold tracking-tight text-[var(--ink)]">
@@ -685,7 +683,7 @@ export function SetupPage({ info }: { info: SetupStatus }) {
 
           {/* Step 4: Optional Integrations & Final Review */}
           {currentStep.id === "confirm" && (
-            <section className="card-surface space-y-5 rounded-2xl p-5 sm:p-6">
+            <section className="card-surface space-y-5 rounded-xl p-5">
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <h2 className="text-base font-semibold tracking-tight text-[var(--ink)]">
@@ -724,7 +722,7 @@ export function SetupPage({ info }: { info: SetupStatus }) {
               </div>
 
               {/* Clean Setup Summary Review Card */}
-              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/45 p-4 space-y-2.5 text-xs">
+              <div className="space-y-2.5 rounded-lg bg-[var(--surface-2)]/55 p-4 text-xs">
                 <div className="font-semibold text-[var(--ink)]">
                   {t("初始化配置确认")}
                 </div>

@@ -59,18 +59,16 @@ function WorkspaceRouter() {
 
   if (stage === "loading") {
     return (
-      <div className="flex tide-backdrop min-h-screen items-center justify-center bg-[var(--bg)] p-6 text-sm text-[var(--muted)]">
-        <div className="card-surface flex flex-col items-center gap-3.5 rounded-3xl px-8 py-7 text-center">
-          <div className="relative">
-            <img
-              src="/assets/mark.svg"
-              alt=""
-              width={44}
-              height={44}
-              className="relative h-11 w-11 rounded-2xl shadow-[var(--shadow-sm)]"
-            />
-          </div>
-          <div className="flex items-center gap-2 text-xs font-medium text-[var(--ink-2)]">
+      <div className="flex min-h-screen items-center justify-center bg-[var(--bg)] p-6 text-sm text-[var(--muted)]">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <img
+            src="/assets/mark.svg"
+            alt=""
+            width={40}
+            height={40}
+            className="h-10 w-10 rounded-xl"
+          />
+          <div className="flex items-center gap-2 text-xs font-medium text-[var(--muted)]">
             <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--brand)]" />
             <span>
               {route.rawPage === "invite"
@@ -85,8 +83,8 @@ function WorkspaceRouter() {
 
   if (stage === "mini-error") {
     return (
-      <div className="flex tide-backdrop min-h-screen items-center justify-center bg-[var(--bg)] p-6">
-        <div className="card-surface max-w-md rounded-2xl p-6 text-center text-sm">
+      <div className="flex min-h-screen items-center justify-center bg-[var(--bg)] p-6">
+        <div className="card-surface max-w-md rounded-xl p-6 text-center text-sm">
           <p className="text-[var(--ink)]">{miniError}</p>
           <a
             href="/"

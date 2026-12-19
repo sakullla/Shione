@@ -128,27 +128,22 @@ export function BackendPicker({
       ? "grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3"
       : "grid grid-cols-1 gap-1.5 sm:grid-cols-2";
 
-  const renderDot = (item: BackendPickerItem, checked: boolean) => {
+  const renderDot = (item: BackendPickerItem) => {
     if (!item.state) return null;
     const offline = item.state === "offline";
     const degraded = item.state === "degraded";
     return (
-      <span className="relative flex h-2 w-2 shrink-0 items-center justify-center">
-        {!offline && checked && !scalable && (
-          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--ok)] opacity-45" />
-        )}
-        <span
-          aria-hidden="true"
-          title={offline ? t("离线") : degraded ? t("波动") : t("在线")}
-          className={`relative h-2 w-2 rounded-full ${
-            offline
-              ? "bg-[var(--muted)]"
-              : degraded
-                ? "bg-[var(--warn)]"
-                : "bg-[var(--ok)]"
-          }`}
-        />
-      </span>
+      <span
+        aria-hidden="true"
+        title={offline ? t("离线") : degraded ? t("波动") : t("在线")}
+        className={`h-2 w-2 shrink-0 rounded-full ${
+          offline
+            ? "bg-[var(--muted)]"
+            : degraded
+              ? "bg-[var(--warn)]"
+              : "bg-[var(--ok)]"
+        }`}
+      />
     );
   };
 
@@ -156,7 +151,7 @@ export function BackendPicker({
     return (
       <div className="space-y-2">
         {leadingSlot && <div className="flex flex-wrap gap-2">{leadingSlot}</div>}
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-1.5">
           {items.map((item) => {
             const checked = selectedSet.has(item.id);
             const blocked = Boolean(item.disabled);
@@ -175,20 +170,20 @@ export function BackendPicker({
                 {...a11yProps}
                 onClick={() => !blocked && onToggle(item.id)}
                 title={item.title || item.name}
-                className={`inline-flex items-center gap-2 rounded-2xl border px-3.5 py-2 text-xs font-semibold transition-all duration-150 ${
+                className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
                   blocked
-                    ? "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)]/70 text-[var(--muted)] opacity-55"
+                    ? "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)]/60 text-[var(--muted)] opacity-55"
                     : checked
-                      ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand-line)]"
+                      ? "border-[var(--brand)] bg-[var(--brand-soft)] font-semibold text-[var(--brand-ink)]"
                       : highlightUnselected
-                        ? "border-[var(--brand-line)]/80 bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)] hover:-translate-y-0.5 hover:border-[var(--brand)] hover:bg-[var(--brand-soft)]/45"
+                        ? "border-[var(--brand-line)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--brand)] hover:bg-[var(--brand-soft)]/40"
                         : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--ink)]"
                 }`}
               >
-                {renderDot(item, checked)}
+                {renderDot(item)}
                 <span className="max-w-[180px] truncate">{item.name}</span>
                 {offline && (
-                  <span className="rounded-full bg-[var(--surface-3)] px-1.5 py-px text-[10px] font-medium text-[var(--muted)]">
+                  <span className="rounded bg-[var(--surface-3)] px-1.5 py-px text-[10px] font-medium text-[var(--muted)]">
                     {t("离线")}
                   </span>
                 )}
@@ -203,7 +198,7 @@ export function BackendPicker({
                   <Badge tone={item.badgeTone || "warn"}>{item.badge}</Badge>
                 )}
                 {checked && !blocked && (
-                  <Check className="h-3.5 w-3.5 shrink-0 text-[var(--brand)]" />
+                  <Check className="h-3.5 w-3.5 shrink-0 text-[var(--brand-ink)]" />
                 )}
               </button>
             );
@@ -218,7 +213,7 @@ export function BackendPicker({
   const showSecondaryId = showId || items.length > compactThreshold;
 
   return (
-    <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/30">
+    <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/30">
       {/* Search, filter & batch toolbar */}
       <div className="flex flex-col gap-2 border-b border-[var(--line)] p-3">
         {leadingSlot && <div className="flex flex-wrap items-center gap-2">{leadingSlot}</div>}
@@ -407,18 +402,18 @@ export function BackendPicker({
                     item.title ||
                     (item.name !== item.id ? `${item.name} (${item.id})` : item.name)
                   }
-                  className={`flex min-w-0 items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-left text-xs transition-all duration-150 ${
+                  className={`flex min-w-0 items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition-colors ${
                     blocked
-                      ? "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)]/70 text-[var(--muted)] opacity-55"
+                      ? "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)]/60 text-[var(--muted)] opacity-55"
                       : checked
-                        ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand-line)]"
+                        ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
                         : highlightUnselected
                           ? "border-[var(--brand-line)]/75 bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--brand)] hover:bg-[var(--brand-soft)]/40"
                           : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--ink)]"
                   }`}
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-2">
-                    {renderDot(item, checked)}
+                    {renderDot(item)}
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
                         <span className="truncate font-medium">{item.name}</span>

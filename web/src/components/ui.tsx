@@ -24,12 +24,12 @@ import { formatBytes, GiB, MiB, type Tone } from "@/lib/format";
 import type { GroupLimits } from "@/types/api";
 
 const BADGE_CLASSES: Record<Tone | "brand", string> = {
-  ok: "bg-[var(--ok-soft)] text-[var(--ok)] border-[var(--ok-line)]",
-  warn: "bg-[var(--warn-soft)] text-[var(--warn)] border-[var(--warn-line)]",
-  bad: "bg-[var(--bad-soft)] text-[var(--bad)] border-[var(--bad-line)]",
-  info: "bg-[var(--info-soft)] text-[var(--info)] border-[var(--info-line)]",
-  brand: "bg-[var(--brand-soft)] text-[var(--brand-ink)] border-[var(--brand-line)]",
-  neutral: "bg-[var(--surface-2)] text-[var(--ink-2)] border-[var(--line)]",
+  ok: "bg-[var(--ok-soft)] text-[var(--ok)]",
+  warn: "bg-[var(--warn-soft)] text-[var(--warn)]",
+  bad: "bg-[var(--bad-soft)] text-[var(--bad)]",
+  info: "bg-[var(--info-soft)] text-[var(--info)]",
+  brand: "bg-[var(--brand-soft)] text-[var(--brand-ink)]",
+  neutral: "bg-[var(--surface-2)] text-[var(--ink-2)]",
 };
 
 const TONE_DOT_CLASSES: Record<Tone | "brand", string> = {
@@ -54,7 +54,7 @@ export function Badge({
 }) {
   return (
     <span
-      className={`inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-medium leading-tight ${BADGE_CLASSES[tone]} ${className}`}
+      className={`inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium leading-tight ${BADGE_CLASSES[tone]} ${className}`}
     >
       {dot && (
         <span
@@ -84,24 +84,24 @@ export function Card({
 }) {
   return (
     <section
-      className={`card-surface rounded-2xl ${noPadding ? "" : "p-5 sm:p-6"} ${className}`}
+      className={`card-surface rounded-xl ${noPadding ? "" : "p-4 sm:p-5"} ${className}`}
     >
       {(title || actions) && (
         <div
           className={`flex flex-wrap items-start justify-between gap-3 ${
             noPadding
-              ? "border-b border-[var(--line)] px-5 py-4 sm:px-6"
-              : "mb-4"
+              ? "border-b border-[var(--line)] px-4 py-3.5 sm:px-5"
+              : "mb-3.5"
           }`}
         >
           <div className="min-w-0 max-w-full">
             {title && (
-              <h2 className="break-words text-[15px] font-semibold tracking-tight text-[var(--ink)] sm:text-base">
+              <h2 className="break-words text-[14.5px] font-semibold tracking-tight text-[var(--ink)] sm:text-[15px]">
                 {title}
               </h2>
             )}
             {subtitle && (
-              <p className="mt-1 break-words text-[13px] leading-relaxed text-[var(--muted)]">
+              <p className="mt-0.5 break-words text-xs leading-relaxed text-[var(--muted)]">
                 {subtitle}
               </p>
             )}
@@ -132,22 +132,22 @@ export function PageHeader({
   actions?: React.ReactNode;
 }) {
   return (
-    <div className="mb-5 flex flex-wrap items-start justify-between gap-3 sm:mb-6">
+    <div className="mb-4 flex flex-wrap items-start justify-between gap-3 sm:mb-5">
       <div className="min-w-0 max-w-full">
         {backHref && backLabel && (
           <a
             href={backHref}
-            className="mb-2 inline-flex items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--surface)]/80 px-2.5 py-1 text-xs font-medium text-[var(--muted)] shadow-[var(--shadow-xs)] transition-colors hover:border-[var(--brand-line)] hover:text-[var(--brand-ink)]"
+            className="mb-1.5 inline-flex items-center gap-1 text-xs font-medium text-[var(--muted)] transition-colors hover:text-[var(--ink)]"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             {backLabel}
           </a>
         )}
-        <h1 className="break-words text-[22px] font-extrabold tracking-tight text-[var(--ink)] sm:text-[26px]">
+        <h1 className="break-words text-xl font-bold tracking-tight text-[var(--ink)] sm:text-[22px]">
           {title}
         </h1>
         {subtitle && (
-          <p className="mt-1.5 break-words text-[13.5px] leading-relaxed text-[var(--muted)] sm:text-sm">
+          <p className="mt-1 break-words text-[13px] leading-relaxed text-[var(--muted)]">
             {subtitle}
           </p>
         )}
@@ -194,20 +194,18 @@ export function AlertBanner({
   return (
     <div
       role={tone === "bad" ? "alert" : "status"}
-      className={`flex flex-col gap-3 rounded-2xl border px-4 py-3 text-sm sm:flex-row sm:items-start sm:justify-between ${styles[tone]} ${className}`}
+      className={`flex flex-col gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm sm:flex-row sm:items-start sm:justify-between ${styles[tone]} ${className}`}
     >
       <div className="flex min-w-0 flex-1 items-start gap-2.5">
-        <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--surface)]/75">
-          {icon}
-        </span>
+        <span className="mt-0.5 shrink-0">{icon}</span>
         <div className="min-w-0 flex-1 space-y-0.5">
           {title && (
-            <div className="break-words text-[13.5px] font-semibold">
+            <div className="break-words text-[13px] font-semibold">
               {title}
             </div>
           )}
           {children && (
-            <div className="break-words text-[13px] leading-relaxed text-[var(--ink-2)]">
+            <div className="break-words text-xs leading-relaxed text-[var(--ink-2)]">
               {children}
             </div>
           )}
@@ -448,7 +446,7 @@ export function Modal({
         aria-modal="true"
         aria-label={title}
         tabIndex={-1}
-        className={`panel-elevated modal-enter flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-2xl focus:outline-none ${widthClass}`}
+        className={`panel-elevated modal-enter flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-xl focus:outline-none ${widthClass}`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--line)] px-5 py-4 sm:px-6">
@@ -1053,7 +1051,7 @@ export function SegmentedControl<T extends string = string>({
       aria-label={ariaLabel}
       className={`${
         fullWidth ? "flex w-full" : "inline-flex w-max"
-      } items-center gap-1 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/90 p-1 ${className}`}
+      } items-center gap-0.5 rounded-lg bg-[var(--surface-2)] p-0.5 ${className}`}
     >
       {options.map((opt, idx) => {
         const active = opt.value === value;
@@ -1073,24 +1071,24 @@ export function SegmentedControl<T extends string = string>({
             disabled={opt.disabled}
             onClick={() => !opt.disabled && onChange(opt.value)}
             onKeyDown={(e) => handleKeyDown(e, idx)}
-            className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-semibold transition-all ${
+            className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md font-medium transition-colors ${
               fullWidth ? "min-w-0 flex-1" : "shrink-0"
             } ${
               size === "sm"
                 ? "px-2.5 py-1 text-xs"
-                : "px-2.5 py-1.5 text-[12.5px] sm:px-3.5 sm:text-[13px]"
+                : "px-3 py-1.5 text-[12.5px] sm:text-[13px]"
             } ${
               opt.disabled
                 ? "cursor-not-allowed text-[var(--muted)] opacity-45"
                 : active
-                  ? "bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)] ring-1 ring-[var(--brand-line)]"
+                  ? "bg-[var(--surface)] font-semibold text-[var(--ink)] shadow-[var(--shadow-xs)]"
                   : "text-[var(--ink-2)] hover:text-[var(--ink)]"
             }`}
           >
             {opt.icon && (
               <span
                 className={`shrink-0 ${
-                  active ? "text-[var(--brand)]" : "text-[var(--muted)]"
+                  active ? "text-[var(--brand-ink)]" : "text-[var(--muted)]"
                 }`}
               >
                 {opt.icon}
@@ -1099,10 +1097,10 @@ export function SegmentedControl<T extends string = string>({
             <span className={fullWidth ? "truncate" : ""}>{opt.label}</span>
             {opt.badge !== undefined && opt.badge !== null && (
               <span
-                className={`shrink-0 rounded-full px-1.5 py-0.25 text-[10px] tabular-nums ${
+                className={`shrink-0 rounded-full px-1.5 py-px text-[10px] tabular-nums ${
                   active
                     ? "bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                    : "bg-[var(--surface-3)]/80 text-[var(--muted)]"
+                    : "bg-[var(--surface-3)]/70 text-[var(--muted)]"
                 }`}
               >
                 {opt.badge}
@@ -1257,55 +1255,26 @@ export function MetricStat({
         }
       : { width: `${clampedProgress}%` };
 
-  const accentStripe =
-    tone === "ok"
-      ? "bg-[var(--ok)]"
-      : tone === "warn"
-        ? "bg-[var(--warn)]"
-        : tone === "bad"
-          ? "bg-[var(--bad)]"
-          : tone === "brand" || tone === "info"
-            ? "bg-[var(--brand)]"
-            : "bg-[var(--line-strong)]";
-
   return (
     <div
-      className={`card-surface relative overflow-hidden rounded-2xl ${
-        compact ? "px-3.5 py-3" : "px-4 py-3.5 sm:px-5 sm:py-4"
+      className={`card-surface rounded-xl ${
+        compact ? "px-3.5 py-2.5" : "px-4 py-3.5"
       } ${className}`}
     >
-      <div
-        aria-hidden="true"
-        className={`absolute inset-x-0 top-0 h-[2px] opacity-85 ${accentStripe}`}
-      />
       <div className="flex items-center justify-between gap-2">
-        <span className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-[var(--muted)]">
-          {tone !== "neutral" && !icon && (
+        <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-[var(--muted)]">
+          {icon ? (
+            <span className="shrink-0 text-[var(--muted)]" aria-hidden="true">
+              {icon}
+            </span>
+          ) : tone !== "neutral" ? (
             <span
               aria-hidden="true"
               className={`h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT_CLASSES[tone]}`}
             />
-          )}
+          ) : null}
           <span className="truncate">{label}</span>
         </span>
-        {icon && (
-          <span
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/85 text-[var(--brand)]"
-            aria-hidden="true"
-          >
-            {icon}
-          </span>
-        )}
-      </div>
-
-      <div className="mt-2 flex items-baseline justify-between gap-2">
-        <div
-          className={`min-w-0 truncate font-bold tracking-tight tabular-nums ${
-            compact ? "text-lg" : "text-xl sm:text-2xl"
-          } ${valueColor}`}
-        >
-          {value}
-        </div>
         {delta && (
           <div className="shrink-0 text-[11px] font-medium tabular-nums text-[var(--muted)]">
             {delta}
@@ -1313,8 +1282,16 @@ export function MetricStat({
         )}
       </div>
 
+      <div
+        className={`mt-1.5 min-w-0 truncate font-bold tracking-tight tabular-nums ${
+          compact ? "text-lg" : "text-xl sm:text-2xl"
+        } ${valueColor}`}
+      >
+        {value}
+      </div>
+
       {clampedProgress !== null && (
-        <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
+        <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
           <div
             className={`h-full rounded-full transition-[width] duration-300 ${
               tone === "brand" || tone === "info" ? "" : TONE_DOT_CLASSES[tone]
@@ -1325,7 +1302,7 @@ export function MetricStat({
       )}
 
       {hint && (
-        <div className="mt-1.5 truncate text-[11.5px] text-[var(--muted)]">
+        <div className="mt-1 truncate text-[11.5px] text-[var(--muted)]">
           {hint}
         </div>
       )}
@@ -1345,21 +1322,21 @@ export function EmptyState({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="card-surface flex flex-col items-center justify-center rounded-2xl border-dashed border-[var(--line-strong)] px-6 py-12 text-center shadow-none">
+    <div className="card-surface flex flex-col items-center justify-center rounded-xl border-dashed border-[var(--line-strong)] px-6 py-10 text-center shadow-none">
       {icon && (
-        <div className="relative mb-4 flex h-13 w-13 items-center justify-center rounded-2xl border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand)]">
+        <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--surface-2)] text-[var(--muted)]">
           {icon}
         </div>
       )}
-      <h3 className="text-[15px] font-bold tracking-tight text-[var(--ink)]">
+      <h3 className="text-sm font-semibold tracking-tight text-[var(--ink)]">
         {title}
       </h3>
       {description && (
-        <p className="mt-1.5 max-w-sm text-[13px] leading-relaxed text-[var(--muted)]">
+        <p className="mt-1 max-w-sm text-xs leading-relaxed text-[var(--muted)]">
           {description}
         </p>
       )}
-      {action && <div className="mt-5">{action}</div>}
+      {action && <div className="mt-4">{action}</div>}
     </div>
   );
 }
@@ -1367,16 +1344,16 @@ export function EmptyState({
 export function Skeleton({ kind = "list" }: { kind?: "list" | "report" | "form" }) {
   return (
     <div className="space-y-4" aria-hidden="true">
-      <div className="skeleton-box h-7 w-48 rounded-xl" />
+      <div className="skeleton-box h-7 w-48 rounded-lg" />
       {kind === "report" && (
-        <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           {[0, 1, 2, 3].map((i) => (
-            <div key={i} className="skeleton-box h-24 rounded-2xl" />
+            <div key={i} className="skeleton-box h-20 rounded-xl" />
           ))}
         </div>
       )}
-      <div className="skeleton-box h-56 rounded-2xl" />
-      <div className="skeleton-box h-32 rounded-2xl" />
+      <div className="skeleton-box h-52 rounded-xl" />
+      <div className="skeleton-box h-28 rounded-xl" />
     </div>
   );
 }
