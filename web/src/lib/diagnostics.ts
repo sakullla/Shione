@@ -488,6 +488,13 @@ function hopLossSignature(hops: Hop[]): string {
     .join("|");
 }
 
+function hopResponderCountSignature(hops: Hop[]): string {
+  return hops
+    .map(h => String(h.responders?.length ?? 0))
+    .sort()
+    .join("|");
+}
+
 function hopAsnSignature(hops: Hop[]): string {
   return hops
     .map(h => String(hopNetwork(h).asn ?? ""))
@@ -605,15 +612,14 @@ export function buildRouteDiff(
     const lossDeltaPct = roundDelta(leftLossPct, rightLossPct);
 
     const bothPresent = leftHops.length > 0 && rightHops.length > 0;
-    const responderCountChanged = bothPresent && leftHops.length !== rightHops.length;
+    const responderCountChanged =
+      bothPresent &&
+      (leftHops.length !== rightHops.length ||
+        hopResponderCountSignature(leftHops) !== hopResponderCountSignature(rightHops));
     const asnChanged = bothPresent && hopAsnSignature(leftHops) !== hopAsnSignature(rightHops);
     const regionChanged = bothPresent && hopRegionSignature(leftHops) !== hopRegionSignature(rightHops);
-    const rttChanged = bothPresent && (
-      rttDeltaMs != null ? rttDeltaMs !== 0 : hopRttSignature(leftHops) !== hopRttSignature(rightHops)
-    );
-    const lossChanged = bothPresent && (
-      lossDeltaPct != null ? lossDeltaPct !== 0 : hopLossSignature(leftHops) !== hopLossSignature(rightHops)
-    );
+    const rttChanged = bothPresent && hopRttSignature(leftHops) !== hopRttSignature(rightHops);
+    const lossChanged = bothPresent && hopLossSignature(leftHops) !== hopLossSignature(rightHops);
 
     return {
       hop,

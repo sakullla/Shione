@@ -299,6 +299,87 @@ it("builds full-width route diff and refuses mismatched or missing segments", ()
   assert.equal(diff.destination?.leftRttMs, 30);
   assert.equal(diff.destination?.rightRttMs, undefined);
   assert.equal(diff.destination?.rttDeltaMs, undefined);
+
+  // Distribution-only RTT changes with identical avg_ms (rttDeltaMs === 0) must set rttChanged
+  const baseHop = {
+    hop: 1, sent: 10, received: 10, loss_pct: 0,
+    avg_ms: 30, best_ms: 30, worst_ms: 30, last_ms: 30, stddev_ms: 0,
+    country: "JP", asn: 2497, responders: ["H1"],
+  };
+  for (const rttChange of [{ best_ms: 20 }, { worst_ms: 45 }, { last_ms: 38 }, { stddev_ms: 12 }]) {
+    const d = buildRouteDiff(
+      { ...route, hops: [baseHop] },
+      { ...route, hops: [{ ...baseHop, ...rttChange }] },
+      "a",
+      "a"
+    );
+    assert.equal(d.rows[0].status, "changed");
+    assert.equal(d.rows[0].changed, true);
+    assert.equal(d.rows[0].rttDeltaMs, 0);
+    assert.equal(d.rows[0].rttChanged, true);
+    assert.equal(d.rows[0].lossChanged, false);
+    assert.equal(d.rows[0].asnChanged, false);
+    assert.equal(d.rows[0].regionChanged, false);
+    assert.equal(d.rows[0].responderCountChanged, false);
+  }
+
+  // Sent/received count changes with identical loss_pct (lossDeltaPct === 0) must set lossChanged
+  const countDiff = buildRouteDiff(
+    { ...route, hops: [{ ...baseHop, sent: 10, received: 8, loss_pct: 20 }] },
+    { ...route, hops: [{ ...baseHop, sent: 5, received: 4, loss_pct: 20 }] },
+    "a",
+    "a"
+  );
+  assert.equal(countDiff.rows[0].status, "changed");
+  assert.equal(countDiff.rows[0].changed, true);
+  assert.equal(countDiff.rows[0].lossDeltaPct, 0);
+  assert.equal(countDiff.rows[0].lossChanged, true);
+  assert.equal(countDiff.rows[0].rttChanged, false);
+  assert.equal(countDiff.rows[0].asnChanged, false);
+  assert.equal(countDiff.rows[0].regionChanged, false);
+  assert.equal(countDiff.rows[0].responderCountChanged, false);
+
+  // Single-hop responders length change without region/ASN change must set responderCountChanged
+  const noGeoHop = {
+    hop: 1, sent: 10, received: 10, loss_pct: 0,
+    avg_ms: 30, best_ms: 30, worst_ms: 30, last_ms: 30, stddev_ms: 0,
+    responders: ["H1"],
+  };
+  const respLenDiff = buildRouteDiff(
+    { ...route, hops: [noGeoHop] },
+    { ...route, hops: [{ ...noGeoHop, responders: ["H1", "H2"] }] },
+    "a",
+    "a"
+  );
+  assert.equal(respLenDiff.rows[0].status, "changed");
+  assert.equal(respLenDiff.rows[0].changed, true);
+  assert.equal(respLenDiff.rows[0].responderCountChanged, true);
+  assert.equal(respLenDiff.rows[0].rttChanged, false);
+  assert.equal(respLenDiff.rows[0].lossChanged, false);
+  assert.equal(respLenDiff.rows[0].asnChanged, false);
+  assert.equal(respLenDiff.rows[0].regionChanged, false);
+
+  // Alias-only rename with same responder count remains unchanged
+  const aliasOnly = buildRouteDiff(
+    { ...route, hops: [noGeoHop] },
+    { ...route, hops: [{ ...noGeoHop, responders: ["H9"] }] },
+    "a",
+    "a"
+  );
+  assert.equal(aliasOnly.rows[0].status, "unchanged");
+  assert.equal(aliasOnly.rows[0].changed, false);
+  assert.equal(aliasOnly.rows[0].responderCountChanged, false);
+
+  // Parallel hop row count change (2 rows -> 1 row) sets responderCountChanged
+  const parallelDiff = buildRouteDiff(
+    route,
+    { ...route, hops: route.hops!.slice(0, 2) },
+    "a",
+    "a"
+  );
+  const hop2Parallel = parallelDiff.rows.find(r => r.hop === 2)!;
+  assert.equal(hop2Parallel.status, "changed");
+  assert.equal(hop2Parallel.responderCountChanged, true);
 });
 
 it("parses, canonicalizes, deduplicates and validates diagnostic entry IPs with 256 cap", () => {
