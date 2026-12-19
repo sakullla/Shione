@@ -161,12 +161,18 @@ func (b *Bot) insertInvite(ctx context.Context, inv inviteRecord) error {
 }
 
 func (b *Bot) updateInviteConfig(ctx context.Context, inv inviteRecord) error {
-	res, err := b.db.ExecContext(ctx, `UPDATE tg_invites SET claim_generation=claim_generation+1,recipient=?,recipient_name=?,claimed_by=?,claimed_name=?,claim_expires=?,preset_kind=?,preset_id=?,preset_name=?,allow_pick=?,backends=?,items=?,require_confirm=?,personal_group_report=?,state=?,draft_id='',draft_rev=0,draft_nodes=0 WHERE id=? AND state IN (?,?) AND claimed<>-2 AND claim_generation=? AND draft_id=?`,
+	return saveInviteConfig(ctx, b.db, inv)
+}
+
+func saveInviteConfig(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, inv inviteRecord) error {
+	res, err := db.ExecContext(ctx, `UPDATE tg_invites SET claim_generation=claim_generation+1,recipient=?,recipient_name=?,claimed_by=?,claimed_name=?,claim_expires=?,preset_kind=?,preset_id=?,preset_name=?,allow_pick=?,backends=?,items=?,require_confirm=?,personal_group_report=?,state=?,draft_id='',draft_rev=0,draft_nodes=0 WHERE id=? AND state IN (?,?) AND claimed<>-2 AND claim_generation=? AND draft_id=? AND draft_rev=?`,
 		inv.Recipient, inv.RecipientName, inv.ClaimedBy, inv.ClaimedName, inv.ClaimExpires,
 		inv.PresetKind, inv.PresetID, inv.PresetName,
 		boolInt(inv.AllowPick), encodeStringSlice(inv.Backends), encodeStringSlice(inv.Items),
 		boolInt(inv.RequireConfirm), boolInt(inv.PersonalGroupReport), inv.State, inv.ID,
-		inviteStateOpen, inviteStateClaimed, inv.ClaimGeneration, inv.DraftID,
+		inviteStateOpen, inviteStateClaimed, inv.ClaimGeneration, inv.DraftID, inv.DraftRev,
 	)
 	if err != nil {
 		return err
@@ -175,6 +181,27 @@ func (b *Bot) updateInviteConfig(ctx context.Context, inv inviteRecord) error {
 		return inviteChanged()
 	}
 	return nil
+}
+
+// The billing scope and invite configuration must advance together. A new
+// preview may have arrived while checking the destination catalog.
+func (b *Bot) switchInviteQuota(ctx context.Context, ln launch, inv inviteRecord, toGroup string) error {
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE tg_launches SET group_id=? WHERE id=? AND actor=? AND group_id=? AND task='' AND expires>?`, toGroup, ln.ID, ln.Actor, ln.GroupID, b.now().Unix())
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return inviteChanged()
+	}
+	if err = saveInviteConfig(ctx, tx, inv); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func inviteChanged() error {
@@ -1715,67 +1742,53 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		return b.syncGroupInviteCard(ctx, ln, inv, lg)
 
 	case "inv-toggle-quota":
-		groupID := strconv.FormatInt(ln.Chat, 10)
+		target := strconv.FormatInt(ln.Chat, 10)
 		if ln.GroupID != "" {
 			if _, err := b.ctrl.Backends(ctx, ln.Actor); err != nil {
 				return toast("🚫 你还没有个人测试权限，保持使用本群额度")
 			}
-			cat, err := b.ctrl.LightCatalog(ctx, ln.Actor, "", nil)
-			if err != nil || !hasOnlineBackend(cat) {
+			target = ""
+		} else if _, err := b.ctrl.RequireGroup(ctx, ln.Actor, target, false); err != nil {
+			return toast("🚫 群权限不可用")
+		}
+		cat, err := b.ctrl.LightCatalog(ctx, ln.Actor, target, nil)
+		if err != nil || !hasOnlineBackend(cat) {
+			if target == "" {
 				return toast("⛔ 个人空间暂无在线后端，保持使用本群额度")
 			}
-			ln.GroupID = ""
-			if _, err := b.db.ExecContext(ctx, "UPDATE tg_launches SET group_id='' WHERE id=?", ln.ID); err != nil {
-				return err
-			}
-			if rb := filterOnlineBackends(inv.Backends, cat.Backends); len(rb) > 0 {
-				inv.Backends = rb
-			} else {
-				inv.Backends = resolvedSpaceBackends(cat)
-			}
-			if inv.PresetKind == "rule" {
-				pk, pid, pname, dItems := defaultSpacePreset(cat)
-				inv.PresetKind, inv.PresetID, inv.PresetName = pk, pid, pname
-				if pk == "custom" {
-					inv.Items = dItems
-				} else {
-					inv.Items = nil
-				}
-			}
-			_ = b.answer(ctx, q.ID, tr(lg, "✅ 已切换为个人额度"))
-		} else {
-			if _, err := b.ctrl.RequireGroup(ctx, ln.Actor, groupID, false); err != nil {
-				return toast("🚫 群权限不可用")
-			}
-			cat, err := b.ctrl.LightCatalog(ctx, ln.Actor, groupID, nil)
-			if err != nil || !hasOnlineBackend(cat) {
-				return toast("⛔ 本群暂无在线后端")
-			}
-			ln.GroupID = groupID
-			if _, err := b.db.ExecContext(ctx, "UPDATE tg_launches SET group_id=? WHERE id=?", groupID, ln.ID); err != nil {
-				return err
-			}
-			if rb := filterOnlineBackends(inv.Backends, cat.Backends); len(rb) > 0 {
-				inv.Backends = rb
-			} else {
-				inv.Backends = resolvedSpaceBackends(cat)
-			}
-			if inv.PresetKind == "rule" {
-				pk, pid, pname, dItems := defaultSpacePreset(cat)
-				inv.PresetKind, inv.PresetID, inv.PresetName = pk, pid, pname
-				if pk == "custom" {
-					inv.Items = dItems
-				} else {
-					inv.Items = nil
-				}
-			}
-			_ = b.answer(ctx, q.ID, tr(lg, "✅ 已切换为本群额度"))
+			return toast("⛔ 本群暂无在线后端")
 		}
-		if err := b.updateInviteConfig(ctx, inv); err != nil {
+		if rb := filterOnlineBackends(inv.Backends, cat.Backends); len(rb) > 0 {
+			inv.Backends = rb
+		} else {
+			inv.Backends = resolvedSpaceBackends(cat)
+		}
+		if inv.PresetKind == "rule" {
+			kind, id, name, items := defaultSpacePreset(cat)
+			inv.PresetKind, inv.PresetID, inv.PresetName = kind, id, name
+			inv.Items = nil
+			if kind == "custom" {
+				inv.Items = items
+			}
+		}
+		if err = b.switchInviteQuota(ctx, ln, inv, target); err != nil {
+			var conflict *inviteAccessError
+			if errors.As(err, &conflict) {
+				return toast("⌛ 邀请状态已变更")
+			}
 			return err
 		}
 		b.dropInviteDraft(ctx, ln.Actor, inv.ID, inv.DraftID)
-		return b.syncGroupInviteCard(ctx, ln, inv, lg)
+		if target == "" {
+			_ = toast("✅ 已切换为个人额度")
+		} else {
+			_ = toast("✅ 已切换为本群额度")
+		}
+		latest, updated, err := b.readInvite(ctx, invID)
+		if err != nil {
+			return err
+		}
+		return b.syncGroupInviteCard(ctx, updated, latest, lg)
 
 	case "inv-toggle-pick":
 		inv.AllowPick = !inv.AllowPick
@@ -1976,42 +1989,65 @@ func (b *Bot) claimInvite(ctx context.Context, id string, tg int64, name string,
 	return inv, ln, nil
 }
 
+// Keep the version server-side with the callback nonce. Even an empty
+// draft is specific to one lease and must not outlive a re-claim.
+func (inv inviteRecord) actionValue() string {
+	return inv.ID + "|" + strconv.FormatInt(inv.ClaimGeneration, 10) + ":" + draftVersion(inv.DraftID, inv.DraftRev)
+}
+
 func (b *Bot) releaseInvite(ctx context.Context, id string, tg int64) (inviteRecord, launch, error) {
-	b.clearInviteActiveSlotForUser(ctx, tg, id)
-	_, _ = b.db.ExecContext(ctx, "DELETE FROM tg_sessions WHERE tgid=? AND (slot=? OR slot LIKE ?)", tg, "invite_"+id, "invite_%_"+id)
 	inv, ln, err := b.readInvite(ctx, id)
 	if err != nil {
-		return inviteRecord{}, launch{}, err
+		return inv, ln, err
 	}
-	if inv.Recipient == 0 && inv.State == inviteStateClaimed && inv.ClaimedBy == tg {
-		res, err := b.db.ExecContext(ctx, `UPDATE tg_invites
-			SET state=?, claimed_by=0, claimed_name='', claim_expires=0, claimed=0, claim_generation=claim_generation+1, draft_id='', draft_rev=0, draft_nodes=0
-			WHERE id=? AND recipient=0 AND state=? AND claimed_by=? AND claimed<>-2 AND claim_generation=? AND draft_id=?`,
-			inviteStateOpen, inv.ID, inviteStateClaimed, tg, inv.ClaimGeneration, inv.DraftID,
-		)
+	if inv.ClaimedBy != tg || (inv.State != inviteStateClaimed && inv.State != inviteStateOpen) {
+		b.clearInviteActiveSlotForUser(ctx, tg, id)
+		return inv, ln, nil
+	}
+	return b.releaseClaim(ctx, inv, ln, tg, "")
+}
+
+// Release only the snapshot the caller saw. Cleanup and held-command
+// authorization share the same transaction as the lease comparison.
+func (b *Bot) releaseClaim(ctx context.Context, inv inviteRecord, ln launch, tg int64, slot string) (inviteRecord, launch, error) {
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return inv, ln, err
+	}
+	defer tx.Rollback()
+	now := b.now().Unix()
+	current, err := scanInvite(tx.QueryRowContext(ctx, `UPDATE tg_invites
+ SET state='open',claimed_by=0,claimed_name='',claim_expires=0,claimed=0,
+ claim_generation=claim_generation+1,draft_id='',draft_rev=0,draft_nodes=0,draft_config=''
+ `+currentInviteDraft+" RETURNING "+inviteColumns, inv.ID, now, tg, inv.ClaimGeneration, inv.DraftID, inv.DraftRev, tg, now))
+	if errors.Is(err, sql.ErrNoRows) {
+		return inv, ln, inviteChanged()
+	}
+	if err != nil {
+		return inv, ln, err
+	}
+	if slot != "" {
+		res, err := tx.ExecContext(ctx, "DELETE FROM tg_active WHERE tgid=? AND slot=?", tg, slot)
 		if err != nil {
 			return inv, ln, err
 		}
-		if n, _ := res.RowsAffected(); n == 1 {
-			b.dropInviteDraft(ctx, ln.Actor, inv.ID, inv.DraftID)
-			inv.State = inviteStateOpen
-			inv.ClaimedBy = 0
-			inv.ClaimedName = ""
-			inv.ClaimExpires = 0
-			inv.DraftID = ""
-			inv.DraftRev = 0
-			inv.DraftNodes = 0
-			_ = b.syncGroupInviteCard(ctx, ln, inv, b.langOf(ctx, ln.TGID))
+		if n, _ := res.RowsAffected(); n != 1 {
+			return inv, ln, inviteChanged()
 		}
-	} else if inv.Recipient == tg && inv.State == inviteStateOpen {
-		if err := b.resetInviteDraft(ctx, ln, inv, tg); err != nil {
-			return inv, ln, err
-		}
-		inv.DraftID = ""
-		inv.DraftRev = 0
-		inv.DraftNodes = 0
+	} else if _, err = tx.ExecContext(ctx, "DELETE FROM tg_active WHERE tgid=? AND (slot=? OR slot LIKE ?)", tg, "invite_"+inv.ID, "invite_%_"+inv.ID); err != nil {
+		return inv, ln, err
 	}
-	return inv, ln, nil
+	if _, err = tx.ExecContext(ctx, "DELETE FROM tg_sessions WHERE tgid=? AND (slot=? OR slot LIKE ?)", tg, "invite_"+inv.ID, "invite_%_"+inv.ID); err != nil {
+		return inv, ln, err
+	}
+	if err = tx.Commit(); err != nil {
+		return inv, ln, err
+	}
+	b.dropInviteDraft(ctx, ln.Actor, inv.ID, inv.DraftID)
+	if inv.Recipient == 0 {
+		_ = b.syncGroupInviteCard(ctx, ln, current, b.langOf(ctx, ln.TGID))
+	}
+	return current, ln, nil
 }
 
 // Match the live lease as well as the preview the caller actually saw.
@@ -2673,7 +2709,7 @@ func (b *Bot) inviteGuidanceCard(ctx context.Context, actor string, tg int64, ln
 	if inv.AllowPick {
 		rows = append(rows, []choice{{lblPresets, "inv-dm-presets", inv.ID}, {lblPickItems, "inv-dm-items", inv.ID}})
 	}
-	rows = append(rows, []choice{{lblAbandonInvite, "inv-dm-abandon", inv.ID}})
+	rows = append(rows, []choice{{lblAbandonInvite, "inv-dm-abandon", inv.actionValue()}})
 	dmSess := &session{Actor: actor, TGID: tg, ChatID: tg, Key: "invite_" + inv.ID, lang: lg}
 	btnKeys, err := b.keys(ctx, dmSess, rows)
 	if err != nil {
@@ -2719,11 +2755,11 @@ func (b *Bot) invitePreviewConfirmCard(ctx context.Context, actor string, tg int
 	// for new input. Keyword filtering needs matching local input.
 	current, _ := b.loadSession(ctx, actor, tg, "invite_"+inv.ID)
 	if current != nil && current.Input != nil && current.DraftID == p.DraftID && current.Revision == p.Revision {
-		rows = append(rows, []choice{{lblKeywordFilter, "inv-dm-filter", inv.ID}, {lblResend, "inv-dm-resend", inv.ID}})
+		rows = append(rows, []choice{{lblKeywordFilter, "inv-dm-filter", inv.ID}, {lblResend, "inv-dm-resend", inv.actionValue()}})
 	} else {
-		rows = append(rows, []choice{{lblResend, "inv-dm-resend", inv.ID}})
+		rows = append(rows, []choice{{lblResend, "inv-dm-resend", inv.actionValue()}})
 	}
-	rows = append(rows, []choice{{lblAbandonInvite, "inv-dm-abandon", inv.ID}})
+	rows = append(rows, []choice{{lblAbandonInvite, "inv-dm-abandon", inv.actionValue()}})
 	dmSess := &session{Actor: actor, TGID: tg, ChatID: tg, Key: "invite_" + inv.ID, lang: lg}
 	keys, err := b.keys(ctx, dmSess, rows)
 	return text, keys, err
@@ -2785,7 +2821,7 @@ func (b *Bot) openInvite(ctx context.Context, actor string, tg int64, payload st
 	}
 	label := localizedPresetLabel(lg, inv.PresetKind, inv.PresetID, inv.PresetName)
 	prompt := hb(trf(lg, "📨 快捷提交 · %s", label)) + "\n" + tr(lg, "请发送订阅链接、节点链接或配置文件。") + "\n" + hint
-	keys, err := b.keys(ctx, dmSess, [][]choice{{{lblAbandonInvite, "inv-dm-abandon", inv.ID}}})
+	keys, err := b.keys(ctx, dmSess, [][]choice{{{lblAbandonInvite, "inv-dm-abandon", inv.actionValue()}}})
 	if err != nil {
 		return err
 	}
@@ -3044,7 +3080,7 @@ func (b *Bot) inviteSelectionCard(ctx context.Context, s *session, inv inviteRec
 	if inv.AllowPick && conflict.Code == "preset_unavailable" {
 		rows = append(rows, []choice{{lblPresets, "inv-dm-presets", inv.ID}})
 	}
-	rows = append(rows, []choice{{lblResend, "inv-dm-resend", inv.ID}, {lblAbandonInvite, "inv-dm-abandon", inv.ID}})
+	rows = append(rows, []choice{{lblResend, "inv-dm-resend", inv.actionValue()}, {lblAbandonInvite, "inv-dm-abandon", inv.actionValue()}})
 	keys, err := b.keys(ctx, s, rows)
 	return tr(s.lang, conflict.Message) + "\n" + tr(s.lang, "已保留输入，尚未开测。请在发起人调整配置后重新检查。"), keys, err
 }
@@ -3170,10 +3206,33 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 
 	invID, extra, _ := strings.Cut(a.Value, "|")
 
-	if a.Command == "inv-dm-abandon" {
-		_, _, _ = b.releaseInvite(ctx, invID, tg)
-		_ = b.answer(ctx, q.ID, tr(lg, "👋 已放弃本次邀请"))
-		return b.edit(ctx, tg, q.Message.MessageID, tr(lg, "👋 已退出本次邀请，未提交任何测试。"), nil)
+	if a.Command == "inv-dm-abandon" || a.Command == "inv-slot-leave" || a.Command == "inv-dm-resend" {
+		version, payload, _ := strings.Cut(extra, "|")
+		seen, ln, err := b.readInvite(ctx, invID)
+		if err != nil || seen.ClaimedBy != tg || seen.actionValue() != invID+"|"+version {
+			return toast("🔄 草稿已更新，请使用最新卡片")
+		}
+		if a.Command != "inv-dm-resend" {
+			var held Message
+			var slot string
+			if a.Command == "inv-slot-leave" {
+				if json.Unmarshal([]byte(payload), &held) != nil || held.From == nil || held.From.ID != tg || held.Chat.ID != tg || a.Key == "" {
+					return toast(toastExpired)
+				}
+				slot = a.Key
+			}
+			if _, _, err = b.releaseClaim(ctx, seen, ln, tg, slot); err != nil {
+				return toast(toastExpired)
+			}
+			_ = b.answer(ctx, q.ID, tr(lg, "👋 已放弃本次邀请"))
+			if err = b.edit(ctx, tg, q.Message.MessageID, tr(lg, "👋 已退出本次邀请，未提交任何测试。"), nil); err != nil {
+				return err
+			}
+			if slot != "" {
+				return b.privateMessage(ctx, &held)
+			}
+			return nil
+		}
 	}
 	// The invitee sent another command while submitting (inviteSlotConfirm).
 	if a.Command == "inv-slot-keep" {
@@ -3184,20 +3243,6 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 		}
 		return b.edit(ctx, tg, q.Message.MessageID, text, nil)
 	}
-	if a.Command == "inv-slot-leave" {
-		_, _, _ = b.releaseInvite(ctx, invID, tg)
-		_ = b.answer(ctx, q.ID, tr(lg, "👋 已放弃本次邀请"))
-		if err := b.edit(ctx, tg, q.Message.MessageID, tr(lg, "👋 已退出本次邀请，未提交任何测试。"), nil); err != nil {
-			return err
-		}
-		// Replay the command that was held back.
-		var held Message
-		if json.Unmarshal([]byte(extra), &held) != nil || held.From == nil || held.From.ID != tg || held.Chat.ID != tg {
-			return nil
-		}
-		return b.privateMessage(ctx, &held)
-	}
-
 	inv, ln, err := b.claimInvite(ctx, invID, tg, displayUserName(q.From), true)
 	if err != nil {
 		var accErr *inviteAccessError
@@ -3454,9 +3499,14 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 		return b.reply(ctx, tg, tr(lg, "🔍 请发送筛选关键词，格式：[包含] [排除]（仅排除时用 * 占位，发送「清除」可重置）。"))
 
 	case "inv-dm-resend":
+		if a.Value != inv.actionValue() {
+			return toast(toastExpired)
+		}
 		if err := b.resetInviteDraft(ctx, ln, inv, tg); err != nil {
 			return toast(toastExpired)
 		}
+		displayInv.ClaimGeneration++
+		displayInv.DraftID, displayInv.DraftRev, displayInv.DraftNodes = "", 0, 0
 		dmSess.Pending = ""
 		dmSess.Input = nil
 		dmSess.DraftID = ""
@@ -3498,8 +3548,7 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 // Every upload, including after album rejection, gets a fresh identity
 // and membership check. The cached render alone never grants access.
 func (b *Bot) checkInviteeUpload(ctx context.Context, sponsor string, tg int64, task string) error {
-	ctx = context.WithValue(ctx, uncachedMembershipKey{}, true)
-	ctx = context.WithValue(ctx, membershipLookupKey{}, membershipLookup{})
+	ctx = freshMembership(ctx)
 	inv, ln, _, err := b.authorizeInviteTask(ctx, "", task, tg)
 	if err != nil || ln.Actor != sponsor || inv.State != inviteStateSubmitted || ln.Task != task {
 		return &inviteAccessError{Code: "forbidden", Message: "🚫 群成员身份或群策略已变更，无法查看报告"}
@@ -3530,8 +3579,12 @@ func (b *Bot) sendInviteeSinglePage(ctx context.Context, sponsorActor string, in
 	if err := b.checkInviteeUpload(ctx, sponsorActor, inviteeChat, res.TaskID); err != nil {
 		return b.reply(ctx, inviteeChat, tr(lg, "🚫 群成员身份或群策略已变更，无法查看报告"))
 	}
-	_, err = b.client.sendPage(ctx, inviteeChat, reportFilename(res, page, p.Total), p.PNG, reportCaption(lg, res, p, opts.SpeedUnit), replyTo)
+	_, err = b.client.sendPageTo(ctx, inviteeChat, reportFilename(res, page, p.Total), p.PNG, reportCaption(lg, res, p, opts.SpeedUnit), 0, replyTo, func() error { return b.checkInviteeUpload(ctx, sponsorActor, inviteeChat, res.TaskID) })
 	if err != nil {
+		var denied *uploadDenied
+		if errors.As(err, &denied) {
+			return b.reply(ctx, inviteeChat, tr(lg, "🚫 群成员身份或群策略已变更，无法查看报告"))
+		}
 		return b.reply(ctx, inviteeChat, manualDeliveryMessage(lg, &manualUploadError{cause: err}))
 	}
 	return nil

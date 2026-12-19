@@ -134,6 +134,7 @@ type fakeTelegram struct {
 	photoTries      int
 	photoCode       int
 	afterPhoto      func(int)
+	onPhotoFailure  func(string)
 }
 
 func newFakeTelegram(t *testing.T) *fakeTelegram {
@@ -285,8 +286,12 @@ func (f *fakeTelegram) handle(w http.ResponseWriter, r *http.Request) {
 		f.photoTries++
 		fault := f.photoFault > 0 && f.photoTries == f.photoFault
 		code := f.photoCode
+		onFailure := f.onPhotoFailure
 		f.mu.Unlock()
 		if fault {
+			if onFailure != nil {
+				onFailure(parts[1])
+			}
 			if code == 429 {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(`{"ok":false,"error_code":429,"description":"rate limited","parameters":{"retry_after":1}}`))

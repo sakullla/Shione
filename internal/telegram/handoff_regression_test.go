@@ -263,3 +263,137 @@ func TestHandoffConflictPreservesInputUntilExplicitRetry(t *testing.T) {
 		t.Fatalf("explicit confirmation failed: %+v %v", inv, err)
 	}
 }
+
+func TestHandoffOldDestructiveActions(t *testing.T) {
+	for _, label := range []string{lblResend, lblAbandonInvite, lblLeaveInvite} {
+		t.Run(label, func(t *testing.T) {
+			ctx := context.Background()
+			e := newBotEnv(t, false)
+			id := handoffInvite(t, e)
+			if _, _, _, err := e.bot.previewInviteInput(ctx, id, 301, "A", control.InputRequest{Value: nativeYAML}, invitePreviewOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			e.send(301, "/start invite_"+id)
+			if label == lblLeaveInvite {
+				e.send(301, "/help")
+			}
+			old := e.api.cardAt(t, 301, 0)
+			next, _, _, err := e.bot.previewInviteInput(ctx, id, 301, "B", control.InputRequest{Value: koipyYAML}, invitePreviewOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.click(t, 301, old, label)
+			inv, _, err := e.bot.readInvite(ctx, id)
+			slot, _ := e.bot.activeKey(ctx, 301)
+			if err != nil || inv.DraftID != next.DraftID || slot != "invite_"+id || strings.Contains(e.api.cardAt(t, 301, 0).Text, "使用帮助") {
+				t.Fatalf("stale action changed current draft or ran command: %q %q %v", inv.DraftID, slot, err)
+			}
+			e.send(301, "/start invite_"+id)
+			if label == lblLeaveInvite {
+				e.send(301, "/help")
+			}
+			e.click(t, 301, e.api.cardAt(t, 301, 0), label)
+			inv, _, err = e.bot.readInvite(ctx, id)
+			if err != nil || inv.DraftID != "" {
+				t.Fatalf("current action did not release its draft: %v %v", inv, err)
+			}
+			if label == lblResend {
+				e.click(t, 301, e.api.cardAt(t, 301, 0), lblAbandonInvite)
+			}
+			slot, _ = e.bot.activeKey(ctx, 301)
+			if slot != "personal" {
+				t.Fatalf("current abandon did not release slot: %q", slot)
+			}
+		})
+	}
+}
+
+func TestHandoffSameUserReclaimsEmptyDraft(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	id := handoffInvite(t, e)
+	e.send(301, "/start invite_"+id)
+	old := e.api.cardAt(t, 301, 0)
+	e.send(301, "/cancel")
+	e.send(301, "/start invite_"+id)
+	e.click(t, 301, old, lblAbandonInvite)
+	inv, _, _ := e.bot.readInvite(ctx, id)
+	if inv.ClaimedBy != 301 {
+		t.Fatalf("old abandon released new lease")
+	}
+}
+
+func TestHandoffRecheckDocumentFallback(t *testing.T) {
+	for _, all := range []bool{false, true} {
+		t.Run(fmt.Sprintf("all=%v", all), func(t *testing.T) {
+			ctx := context.Background()
+			e := newBotEnv(t, false, func(c *Config) { c.PageSize = 3 })
+			id := handoffInvite(t, e)
+			p, _, _, err := e.bot.previewInviteInput(ctx, id, 301, "A", control.InputRequest{Value: koipyYAML}, invitePreviewOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, ln, status, err := e.bot.commitInviteDraft(ctx, id, 301, "A", p.DraftID, p.Revision)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.dispatch(status.TaskID)
+			res := e.result(status.TaskID)
+			e.api.mu.Lock()
+			e.api.mediaGroupFault = true
+			e.api.photoFault, e.api.photoCode = 1, 400
+			e.api.onPhotoFailure = func(method string) {
+				if method != "sendPhoto" {
+					t.Errorf("expected photo rejection, got %s", method)
+				}
+				e.api.mu.Lock()
+				e.api.nonMember = map[int64]bool{301: true}
+				e.api.mu.Unlock()
+			}
+			e.api.mu.Unlock()
+			if all {
+				err = e.bot.sendInviteeAllPages(ctx, ln.Actor, 301, 0, res)
+			} else {
+				err = e.bot.sendInviteeSinglePage(ctx, ln.Actor, 301, 0, res, 1)
+			}
+			if err != nil || e.api.photoCount() != 0 {
+				t.Fatalf("revoked file fallback: %d photos, %v", e.api.photoCount(), err)
+			}
+			if !strings.Contains(e.api.cardAt(t, 301, 0).Text, "群成员身份") {
+				t.Fatal("missing access feedback", e.api.cardAt(t, 301, 0).Text)
+			}
+		})
+	}
+}
+
+func TestHandoffQuotaUpdateRollsBackOnConflict(t *testing.T) {
+	ctx := context.Background()
+	e := newBotEnv(t, false)
+	id := handoffInvite(t, e)
+	p, _, ln, err := e.bot.previewInviteInput(ctx, id, 301, "A", control.InputRequest{Value: nativeYAML}, invitePreviewOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.bot.db.ExecContext(ctx, "CREATE TRIGGER force_invite_conflict BEFORE UPDATE OF preset_kind ON tg_invites BEGIN SELECT RAISE(IGNORE); END"); err != nil {
+		t.Fatal(err)
+	}
+	q := &CallbackQuery{ID: "quota", From: &User{ID: 200}, Message: &Message{MessageID: ln.Card, Chat: Chat{ID: ln.Chat}, ThreadID: ln.Thread}}
+	toggle := func() error {
+		return e.bot.handleSponsorInviteAction(ctx, q, actionRecord{Command: "inv-toggle-quota", Value: id}, ln.Actor, langZH)
+	}
+	err = toggle()
+	inv, after, _ := e.bot.readInvite(ctx, id)
+	if err != nil || after.GroupID != ln.GroupID || inv.DraftID != p.DraftID || strings.Contains(e.api.lastToast(), "已切换") {
+		t.Fatalf("conflict partially changed quota %q to %q, toast %q, err %v", ln.GroupID, after.GroupID, e.api.lastToast(), err)
+	}
+	if _, err = e.bot.db.ExecContext(ctx, "DROP TRIGGER force_invite_conflict"); err != nil {
+		t.Fatal(err)
+	}
+	if err = toggle(); err != nil {
+		t.Fatal(err)
+	}
+	inv, after, _ = e.bot.readInvite(ctx, id)
+	if after.GroupID == ln.GroupID || inv.DraftID != "" || !strings.Contains(e.api.lastToast(), "已切换") {
+		t.Fatalf("quota did not change: %q %q", after.GroupID, e.api.lastToast())
+	}
+}

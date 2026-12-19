@@ -406,6 +406,13 @@ func (b *Bot) withCardNotes(ctx context.Context, d delivery, body string) string
 	return withNotes(body, []string{notes})
 }
 func deliveryFault(err error) (state string, wait time.Duration) {
+	var denied *uploadDenied
+	if errors.As(err, &denied) {
+		if errors.Is(err, control.ErrMembershipUnavailable) {
+			return "pending", 10 * time.Second
+		}
+		return "failed", 0
+	}
 	var api *APIError
 	if errors.As(err, &api) {
 		if api.Code == 429 {
@@ -699,7 +706,7 @@ func (b *Bot) deliverPagesAlbum(ctx context.Context, d delivery, res control.Tas
 			// Definite media-group rejection: fall back to individual page uploads.
 		}
 		for i, sp := range claimed {
-			if i > 0 {
+			if len(claimed) > 1 {
 				if err := b.checkDeliveryAccess(ctx, d); err != nil {
 					state, delay := "failed", time.Duration(0)
 					if errors.Is(err, control.ErrMembershipUnavailable) {
@@ -716,7 +723,7 @@ func (b *Bot) deliverPagesAlbum(ctx context.Context, d delivery, res control.Tas
 			if i > 0 {
 				rID = 0
 			}
-			id, sendErr := b.client.sendPageTo(ctx, d.Chat, sp.item.Filename, sp.item.Data, sp.item.Caption, d.Thread, rID)
+			id, sendErr := b.client.sendPageTo(ctx, d.Chat, sp.item.Filename, sp.item.Data, sp.item.Caption, d.Thread, rID, func() error { return b.checkDeliveryAccess(freshMembership(ctx), d) })
 			if sendErr != nil {
 				state, delay := deliveryFault(sendErr)
 				nextAt := b.now().Add(delay).UnixMilli()
@@ -831,7 +838,7 @@ func (b *Bot) deliverPage(ctx context.Context, d delivery, res control.TaskResul
 			state, delay = "pending", 10*time.Second
 		}
 	} else {
-		id, err = b.client.sendPageTo(ctx, d.Chat, reportFilename(res, page, p.Total), p.PNG, reportCaption(b.langOf(ctx, d.TG), res, p, unit), d.Thread, d.Card)
+		id, err = b.client.sendPageTo(ctx, d.Chat, reportFilename(res, page, p.Total), p.PNG, reportCaption(b.langOf(ctx, d.TG), res, p, unit), d.Thread, d.Card, func() error { return b.checkDeliveryAccess(freshMembership(ctx), d) })
 		if err != nil {
 			state, delay = deliveryFault(err)
 		}
@@ -972,8 +979,12 @@ func (b *Bot) sendSinglePage(ctx context.Context, s *session, task string, page 
 	if err := b.checkPrivateReportAccess(ctx, s.Actor, s.ChatID, task); err != nil {
 		return b.sessionErrorCard(ctx, s, err)
 	}
-	_, err = b.client.sendPage(ctx, s.ChatID, reportFilename(res, page, p.Total), p.PNG, reportCaption(l, res, p, opts.SpeedUnit), s.replyTo)
+	_, err = b.client.sendPageTo(ctx, s.ChatID, reportFilename(res, page, p.Total), p.PNG, reportCaption(l, res, p, opts.SpeedUnit), 0, s.replyTo, func() error { return b.checkPrivateReportAccess(freshMembership(ctx), s.Actor, s.ChatID, task) })
 	if err != nil {
+		var denied *uploadDenied
+		if errors.As(err, &denied) {
+			return b.sessionErrorCard(ctx, s, denied.error)
+		}
 		return b.reply(ctx, s.ChatID, manualDeliveryMessage(l, &manualUploadError{cause: err}))
 	}
 	return nil
@@ -998,7 +1009,7 @@ func (b *Bot) sendAllPages(ctx context.Context, s *session, task string) error {
 }
 
 func (b *Bot) deliverReportPages(ctx context.Context, actor string, chatID, replyTo int64, result control.TaskResult) error {
-	return b.deliverCheckedPages(ctx, actor, chatID, replyTo, result, func() error { return b.checkPrivateReportAccess(ctx, actor, chatID, result.TaskID) })
+	return b.deliverCheckedPages(ctx, actor, chatID, replyTo, result, func() error { return b.checkPrivateReportAccess(freshMembership(ctx), actor, chatID, result.TaskID) })
 }
 
 func (b *Bot) deliverCheckedPages(ctx context.Context, actor string, chatID, replyTo int64, result control.TaskResult, check func() error) error {
@@ -1085,7 +1096,11 @@ func (b *Bot) sendCheckedBatch(ctx context.Context, chatID, replyTo int64, batch
 		if err := check(); err != nil {
 			return err
 		}
-		if _, err := b.client.sendPage(ctx, chatID, item.Filename, item.Data, item.Caption, replyTo); err != nil {
+		if _, err := b.client.sendPageTo(ctx, chatID, item.Filename, item.Data, item.Caption, 0, replyTo, check); err != nil {
+			var denied *uploadDenied
+			if errors.As(err, &denied) {
+				return denied.error
+			}
 			states[i], _ = deliveryFault(err)
 			return &manualUploadError{cause: err, states: states}
 		}

@@ -478,6 +478,10 @@ func (b *Bot) inviteSlotLive(ctx context.Context, tg int64, id string) bool {
 // kept on the button so it can be replayed after the invitation is released.
 func (b *Bot) inviteSlotConfirm(ctx context.Context, actor string, m *Message, slot, id, cmd string) error {
 	l := b.langOf(ctx, m.From.ID)
+	inv, _, err := b.readInvite(ctx, id)
+	if err != nil || inv.ClaimedBy != m.From.ID {
+		return b.reply(ctx, m.Chat.ID, tr(l, "⌛ 邀请已失效或已填写"))
+	}
 	raw, err := json.Marshal(m)
 	if err != nil {
 		return err
@@ -486,7 +490,7 @@ func (b *Bot) inviteSlotConfirm(ctx context.Context, actor string, m *Message, s
 	text := hb(tr(l, "📨 你正在提交邀请")) + "\n" +
 		trf(l, "执行 %s 将放弃当前邀请。", hcode("/"+cmd)) + "\n" +
 		tr(l, "继续提交请直接发送订阅链接、分享链接或配置文件。")
-	return b.card(ctx, s, text, []choice{{lblKeepInvite, "inv-slot-keep", id}, {lblLeaveInvite, "inv-slot-leave", id + "|" + string(raw)}})
+	return b.card(ctx, s, text, []choice{{lblKeepInvite, "inv-slot-keep", id}, {lblLeaveInvite, "inv-slot-leave", inv.actionValue() + "|" + string(raw)}})
 }
 
 // retestErrorCard reports a retest that failed before a retest draft exists.

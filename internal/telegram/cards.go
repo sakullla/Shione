@@ -174,6 +174,12 @@ func (b *Bot) botName(ctx context.Context) (string, error) {
 // single upload. Further updates and deliveries use a fresh context.
 type membershipLookupKey struct{}
 type uncachedMembershipKey struct{}
+
+func freshMembership(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, uncachedMembershipKey{}, true)
+	return context.WithValue(ctx, membershipLookupKey{}, membershipLookup{})
+}
+
 type membershipLookup struct {
 	group, tg string
 	lookup    func() (control.GroupMembership, error)

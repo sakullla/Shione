@@ -491,10 +491,14 @@ func (c *Client) sendPage(ctx context.Context, chatID int64, filename string, da
 	if len(origin) > 0 {
 		reply = origin[0]
 	}
-	return c.sendPageTo(ctx, chatID, filename, data, caption, 0, reply)
+	return c.sendPageTo(ctx, chatID, filename, data, caption, 0, reply, nil)
 }
 
-func (c *Client) sendPageTo(ctx context.Context, chatID int64, filename string, data []byte, caption string, thread, reply int64) (int64, error) {
+type uploadDenied struct{ error }
+
+func (e *uploadDenied) Unwrap() error { return e.error }
+
+func (c *Client) sendPageTo(ctx context.Context, chatID int64, filename string, data []byte, caption string, thread, reply int64, recheck func() error) (int64, error) {
 	if shouldSendAsPhoto(data, chatID < 0) {
 		id, err := c.upload(ctx, chatID, filename, data, caption, "photo", thread, reply)
 		if err == nil {
@@ -504,7 +508,13 @@ func (c *Client) sendPageTo(ctx context.Context, chatID int64, filename string, 
 		if !errors.As(err, &apiErr) || apiErr.Code != 400 {
 			return 0, err
 		}
-		// Fall back to lossless file upload if Telegram rejects photo dimensions/format.
+		// Sending a document after a definite photo rejection is a new
+		// upload. The audience may have changed during the first request.
+		if recheck != nil {
+			if err := recheck(); err != nil {
+				return 0, &uploadDenied{err}
+			}
+		}
 	}
 	return c.upload(ctx, chatID, filename, data, caption, "document", thread, reply)
 }
