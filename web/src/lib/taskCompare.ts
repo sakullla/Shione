@@ -1,3 +1,4 @@
+import { changedHops, routeSides, sameConditions, type Observation } from "./diagnostics.ts";
 // Pure dual-task historical comparison engine (Task A baseline vs Task B target).
 import { nodeHealth, isServiceItem } from "./reportMetrics.ts";
 import { extractPeakSpeedMbps } from "./speedUnit.ts";
@@ -12,6 +13,7 @@ export interface CompareMeasurementLike {
   has_value: boolean;
   value: number;
   service_region?: string;
+  diagnostic?: Observation;
   samples?: { offset: number; value: number }[];
   stats?: {
     peak?: number;
@@ -38,7 +40,7 @@ export interface CompareResultLike<
   measurements?: M[];
 }
 
-export type TaskCompareDiffKind = "changed" | "added" | "removed" | "unchanged";
+export type TaskCompareDiffKind = "changed" | "added" | "removed" | "unchanged" | "incomparable";
 
 export type TaskCompareSortKey =
   | "original"
@@ -52,6 +54,7 @@ export type TaskCompareSortKey =
 
 export interface NodeSnapshotMetrics {
   nodeId: string;
+  route?: Observation;
   name: string;
   protocol: string;
   healthy: boolean;
@@ -93,6 +96,7 @@ export interface TaskCompareSummary {
   removedCount: number;
   changedCount: number;
   unchangedCount: number;
+  incomparableCount: number;
   healthyA: number;
   healthyB: number;
   healthyDelta: number;
@@ -256,6 +260,7 @@ function extractNodeMetrics<M extends CompareMeasurementLike>(
       uniqueKey,
       metrics: {
         nodeId,
+        route: list.find(m => m.item_id === "diagnostics.route")?.diagnostic,
         name,
         protocol,
         healthy,
@@ -409,6 +414,21 @@ export function buildTaskComparison<M extends CompareMeasurementLike>(
         (a.downloadPeakMbps === null) !== (b.downloadPeakMbps === null) ||
         (a.uploadPeakMbps === null) !== (b.uploadPeakMbps === null) ||
         (a.lossPercent === null) !== (b.lossPercent === null);
+      const sides = new Set([...routeSides(a.route?.mode ?? ""), ...routeSides(b.route?.mode ?? "")]);
+      let routeChanged = false;
+      let incomplete = false;
+      for (const side of sides) {
+        const left = a.route?.segments?.find(s => s.side === side);
+        const right = b.route?.segments?.find(s => s.side === side);
+        if (!left || !right || !sameConditions(left, right, backendA, backendB)) {
+          incomplete = true;
+          continue;
+        }
+        if (left.state !== right.state || left.destination?.avg_ms !== right.destination?.avg_ms ||
+          left.destination?.loss_pct !== right.destination?.loss_pct || changedHops(left, right).length > 0) {
+          routeChanged = true;
+        }
+      }
       const changed =
         a.healthy !== b.healthy ||
         metricPresenceChanged ||
@@ -420,7 +440,9 @@ export function buildTaskComparison<M extends CompareMeasurementLike>(
         (lossDelta !== null && Math.abs(lossDelta) >= 1) ||
         gainedUnlocks.length > 0 ||
         lostUnlocks.length > 0;
-      diffKind = changed ? "changed" : "unchanged";
+      diffKind = sides.size
+        ? routeChanged ? "changed" : incomplete ? "incomparable" : "unchanged"
+        : changed ? "changed" : "unchanged";
     } else {
       diffKind = "unchanged";
     }
@@ -498,12 +520,14 @@ export function buildTaskComparison<M extends CompareMeasurementLike>(
   let removedCount = 0;
   let changedCount = 0;
   let unchangedCount = 0;
+  let incomparableCount = 0;
   for (const r of rows) {
     if (r.ambiguous) continue;
     if (r.a && r.b) matchedCount++;
     if (r.diffKind === "added") addedCount++;
     else if (r.diffKind === "removed") removedCount++;
     else if (r.diffKind === "changed") changedCount++;
+    else if (r.diffKind === "incomparable") incomparableCount++;
     else unchangedCount++;
   }
 
@@ -530,6 +554,7 @@ export function buildTaskComparison<M extends CompareMeasurementLike>(
       removedCount,
       changedCount,
       unchangedCount,
+      incomparableCount,
       healthyA,
       healthyB,
       healthyDelta: healthyB - healthyA,
@@ -561,6 +586,7 @@ const DIFF_KIND_WEIGHT: Record<TaskCompareDiffKind, number> = {
   added: 1,
   removed: 2,
   unchanged: 3,
+  incomparable: 4,
 };
 
 export function filterAndSortTaskCompareRows(
@@ -576,7 +602,7 @@ export function filterAndSortTaskCompareRows(
     .trim()
     .toLowerCase();
   const filtered = rows.filter((r) => {
-    if (opts.onlyDiff && r.diffKind === "unchanged") return false;
+    if (opts.onlyDiff && (r.diffKind === "unchanged" || r.diffKind === "incomparable")) return false;
     if (q) {
       const hay = `${r.name} ${r.protocol}`.toLowerCase();
       if (!hay.includes(q)) return false;

@@ -538,7 +538,47 @@
 }
 
 @media (max-width: 767px) {
-  html:has(input:focus, textarea:focus) nav.safe-bottom {
+  .launch-actions {
+    position: fixed;
+    z-index: 35;
+    inset-inline: 0;
+    bottom: calc(57px + max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px)));
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(6.5rem, auto);
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.625rem 0.75rem;
+    background: var(--surface);
+    border-top: 1px solid var(--line);
+  }
+  .launch-actions button {
+    min-height: 44px;
+    padding-inline: 0.625rem;
+  }
+  .launch-actions button[data-main] { grid-column: 3; grid-row: 1; }
+  body:has(.launch-actions) .toast-stack {
+    bottom: calc(8.5rem + max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px)));
+    max-width: calc(100vw - 2rem);
+    pointer-events: none;
+  }
+  body:has(.launch-actions) .toast-stack button {
+    pointer-events: auto;
+  }
+  #content:has(.launch-actions) {
+    padding-bottom: calc(9rem + max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px)));
+  }
+  #content:has(.launch-actions) :where(button, input, textarea, select, a) {
+    scroll-margin-bottom: 9rem;
+  }
+  html:not(:has(.launch-actions)):has(input:focus, textarea:focus) nav.safe-bottom {
     display: none;
+  }
+}
+
+@media (max-width: 359px) {
+  #wb-step-source > div,
+  #wb-step-backend > div,
+  #wb-step-items > div {
+    padding: 0.625rem 0.75rem;
   }
 }

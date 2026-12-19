@@ -1,3 +1,4 @@
+import type { DiagnosticMode, Observation, Offer } from "../lib/diagnostics";
 export interface Account {
   id: string;
   name: string;
@@ -34,6 +35,7 @@ export interface KernelVersion {
 }
 
 export interface BackendView {
+  diagnostics?: Offer;
   id: string;
   name: string;
   kind: "local" | "remote" | "agent" | "miaospeed" | string;
@@ -291,6 +293,7 @@ export interface PayloadBytes {
 export type BackendDispatchMode = "parallel" | "pipeline" | "serial";
 
 export interface TaskParams {
+  diagnostic?: DiagnosticMode;
   download_seconds?: number;
   upload_seconds?: number;
   download_threads?: number;
@@ -594,6 +597,7 @@ export interface BackendOutcome {
 }
 
 export interface Measurement {
+  diagnostic?: Observation;
   task_id: string;
   node_id: string;
   backend_id: string;
@@ -1033,6 +1037,7 @@ export interface InvitePresetOption {
 }
 
 export interface InviteBackendSummary {
+  diagnostics?: Offer;
   id: string;
   name: string;
   state: "online" | "offline" | "degraded" | "unknown" | string;
@@ -1078,6 +1083,7 @@ export interface InviteContext {
   server_now: string;
   draft_id?: string;
   draft_revision?: number;
+  diagnostic?: DiagnosticMode;
   draft_nodes?: number;
   task_id?: string;
   report_prefs?: ReportPreferences;
@@ -1089,6 +1095,7 @@ export interface InvitePreviewResponse extends PreviewResponse {
 }
 
 export interface InviteSubmitRequest {
+  diagnostic?: DiagnosticMode;
   draft_id?: string;
   revision?: number;
   input?: {

@@ -1,3 +1,4 @@
+import { diagnosticExport, routeSummary } from "./diagnostics.ts";
 import { getLang, getLocale, t } from "../i18n/index.ts";
 import {
   DEFAULT_LATENCY_THRESHOLDS_7,
@@ -239,6 +240,9 @@ export function formatMetricCell(
   hint?: string;
 } {
   if (!m) return { text: "—", tone: "neutral" };
+  if (m.diagnostic && m.item_id === "diagnostics.route") {
+    return { text: routeSummary(m.diagnostic) || t("未收到该段结果"), tone: "neutral" };
+  }
   if (m.status === "skipped") return { text: t("跳过"), tone: "neutral" };
   if (m.status === "unsupported") return { text: t("不支持"), tone: "neutral" };
 
@@ -556,14 +560,18 @@ export function buildCSV(
     id === "bandwidth.upload" ||
     id.includes("download") ||
     id.includes("upload");
+  const diagnosticIds = new Set(result.measurements?.filter(m =>
+    m.diagnostic && !(m.diagnostic.mode === "loaded" && m.item_id === "latency.tcp")
+  ).map(m => m.item_id));
   const itemHeaders: string[] = [];
   for (const id of items) {
-    const lbl = itemLabels.get(id) || id;
+    const lbl = id === "diagnostics.route" ? t("线路诊断") : itemLabels.get(id) || id;
     if (isBwId(id)) {
       itemHeaders.push(`${lbl} (${t("平均")})`, `${lbl} (${t("最大")})`);
     } else {
       itemHeaders.push(lbl);
     }
+    if (diagnosticIds.has(id)) itemHeaders.push(lbl + " · " + t("高级测试"));
   }
   const headers = [
     t("代理节点"),
@@ -589,6 +597,7 @@ export function buildCSV(
         } else {
           itemCols.push(avgText);
         }
+        if (diagnosticIds.has(id)) itemCols.push(m?.diagnostic ? diagnosticExport(m.diagnostic) : "—");
       }
       const cols = [
         result.node_names?.[nid] || nid,
@@ -631,7 +640,7 @@ export function buildTextSummary(
   const title = result.title || t("检测报告");
   const header = reportNum ? `${title} #${reportNum}` : title;
   const scope = t("全部节点 · {0}", result.backend_names?.[backend] || backend || t("测速后端"));
-  return `${header}\n${scope}\n${t("节点总数")}: ${total} · ${t("正常")}: ${healthy} · ${t("异常")}: ${issues}`;
+  return `${header}\n${scope}\n${t("节点总数")}: ${total} · ${result.selected_items?.includes("diagnostics.route") ? t("观测成功") : t("正常")}: ${healthy} · ${t("异常")}: ${issues}`;
 }
 
 export function agentImageTag(version: string): string {

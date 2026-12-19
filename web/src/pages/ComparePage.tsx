@@ -1,3 +1,4 @@
+import { RouteComparison } from "@/components/report/DiagnosticReport";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
@@ -70,6 +71,8 @@ function peakChange(a: number | null | undefined, b: number | null | undefined, 
 
 function diffBadge(kind: TaskCompareDiffKind) {
   switch (kind) {
+    case "incomparable":
+      return <Badge tone="neutral">{t("无法比较")}</Badge>;
     case "changed":
       return <Badge tone="info">{t("变化")}</Badge>;
     case "added":
@@ -354,7 +357,7 @@ export function ComparePage({
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
             <div className="card-surface rounded-2xl p-4">
               <div className="text-[11.5px] font-semibold text-[var(--muted)]">
-                {t("可用节点")}
+                {report.rows.some(row => row.a?.route || row.b?.route) ? t("观测成功节点") : t("可用节点")}
               </div>
               <div className="mt-1 flex items-baseline gap-2 tabular-nums">
                 <span className="text-lg font-bold text-[var(--ink)]">
@@ -496,6 +499,9 @@ export function ComparePage({
                   <Badge tone="neutral">
                     {t("无变化")} {report.summary.unchangedCount}
                   </Badge>
+                  {report.summary.incomparableCount > 0 && (
+                    <Badge tone="neutral">{t("无法比较")} {report.summary.incomparableCount}</Badge>
+                  )}
                 </div>
               </div>
 
@@ -580,6 +586,10 @@ export function ComparePage({
                               <div className="truncate font-semibold text-[var(--ink)]">
                                 <FlagText text={row.name} size="sm" />
                               </div>
+                              {(row.a?.route || row.b?.route) && !row.ambiguous && (
+                                <RouteComparison a={row.a?.route} b={row.b?.route}
+                                  backendA={report.backendA} backendB={report.backendB} />
+                              )}
                               {row.protocol && (
                                 <span className="font-mono text-[10px] uppercase text-[var(--muted)]">
                                   {row.protocol}

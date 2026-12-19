@@ -20,35 +20,29 @@
   root.classList.toggle("dark", dark);
 
   var hex = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
-  var tgKeys = [
-    "--bg",
-    "--surface",
-    "--surface-2",
-    "--surface-3",
-    "--glass",
-    "--line",
-    "--line-strong",
-    "--ink",
-    "--ink-2",
-    "--muted",
-    "--brand",
-    "--brand-2",
-    "--brand-hover",
-    "--brand-soft",
-    "--brand-line",
-    "--brand-ink",
-    "--brand-on",
-    "--brand-glow",
-    "--ring",
-  ];
+  // Host colors may change at runtime. Check every text/background pairing
+  // before overriding the offline palette, including the button hover state.
+  function luminance(color) {
+    var digits = color.slice(1);
+    if (digits.length === 3) digits = digits.replace(/./g, "$&$&");
+    var channels = digits.match(/../g).map(function (byte) {
+      var value = parseInt(byte, 16) / 255;
+      return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+  }
+  function readable(ink, bg) {
+    if (!ink || !bg) return false;
+    var a = luminance(ink), b = luminance(bg);
+    return (Math.max(a,b) + 0.05) / (Math.min(a,b) + 0.05) >= 4.5;
+  }
+  var tgKeys = ["--bg", "--surface", "--glass", "--ink", "--ink-2", "--muted",
+    "--brand", "--brand-hover", "--brand-ink", "--brand-on"];
   window.__applyTelegramTheme = function (useNative) {
+    for (var i = 0; i < tgKeys.length; i++) root.style.removeProperty(tgKeys[i]);
+    delete root.dataset.tgTheme;
     var tp = useNative && tg && tg.themeParams;
-    if (!tp || typeof tp !== "object") {
-      for (var i = 0; i < tgKeys.length; i++)
-        root.style.removeProperty(tgKeys[i]);
-      delete root.dataset.tgTheme;
-      return null;
-    }
+    if (!tp || typeof tp !== "object") return null;
     var pick = function () {
       for (var i = 0; i < arguments.length; i++) {
         if (typeof arguments[i] === "string" && hex.test(arguments[i]))
@@ -60,82 +54,36 @@
     var surface = pick(tp.section_bg_color, tp.bg_color);
     var ink = pick(tp.text_color);
     var muted = pick(tp.hint_color, tp.subtitle_text_color);
-    var sep = pick(tp.section_separator_color);
     var brand = pick(tp.button_color, tp.accent_text_color);
     var accentText = pick(tp.accent_text_color, tp.link_color, brand);
     var btnText = pick(tp.button_text_color) || "#ffffff";
-    if (!bg && !surface && !brand) return null;
-
+    var isDark = root.dataset.theme === "dark";
+    var backgrounds = [bg, surface, isDark ? "#192d3d" : "#eff4f6", isDark ? "#203948" : "#e2ecf0"];
+    var across = function (color) {
+      return backgrounds.every(function (base) { return readable(color, base); });
+    };
+    // Preserve contrast for status colors and floating surfaces in the same scheme.
+    var statusColors = isDark ? ["#61d9ad", "#f3be70", "#ff92a1", "#92bcff"] : ["#107256", "#92510c", "#b12d42", "#285ab6"];
+    if (!across(ink) || !statusColors.every(function (color) {
+      return readable(color, bg) && readable(color, surface);
+    })) return null;
+    if (!across(muted)) muted = ink;
+    if (!across(brand) || !readable(btnText, brand)) {
+      brand = isDark ? "#62d2e8" : "#086985";
+      btnText = isDark ? "#10202d" : "#ffffff";
+    }
+    if (!across(brand)) return null;
     root.dataset.tgTheme = "1";
-    if (bg) root.style.setProperty("--bg", bg);
-    if (surface) {
-      root.style.setProperty("--surface", surface);
-      root.style.setProperty(
-        "--surface-2",
-        "color-mix(in srgb, " + surface + " 94%, var(--ink))"
-      );
-      root.style.setProperty(
-        "--surface-3",
-        "color-mix(in srgb, " + surface + " 88%, var(--ink))"
-      );
-      root.style.setProperty(
-        "--glass",
-        "color-mix(in srgb, " + surface + " 86%, transparent)"
-      );
-    }
-    if (ink) {
-      root.style.setProperty("--ink", ink);
-      root.style.setProperty(
-        "--ink-2",
-        "color-mix(in srgb, " + ink + " 78%, var(--bg))"
-      );
-    }
-    if (muted) root.style.setProperty("--muted", muted);
-    if (sep) {
-      root.style.setProperty("--line", sep);
-      root.style.setProperty(
-        "--line-strong",
-        "color-mix(in srgb, " + sep + " 70%, var(--ink))"
-      );
-    } else if (ink) {
-      root.style.setProperty(
-        "--line",
-        "color-mix(in srgb, " + ink + " 10%, transparent)"
-      );
-      root.style.setProperty(
-        "--line-strong",
-        "color-mix(in srgb, " + ink + " 20%, transparent)"
-      );
-    }
-    if (brand) {
-      root.style.setProperty("--brand", brand);
-      root.style.setProperty(
-        "--brand-2",
-        "color-mix(in srgb, " + brand + " 86%, var(--ink))"
-      );
-      root.style.setProperty(
-        "--brand-hover",
-        "color-mix(in srgb, " + brand + " 88%, var(--ink))"
-      );
-      root.style.setProperty(
-        "--brand-soft",
-        "color-mix(in srgb, " + brand + " 12%, transparent)"
-      );
-      root.style.setProperty(
-        "--brand-line",
-        "color-mix(in srgb, " + brand + " 34%, transparent)"
-      );
-      root.style.setProperty("--brand-ink", accentText || brand);
-      root.style.setProperty("--brand-on", btnText);
-      root.style.setProperty(
-        "--brand-glow",
-        "color-mix(in srgb, " + brand + " 24%, transparent)"
-      );
-      root.style.setProperty(
-        "--ring",
-        "color-mix(in srgb, " + brand + " 26%, transparent)"
-      );
-    }
+    root.style.setProperty("--bg", bg);
+    root.style.setProperty("--surface", surface);
+    root.style.setProperty("--glass", surface);
+    root.style.setProperty("--ink", ink);
+    root.style.setProperty("--ink-2", ink);
+    root.style.setProperty("--muted", muted);
+    root.style.setProperty("--brand", brand);
+    root.style.setProperty("--brand-hover", brand);
+    root.style.setProperty("--brand-ink", across(accentText) ? accentText : brand);
+    root.style.setProperty("--brand-on", btnText);
     return {
       bg: bg || surface,
       header: pick(tp.header_bg_color, surface, bg),
@@ -149,7 +97,7 @@
   var meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
     meta.content =
-      (applied && applied.bg) || (dark ? "#070b16" : "#f1f5fc");
+      (applied && applied.bg) || (dark ? "#0d1923" : "#f4f7f9");
   }
 
   var user = tg && tg.initDataUnsafe && tg.initDataUnsafe.user,

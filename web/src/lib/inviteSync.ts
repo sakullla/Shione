@@ -213,6 +213,7 @@ export interface BuildInvitePayloadArgs {
   selectedPresetKey: string;
   selectedPreset: InviteSyncPresetLike | null;
   selectedItems: readonly string[];
+  diagnostic?: string;
   selectedBackends?: readonly string[];
   hasDownloadItem: boolean;
   downloadThreads: number;
@@ -245,6 +246,7 @@ export function buildInvitePreviewBody(
     return body;
   }
 
+  if (args.diagnostic) body.diagnostic = args.diagnostic;
   const defaultPresetKey = args.invite.preset?.id
     ? `${args.invite.preset.kind}:${args.invite.preset.id}`
     : "";
@@ -284,10 +286,15 @@ export function buildInviteSubmitBody(
     matchedDraft?: { draft_id: string; revision: number } | null;
   }
 ): Record<string, unknown> {
+  if (args.diagnostic && args.invite.allow_pick &&
+      (!args.matchedDraft?.draft_id || !(args.matchedDraft.revision > 0))) {
+    throw new Error("Diagnostics require an explicit preview draft and revision");
+  }
   if (args.matchedDraft && args.matchedDraft.draft_id) {
     const body: Record<string, unknown> = {
       draft_id: args.matchedDraft.draft_id,
       revision: args.matchedDraft.revision,
+      ...(args.invite.allow_pick && args.diagnostic ? { diagnostic: args.diagnostic } : {}),
     };
     if (
       canSelectInviteBackends(args.invite) &&

@@ -1,3 +1,6 @@
+import { diagnosticBackends, type DiagnosticBackend } from "@/lib/diagnostics";
+import { NodeDiagnosticLaunch } from "@/components/report/NodeDiagnosticLaunch";
+import { DiagnosticSummary } from "@/components/report/DiagnosticReport";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
@@ -121,6 +124,8 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [diagnosticHosts, setDiagnosticHosts] = useState<DiagnosticBackend[]>([]);
+  const fromTask = new URLSearchParams(window.location.hash.split("?")[1]).get("from");
   const [taskId, setTaskId] = useState("");
   const [reportNumber, setReportNumber] = useState<number>(0);
   const [status, setStatus] = useState<TaskStatus | null>(null);
@@ -248,6 +253,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     setError("");
     setTaskId("");
     setReportNumber(0);
+    setDiagnosticHosts([]);
     setStatus(null);
     setResult(null);
     setResultError("");
@@ -297,6 +303,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         if (reqId !== loadReqRef.current) return;
         let resolvedCatalog: CatalogView | null =
           catalogRes.status === "fulfilled" ? catalogRes.value : null;
+        setDiagnosticHosts(resolvedCatalog?.backends ?? []);
         let groupRp: ReportPreferences | null =
           st.group_id && resolvedCatalog
             ? resolvedCatalog.group_report_prefs || null
@@ -571,7 +578,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   }
 
   const itemMeta = useMemo(() => {
-    const map = new Map<string, string>();
+    const map = new Map<string, string>([["diagnostics.route", t("线路诊断")]]);
     for (const it of result?.selection?.offered || []) {
       map.set(it.id, it.label || it.id);
     }
@@ -1112,8 +1119,8 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   return (
     <div className="space-y-4 sm:space-y-5">
       <PageHeader
-        backHref="#history"
-        backLabel={t("返回历史")}
+        backHref={fromTask ? "#task/" + encodeURIComponent(fromTask) : "#history"}
+        backLabel={fromTask ? t("返回原报告") : t("返回历史")}
         title={
           <span className="inline-flex flex-wrap items-center gap-2">
             <span>{titleText}</span>
@@ -1232,7 +1239,9 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       )}
 
       {/* Shared Luminous Bento KPI Strip */}
+      <DiagnosticSummary measurements={result?.measurements} backend={activeBackend} onSelect={setDrawerNodeId} />
       <ReportKpiStrip
+        routeOnly={result?.selected_items?.includes("diagnostics.route")}
         scopeLabel={t("全部节点 · {0}", result?.backend_names?.[activeBackend] || activeBackend || t("测速后端"))}
         onShowIssues={() => {
           setSearch("");
@@ -1571,6 +1580,12 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
 
       {/* Wide Shared Single-Node Diagnostic Drawer */}
       <NodeDiagnosticDrawer
+        privateView={canExportNodes && !pngMaskIP}
+        diagnosticAction={canExportNodes && !status.ephemeral && drawerRow && result ? (
+          <NodeDiagnosticLaunch key={drawerRow.nodeId} task={taskId} node={drawerRow.nodeId}
+            group={Boolean(status.group_id)} items={result.selected_items ?? []}
+            backends={diagnosticBackends(result.backends, diagnosticHosts)} />
+        ) : undefined}
         open={Boolean(drawerRow)}
         onClose={() => setDrawerNodeId(null)}
         row={drawerRow}

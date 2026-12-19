@@ -1,3 +1,4 @@
+import { DiagnosticSettings } from "./DiagnosticSettings";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
@@ -106,6 +107,7 @@ export function AdminBackends({
 
   // Global task & speed execution settings (relocated from AdminTesting)
   const [limitsOpen, setLimitsOpen] = useState(false);
+  const [diagnosticBackend, setDiagnosticBackend] = useState<AdminBackendDetail | null>(null);
   const [maxBackends, setMaxBackends] = useState(
     settings.task?.max_backends || 1
   );
@@ -1370,6 +1372,10 @@ export function AdminBackends({
                         {t("探活")}
                       </button>
 
+                      <button type="button" onClick={() => setDiagnosticBackend(b)}
+                        className="btn-secondary rounded-xl px-3 py-1.5 text-xs font-medium">
+                        {t("高级测试")}
+                      </button>
                       {b.legacy_agent && b.migration && (
                         <button
                           type="button"
@@ -1538,6 +1544,10 @@ export function AdminBackends({
         onSaveStandard={saveStandardBackend}
       />
 
+      {diagnosticBackend && (
+        <DiagnosticSettings key={diagnosticBackend.id} backend={diagnosticBackend}
+          close={() => setDiagnosticBackend(null)} />
+      )}
       <StandardBackendEditModal
         open={stdEditOpen}
         onClose={() => setStdEditOpen(false)}

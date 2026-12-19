@@ -2,6 +2,7 @@
 // Entry -> Exit topology aggregation shared by TaskDetailPage and InvitePage.
 // Zero app imports so `node --test src/lib/*.test.ts` runs it directly.
 
+import { routeSides, type Observation } from "./diagnostics.ts";
 import { extractAvgSpeedMbps, extractPeakSpeedMbps } from "./speedUnit.ts";
 
 export interface ReportNetworkLike {
@@ -18,6 +19,7 @@ export interface ReportNetworkLike {
 
 export interface ReportMeasurementLike {
   node_id: string;
+  diagnostic?: Observation;
   backend_id: string;
   item_id: string;
   kind: string;
@@ -241,7 +243,7 @@ export function resolveActiveBackendRunning(
 
 /** Service restrictions establish connectivity. Partial core probes do not. */
 export function nodeHealth(
-  list: readonly Pick<ReportMeasurementLike, "kind" | "item_id" | "status">[]
+  list: readonly Pick<ReportMeasurementLike, "kind" | "item_id" | "status" | "diagnostic">[]
 ) {
   let observed = false;
   let hasFailure = false;
@@ -249,6 +251,16 @@ export function nodeHealth(
   for (const m of list) {
     switch (m.status) {
       case "success":
+        if (m.item_id === "diagnostics.route") {
+          const sides = routeSides(m.diagnostic?.mode ?? "");
+          // An incomplete observation is not an application outage. Conversely,
+          // no destination reply is a valid outcome after all requested rounds.
+          if (!sides.length || !sides.every(side => {
+            const segment = m.diagnostic?.segments?.find(s => s.side === side);
+            return segment && ["reached", "no_destination_reply"].includes(segment.state) &&
+              segment.rounds > 0 && segment.rounds === segment.requested_rounds;
+          })) hasFailure = true;
+        }
         observed = true;
         break;
       case "partial":

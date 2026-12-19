@@ -40,6 +40,7 @@ export interface ReportKpiStripProps<
   colorScales?: ResolvedColorScales;
   onShowIssues?: () => void;
   scopeLabel?: string;
+  routeOnly?: boolean;
 }
 
 export function ReportKpiStrip<
@@ -56,6 +57,7 @@ export function ReportKpiStrip<
   colorScales,
   onShowIssues,
   scopeLabel,
+  routeOnly,
 }: ReportKpiStripProps<M, N>) {
   const scales =
     colorScales ||
@@ -93,7 +95,7 @@ export function ReportKpiStrip<
       {scopeLabel && <p className="mb-2 text-xs text-[var(--muted)]">{scopeLabel}</p>}
     <div
       className={`grid grid-cols-2 gap-3 ${
-        kpis.hasServiceItems
+        routeOnly ? "" : kpis.hasServiceItems
           ? "sm:grid-cols-3 lg:grid-cols-5"
           : "sm:grid-cols-4"
       }`}
@@ -105,7 +107,7 @@ export function ReportKpiStrip<
             <span className="flex h-5.5 w-5.5 items-center justify-center rounded-lg bg-[var(--ok-soft)] text-[var(--ok)]">
               <CheckCircle2 className="h-3.5 w-3.5" />
             </span>
-            <span>{t("可用率")}</span>
+            <span>{routeOnly ? t("观测成功率") : t("可用率")}</span>
           </span>
           {isActive && (
             <span className="inline-flex items-center gap-1 rounded-full bg-[var(--info-soft)] px-1.5 py-px text-[10px] font-semibold text-[var(--info)]">
@@ -144,7 +146,7 @@ export function ReportKpiStrip<
       {/* 2. Healthy / Issue Nodes */}
       <div className="card-surface relative overflow-hidden rounded-2xl px-4 py-3.5">
         <div className="flex items-center justify-between gap-1.5 text-[11.5px] font-semibold text-[var(--muted)]">
-          <span>{t("正常 / 异常节点")}</span>
+          <span>{routeOnly ? t("成功 / 异常观测") : t("正常 / 异常节点")}</span>
           {isActive && (
             <span className="text-[10px] font-semibold text-[var(--info)]">
               {t("实时")}
@@ -182,6 +184,7 @@ export function ReportKpiStrip<
         )}
       </div>
 
+      {!routeOnly && <>
       {/* 3. Lowest & Average Latency */}
       <div className="card-surface relative overflow-hidden rounded-2xl px-4 py-3.5">
         <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--muted)]">
@@ -259,6 +262,7 @@ export function ReportKpiStrip<
         )}
       </div>
 
+      </>}
       {/* 5. Streaming / AI Unlock Overview */}
       {kpis.hasServiceItems && (
         <div className="card-surface relative col-span-2 overflow-hidden rounded-2xl px-4 py-3.5 sm:col-span-1">

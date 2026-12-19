@@ -1,3 +1,4 @@
+import { diagnosticLabels } from "@/lib/diagnostics";
 import React, { useEffect } from "react";
 import {
   AlertCircle,
@@ -866,8 +867,9 @@ export function InvitePendingConfirmState({
                 <div className="text-[11px] text-[var(--muted)]">
                   {t("测试方案")}
                 </div>
-                <div className="mt-0.5 truncate font-semibold text-[var(--ink)]">
-                  {invite.preset?.name || t("默认方案")}
+                <div className="mt-0.5 break-words font-semibold text-[var(--ink)]">
+                  {invite.diagnostic && Object.hasOwn(diagnosticLabels, invite.diagnostic)
+                    ? t(diagnosticLabels[invite.diagnostic]) : invite.preset?.name || t("默认方案")}
                 </div>
               </div>
               <div>

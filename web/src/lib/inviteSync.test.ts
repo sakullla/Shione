@@ -412,3 +412,23 @@ describe("extractPreviewFromSubmitError", () => {
     assert.equal(extractPreviewFromSubmitError({ preview: {} }), null);
   });
 });
+
+it("carries a permitted diagnostic through invite preview and confirmation only", () => {
+  for (const allow_pick of [true, false]) {
+    const args = {
+      invite: { ...baseInvite, allow_pick }, diagnostic: "trace_entry",
+      selectedPreset: null, selectedPresetKey: "", selectedItems: ["latency.tcp"],
+      input: { kind: "auto", value: "example" },
+      hasDownloadItem: false, hasUploadItem: false, downloadThreads: 0, uploadThreads: 0,
+    };
+    const expected = allow_pick ? "trace_entry" : undefined;
+    assert.equal(buildInvitePreviewBody(args).diagnostic, expected);
+    if (allow_pick) {
+      assert.throws(() => buildInviteSubmitBody(args), /preview/);
+      assert.throws(() => buildInviteSubmitBody({ ...args, matchedDraft: { draft_id: "d", revision: 0 } }), /revision/);
+    }
+    const confirmed = buildInviteSubmitBody({ ...args, matchedDraft: { draft_id: "d", revision: 3 } });
+    assert.equal(confirmed.diagnostic, expected);
+    assert.equal(confirmed.input, undefined);
+  }
+});

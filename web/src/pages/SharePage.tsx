@@ -1,3 +1,4 @@
+import { DiagnosticSummary } from "@/components/report/DiagnosticReport";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
@@ -390,7 +391,7 @@ export function SharePage({ token }: { token: string }) {
   }, [cleanToken, isActive, loadShare]);
 
   const itemMeta = useMemo(() => {
-    const map = new Map<string, string>();
+    const map = new Map<string, string>([["diagnostics.route", t("线路诊断")]]);
     for (const it of result?.selection?.offered || []) {
       map.set(it.id, it.label || it.id);
     }
@@ -858,7 +859,9 @@ export function SharePage({ token }: { token: string }) {
               )}
             </AlertBanner>
 
+            <DiagnosticSummary measurements={result?.measurements} backend={activeBackend} onSelect={setDrawerNodeId} />
             <ReportKpiStrip
+        routeOnly={result?.selected_items?.includes("diagnostics.route")}
         scopeLabel={t("全部节点 · {0}", result?.backend_names?.[activeBackend] || activeBackend || t("测速后端"))}
         onShowIssues={() => {
           setSearch("");

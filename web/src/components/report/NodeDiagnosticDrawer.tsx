@@ -1,3 +1,4 @@
+import { DiagnosticReport } from "./DiagnosticReport";
 import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
@@ -47,6 +48,8 @@ import {
 import type { Measurement, NetworkInfo } from "@/types/api";
 
 export interface NodeDiagnosticDrawerProps {
+  diagnosticAction?: React.ReactNode;
+  privateView?: boolean;
   open: boolean;
   onClose: () => void;
   row: NormalizedReportRow<Measurement, NetworkInfo> | null;
@@ -68,6 +71,8 @@ export interface NodeDiagnosticDrawerProps {
 }
 
 export function NodeDiagnosticDrawer({
+  diagnosticAction,
+  privateView = false,
   open,
   onClose,
   row,
@@ -161,11 +166,15 @@ export function NodeDiagnosticDrawer({
     ? formatNetworkSummary(row.exitNetwork, lang)
     : null;
 
+  const route = row?.measurements.get("diagnostics.route");
+  const hasRoute = Boolean(route?.diagnostic);
+  const partialRoute = route?.status === "partial" || (route?.status === "success" && !row?.healthy && hasRoute);
+  const detailItems = hasRoute ? selectedItems.filter(id => id !== "diagnostics.route") : selectedItems;
   const statusTone = !row
     ? "neutral"
     : row.queued || (row.inProgress && !row.hasFailure)
       ? "info"
-      : row.healthy
+      : partialRoute ? "warn" : row.healthy
         ? "ok"
         : "bad";
 
@@ -175,8 +184,8 @@ export function NodeDiagnosticDrawer({
       ? t("排队中")
       : row.inProgress && !row.hasFailure
         ? t("检测中")
-        : row.healthy
-          ? t("正常")
+        : partialRoute ? t("部分完成") : row.healthy
+          ? hasRoute ? t("观测完成") : t("正常")
           : t("存在异常");
 
   return (
@@ -317,6 +326,9 @@ export function NodeDiagnosticDrawer({
             </div>
           )}
 
+          <DiagnosticReport measurements={Array.from(row.measurements.values())}
+            privateView={privateView} backend={backendNames?.[activeBackend] || activeBackend} />
+          {diagnosticAction}
           {/* Entry -> Exit Network Attribution Card */}
           {(row.entrances.length > 0 || row.exitNetwork) && (
             <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-4">
@@ -476,12 +488,12 @@ export function NodeDiagnosticDrawer({
           )}
 
           {/* Per-Item Diagnostic List */}
-          <div className="space-y-2.5">
+          {detailItems.length > 0 && <div className="space-y-2.5">
             <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
-              {t("检测明细")} ({selectedItems.length})
+              {t("检测明细")} ({detailItems.length})
             </div>
 
-            {selectedItems.map((itemId) => {
+            {detailItems.map((itemId) => {
               const m = row.measurements.get(itemId);
               if (!m && (row.queued || row.inProgress)) {
                 return (
@@ -702,7 +714,7 @@ export function NodeDiagnosticDrawer({
                 </div>
               );
             })}
-          </div>
+          </div>}
         </div>
       )}
     </Drawer>

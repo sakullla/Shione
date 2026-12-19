@@ -1,3 +1,5 @@
+import { DiagnosticPicker } from "@/components/DiagnosticPicker";
+import { diagnosticBackends, diagnosticBlock, diagnosticLabels, type DiagnosticMode } from "@/lib/diagnostics";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
@@ -196,6 +198,7 @@ export function InvitePage({
   const [selectedProtocols, setSelectedProtocols] = useState<string[]>([]);
 
   // Preview & submit state
+  const [diagnostic, setDiagnostic] = useState<DiagnosticMode>("");
   const [preview, setPreview] = useState<InvitePreviewResponse | null>(null);
   const [previewConfigKey, setPreviewConfigKey] = useState("");
   const [previewing, setPreviewing] = useState(false);
@@ -347,6 +350,7 @@ export function InvitePage({
     previewSeqRef.current += 1;
     setPreviewing(false);
     taskReqSeqRef.current += 1;
+    setDiagnostic("");
     setInvite(null);
     setLoadError(null);
     setReleased(false);
@@ -808,7 +812,7 @@ export function InvitePage({
     [selectedItems]
   );
   const customSelectionEmpty = Boolean(
-    invite?.allow_pick && offeredItems.length > 0 && selectedItems.length === 0
+    !diagnostic && invite?.allow_pick && offeredItems.length > 0 && selectedItems.length === 0
   );
 
   function selectInvitePreset(p: InvitePresetOption) {
@@ -909,9 +913,14 @@ export function InvitePage({
     };
   }, [invite, includeText, excludeText, selectedProtocols]);
 
+  const diagnosticHosts = diagnosticBackends(selectedBackends, [
+    ...(invite?.available_backends ?? []), ...(invite?.backends ?? []),
+  ]);
+  const diagnosticKey = diagnostic ? JSON.stringify(diagnosticHosts) : "";
   const currentConfigKey = useMemo(
     () =>
       JSON.stringify({
+        diagnostic, diagnosticKey,
         text: inputText.trim(),
         httpKind,
         fileName,
@@ -928,6 +937,7 @@ export function InvitePage({
       inputText,
       httpKind,
       fileName,
+      diagnostic, diagnosticKey,
       canPickBackends,
       selectedBackends,
       selectedPreset,
@@ -942,6 +952,20 @@ export function InvitePage({
   );
 
   const previewStale = Boolean(preview && previewConfigKey !== currentConfigKey);
+
+  useEffect(() => {
+    if (diagnostic && invite && !invite.allow_pick) {
+      previewSeqRef.current++;
+      setPreviewing(false);
+      setDiagnostic("");
+      setPreview(null);
+      setPreviewConfigKey("");
+      setPreviewError(t("邀请不允许更改测试项目"));
+    } else if (diagnostic && previewStale) {
+      setPreview(null);
+      setPreviewConfigKey("");
+    }
+  }, [diagnostic, previewStale, invite]);
 
   const runPreview = useCallback(
     async (override?: {
@@ -974,7 +998,7 @@ export function InvitePage({
         return null;
       }
       if (
-        invite.allow_pick &&
+        !diagnostic && invite.allow_pick &&
         offeredItems.length > 0 &&
         selectedItems.length === 0
       ) {
@@ -982,6 +1006,11 @@ export function InvitePage({
         return null;
       }
 
+      const blocked = diagnosticBlock(diagnostic, diagnosticHosts, selectedItems);
+      if (blocked || (diagnostic && !invite.allow_pick)) {
+        setPreviewError(blocked || t("邀请不允许更改测试项目"));
+        return null;
+      }
       const seq = ++previewSeqRef.current;
       setPreviewing(true);
       setPreviewError("");
@@ -993,6 +1022,7 @@ export function InvitePage({
           : "subscription_url"
         : "auto";
       const reqConfigKey = JSON.stringify({
+        diagnostic, diagnosticKey,
         text: raw,
         httpKind,
         fileName: fname,
@@ -1008,6 +1038,7 @@ export function InvitePage({
 
       try {
         const body = buildInvitePreviewBody({
+          diagnostic,
           input: {
             kind,
             value: raw,
@@ -1100,6 +1131,7 @@ export function InvitePage({
       inputText,
       fileName,
       httpKind,
+      diagnostic, diagnosticKey,
       canPickBackends,
       needsBackendSelection,
       selectedBackends,
@@ -1177,6 +1209,17 @@ export function InvitePage({
     }
 
     const activePreview = preview && !previewStale ? preview : null;
+    if (diagnostic) {
+      const blocked = diagnosticBlock(diagnostic, diagnosticHosts, selectedItems, activePreview?.filtered);
+      if (!invite.allow_pick || blocked || activePreview?.restrictions?.length) {
+        setPreviewError(blocked || activePreview?.restrictions?.[0] || t("邀请不允许更改测试项目"));
+        return;
+      }
+      if (!activePreview?.draft_id || !(activePreview.revision > 0)) {
+        await runPreview();
+        return;
+      }
+    }
     if (activePreview && activePreview.filtered <= 0) {
       haptic("warning");
       setPreviewError(t("未解析出可用节点，请检查输入内容或筛选条件。"));
@@ -1192,6 +1235,7 @@ export function InvitePage({
     const reqConfigKey = currentConfigKey;
 
     const submitBody = buildInviteSubmitBody({
+      diagnostic,
       input: {
         kind,
         value: raw,
@@ -1233,7 +1277,8 @@ export function InvitePage({
               can_submit: false,
               task_id: res.task_id || prev.task_id,
               draft_id: res.draft_id || prev.draft_id,
-              draft_nodes: res.draft_nodes ?? prev.draft_nodes,
+              diagnostic,
+              draft_nodes: res.draft_nodes ?? activePreview?.filtered ?? prev.draft_nodes,
             }
           : prev
       );
@@ -1499,11 +1544,12 @@ export function InvitePage({
       ? t("请先选择测速后端")
       : matchedPreview && matchedPreview.filtered <= 0
         ? t("暂无可用节点")
+        : diagnostic && !matchedPreview ? t("预览诊断")
         : invite.require_confirm
           ? matchedPreview
             ? t("提交给发起人确认（{0}）", matchedPreview.filtered)
             : t("提交给发起人确认")
-          : matchedPreview
+          : diagnostic ? t("开始诊断") : matchedPreview
             ? t("开始测试（{0} 个节点）", matchedPreview.filtered)
             : t("开始测试");
 
@@ -1516,6 +1562,7 @@ export function InvitePage({
     <div className="min-w-0">
       <p className="mb-2 break-words text-xs text-[var(--muted)]">
         {invite.group_title || t("群共享空间")} · {invite.quota_label}
+        {diagnostic && <> · {t(diagnosticLabels[diagnostic])}</>}
         {invite.require_confirm && <> · {t("等待发起人确认后开测")}</>}
       </p>
     <div className="flex items-center gap-2.5">
@@ -1794,6 +1841,18 @@ export function InvitePage({
             )}
           </div>
 
+          {invite.allow_pick && (
+            <DiagnosticPicker backends={diagnosticHosts} items={selectedItems} mode={diagnostic}
+              count={matchedPreview?.filtered} disabled={submitting || releasing}
+              onChange={next => {
+                previewSeqRef.current++;
+                setPreviewing(false);
+                setDiagnostic(next);
+                setPreview(null);
+                setPreviewConfigKey("");
+                setPreviewError("");
+              }} />
+          )}
           {/* Preset & Test Item Selection */}
           <div className="border-t border-[var(--line)] px-3.5 py-3 sm:px-4">
             {invite.allow_pick ? (

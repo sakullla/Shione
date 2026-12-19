@@ -1,3 +1,5 @@
+import { DiagnosticPicker } from "@/components/DiagnosticPicker";
+import { diagnosticBackends, diagnosticBlock, diagnosticItems, diagnosticLabels, type DiagnosticMode } from "@/lib/diagnostics";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -165,6 +167,8 @@ export function WorkbenchPage({
   const [subInfoLoading, setSubInfoLoading] = useState(false);
 
   // Optional non-blocking preview state
+  const [diagnostic, setDiagnostic] = useState<DiagnosticMode>("");
+  const diagnosticHosts = diagnosticBackends(selectedBackends, catalog?.backends);
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
   const [previewConfigKey, setPreviewConfigKey] = useState<string>("");
   const [previewing, setPreviewing] = useState(false);
@@ -279,12 +283,14 @@ export function WorkbenchPage({
 
   const workspaceRequest = useRef(0);
   const previewRequest = useRef(0);
+  const previewLock = useRef(false);
   const launchLock = useRef(false);
   const [unconfirmed, setUnconfirmed] = useState(false);
 
   const loadData = useCallback(async () => {
     const request = ++workspaceRequest.current;
     previewRequest.current++;
+    previewLock.current = false;
     setPreviewing(false);
     setUnconfirmed(false);
     setLoading(true);
@@ -292,6 +298,7 @@ export function WorkbenchPage({
     setLoadedDraft(null);
     // Clear previous space's preview, errors, and diagnostics so switching
     // activeGroup can never reuse another space's draft_id or stale state.
+    setDiagnostic("");
     setPreview(null);
     setPreviewConfigKey("");
     setPreviewSearch("");
@@ -515,6 +522,7 @@ export function WorkbenchPage({
         inputText,
         fileName,
         httpKind,
+        diagnostic,
         selectedItems: [...selectedItems].sort(),
         selectedBackends: [...selectedBackends].sort(),
         currentFilter,
@@ -527,6 +535,7 @@ export function WorkbenchPage({
       inputText,
       fileName,
       httpKind,
+      diagnostic,
       selectedItems,
       selectedBackends,
       currentFilter,
@@ -544,6 +553,13 @@ export function WorkbenchPage({
   const latestConfigKey = useRef(currentConfigKey);
   latestConfigKey.current = currentConfigKey;
   const previewStale = Boolean(preview && previewConfigKey !== currentConfigKey);
+
+  useEffect(() => {
+    if (diagnostic && previewStale) {
+      setPreview(null);
+      setPreviewConfigKey("");
+    }
+  }, [diagnostic, previewStale]);
 
   const previewProtocols = useMemo(() => {
     if (!preview?.nodes?.length) return [];
@@ -793,6 +809,7 @@ export function WorkbenchPage({
 
   function clearPreview() {
     previewRequest.current++;
+    previewLock.current = false;
     setPreviewing(false);
     setPreview(null);
     setPreviewConfigKey("");
@@ -811,7 +828,9 @@ export function WorkbenchPage({
       return t("当前没有在线的测速后端，请先在后台接入或检查后端状态。");
     if (selectedBackends.length === 0)
       return t("请先选择至少 1 个在线测速后端。");
-    if (selectedItems.length === 0) return t("请至少选择 1 个检测项。");
+    const blocked = diagnosticBlock(diagnostic, diagnosticHosts, selectedItems);
+    if (blocked) return blocked;
+    if (!diagnostic && selectedItems.length === 0) return t("请至少选择 1 个检测项。");
     if (includeRegexErr) return t("包含正则语法错误：{0}", includeRegexErr);
     if (excludeRegexErr) return t("排除正则语法错误：{0}", excludeRegexErr);
     return "";
@@ -861,7 +880,7 @@ export function WorkbenchPage({
   }
 
   async function runPreview() {
-    if (previewing || launchLock.current) return;
+    if (previewLock.current || launchLock.current) return;
     const request = ++previewRequest.current;
     const err = validateBeforeRequest();
     if (err) {
@@ -870,6 +889,7 @@ export function WorkbenchPage({
     }
     setLaunchError("");
     setDiagnostics(null);
+    previewLock.current = true;
     setPreviewing(true);
     try {
       const res = await apiPost<PreviewResponse>("/v1/preview", {
@@ -877,10 +897,10 @@ export function WorkbenchPage({
         continuation_id: continuationId || undefined,
         input: buildInputPayload(),
         filter: currentFilter,
-        items: selectedItems,
+        items: diagnosticItems(diagnostic, selectedItems),
         backends: selectedBackends,
-        params: currentParams,
-        per_node_limit: currentPerNodeLimit,
+        params: diagnostic ? { ...currentParams, diagnostic } : currentParams,
+        per_node_limit: diagnostic && diagnostic !== "loaded" ? undefined : currentPerNodeLimit,
       });
       if (request !== previewRequest.current || latestConfigKey.current !== currentConfigKey) return;
       setPreview(res);
@@ -923,12 +943,19 @@ export function WorkbenchPage({
         );
       }
     } finally {
-      if (request === previewRequest.current) setPreviewing(false);
+      if (request === previewRequest.current) {
+        previewLock.current = false;
+        setPreviewing(false);
+      }
     }
   }
 
   async function startTest() {
     if (launchLock.current) return;
+    if (diagnostic && (!preview || previewStale)) {
+      await runPreview();
+      return;
+    }
     launchLock.current = true;
     try {
       if (unconfirmed && !await confirm({
@@ -957,6 +984,13 @@ export function WorkbenchPage({
         !previewStale &&
         (preview.group_id || "") === (activeGroup || "")
     );
+    if (diagnostic) {
+      const blocked = diagnosticBlock(diagnostic, diagnosticHosts, selectedItems, preview?.filtered);
+      if (blocked || !useMatchingPreview || !preview?.draft_id || preview.params?.diagnostic !== diagnostic) {
+        setLaunchError(blocked || t("诊断配置已变化，请重新预览。"));
+        return;
+      }
+    }
     if (useMatchingPreview && preview) {
       const restrictions = preview.restrictions || [];
       const failures = preview.failures || [];
@@ -983,7 +1017,7 @@ export function WorkbenchPage({
       }
     }
 
-    if (unavailableSelected.length > 0) {
+    if (!diagnostic && unavailableSelected.length > 0) {
       const ok = await confirm({
         title: t("部分检测项不可用"),
         message: t(
@@ -999,6 +1033,7 @@ export function WorkbenchPage({
     setDiagnostics(null);
     if (latestConfigKey.current !== currentConfigKey) return;
     previewRequest.current++;
+    previewLock.current = false;
     setPreviewing(false);
     setSubmitting(true);
     try {
@@ -1007,10 +1042,10 @@ export function WorkbenchPage({
         continuation_id: continuationId || undefined,
         input: buildInputPayload(),
         filter: currentFilter,
-        items: selectedItems,
+        items: diagnosticItems(diagnostic, selectedItems),
         backends: selectedBackends,
-        params: currentParams,
-        per_node_limit: currentPerNodeLimit,
+        params: diagnostic ? { ...currentParams, diagnostic } : currentParams,
+        per_node_limit: diagnostic && diagnostic !== "loaded" ? undefined : currentPerNodeLimit,
         ephemeral,
         direct: !useMatchingPreview,
       };
@@ -1018,7 +1053,7 @@ export function WorkbenchPage({
         payload.draft_id = preview.draft_id;
         payload.revision = preview.revision;
       }
-      if (editingRuleId && !ruleModified) {
+      if (!diagnostic && editingRuleId && !ruleModified) {
         payload.rule_id = editingRuleId;
       }
       const created = await apiPost<{ task_id: string; report_number?: number }>(
@@ -1351,6 +1386,11 @@ export function WorkbenchPage({
             </div>
           </div>
 
+          {loadedDraft.params?.diagnostic && (
+            <DiagnosticPicker mode={loadedDraft.params.diagnostic} onChange={() => {}} disabled
+              items={loadedDraft.selection.selected} count={loadedDraft.filtered}
+              backends={diagnosticBackends(loadedDraft.selected_backends, catalog?.backends)} />
+          )}
           {(loadedDraft.warnings || []).length > 0 && (
             <AlertBanner tone="warn" className="mt-4">
               {loadedDraft.warnings!.join(" · ")}
@@ -1399,7 +1439,7 @@ export function WorkbenchPage({
   const missionReady =
     hasInputSource &&
     selectedBackends.length > 0 &&
-    selectedItems.length > 0 &&
+    (diagnostic ? !diagnosticBlock(diagnostic, diagnosticHosts, selectedItems) : selectedItems.length > 0) &&
     !includeRegexErr &&
     !excludeRegexErr;
 
@@ -1549,6 +1589,15 @@ export function WorkbenchPage({
             }}
           />
           </div>
+
+          <DiagnosticPicker backends={diagnosticHosts} items={selectedItems}
+            mode={diagnostic} disabled={submitting}
+            count={previewStale ? undefined : preview?.filtered}
+            onChange={mode => {
+              setDiagnostic(mode);
+              clearPreview();
+            }}
+          />
 
           {/* Optional Diagnostics / Non-Blocking Preview / Advanced Drawer */}
           {(launchError || preview || advancedOpen) && (
@@ -2020,6 +2069,7 @@ export function WorkbenchPage({
           <aside className="space-y-4 lg:sticky lg:top-20">
             <div className="card-surface overflow-hidden rounded-2xl">
               <div className="p-4 sm:p-5">
+                <div className="hidden md:block">
                 {/* Console Header */}
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -2122,12 +2172,12 @@ export function WorkbenchPage({
                       <span>{t("测试项目")}</span>
                     </span>
                     <span className="max-w-[180px] truncate font-semibold tabular-nums text-[var(--ink)]">
-                      {editingRule
+                      {diagnostic ? t(diagnosticLabels[diagnostic]) : editingRule
                         ? editingRule.name
                         : activePreset
                           ? activePreset.name
                           : t("已选 {0} 项", selectedItems.length)}
-                      {(editingRule || activePreset) && (
+                      {!diagnostic && (editingRule || activePreset) && (
                         <span className="ml-1 font-normal text-[var(--muted)]">
                           ({selectedItems.length})
                         </span>
@@ -2152,6 +2202,7 @@ export function WorkbenchPage({
                   )}
                 </div>
 
+                </div>
                 {unconfirmed && (
                   <div role="alert" className="mt-3 space-y-1 rounded-lg bg-[var(--warn-soft)] p-3 text-xs text-[var(--warn)]">
                     <p>{t("请先检查任务历史。重复提交会创建新任务并再次消耗额度。")}</p>
@@ -2159,11 +2210,19 @@ export function WorkbenchPage({
                   </div>
                 )}
                 {/* Primary Launch & Preview Actions */}
-                <div className="mt-4 space-y-2.5">
+                <div className="launch-actions md:mt-4 md:space-y-2.5">
+                  <div className="min-w-0 text-xs md:hidden">
+                    <div className="truncate font-semibold text-[var(--ink)]">
+                      {activeGroup ? (groups.find(g => g.id === activeGroup)?.name || t("群共享空间")) : t("个人空间")}
+                    </div>
+                    <div className="truncate text-[var(--muted)]">
+                      {diagnostic ? t(diagnosticLabels[diagnostic]) : selectedBackendNames.join(" + ") || t("未选择")}
+                    </div>
+                  </div>
                   <button
                     type="button"
                     data-main="true"
-                    disabled={submitting || inputTooLarge || needsBackendPick}
+                    disabled={submitting || inputTooLarge || needsBackendPick || Boolean(diagnostic && previewing)}
                     onClick={startTest}
                     className="btn-primary flex w-full items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-bold"
                   >
@@ -2173,7 +2232,7 @@ export function WorkbenchPage({
                       <Play className="h-4 w-4 fill-current" />
                     )}
                     <span>
-                      {submitting ? t("正在提交…") : needsBackendPick ? t("请先选择测速后端") : unconfirmed ? t("重新提交") : t("开始测试")}
+                      {submitting ? t("正在提交…") : needsBackendPick ? t("请先选择测速后端") : diagnostic ? preview && !previewStale ? t("开始诊断") : t("预览诊断") : unconfirmed ? t("重新提交") : t("开始测试")}
                     </span>
                     {!needsBackendPick && !submitting && (
                       <kbd
@@ -2189,19 +2248,20 @@ export function WorkbenchPage({
                     type="button"
                     disabled={previewing || submitting || needsBackendPick}
                     onClick={runPreview}
-                    className="btn-secondary flex w-full items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-semibold sm:text-[13px]"
+                    className="btn-secondary flex w-full items-center justify-center gap-1.5 rounded-xl px-2 py-2.5 text-xs font-semibold sm:text-[13px]"
                   >
                     {previewing ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     ) : (
                       <Eye className="h-3.5 w-3.5" />
                     )}
-                    {t("预览节点")}
+                    <span className="md:hidden">{t("预览")}</span>
+                    <span className="hidden md:inline">{t("预览节点")}</span>
                   </button>
                 </div>
 
                 {/* Secondary Config & Preset Utilities */}
-                <div className="mt-3.5 flex flex-wrap items-center gap-2 border-t border-[var(--line)] pt-3.5">
+                <div className="flex flex-wrap items-center gap-2 md:mt-3.5 md:border-t md:border-[var(--line)] md:pt-3.5">
                   <button
                     type="button"
                     aria-expanded={advancedOpen}
