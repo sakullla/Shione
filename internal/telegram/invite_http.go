@@ -227,11 +227,9 @@ func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord
 			applyInvitePreview(&inv, p)
 			resumedFilter = p.Filter
 			diagnostic = p.Params.Diagnostic
-			if role == "invitee" && inv.ClaimedBy == viewer {
-				// Draft returns the same public preview as POST /preview. No input
-				// request, credentials or internal launch data are copied here.
-				draftPreview = &p
-			}
+			// currentInvitePreview checks the live claimant and draft revision.
+			// The claimant is also the sponsor on a default self-invitation.
+			draftPreview = &p
 		} else {
 			inv.DraftID, inv.DraftRev, inv.DraftNodes = "", 0, 0
 		}

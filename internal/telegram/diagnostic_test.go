@@ -452,15 +452,11 @@ func TestDiagnosticFallbackCards(t *testing.T) {
 	}
 }
 
-func TestDiagnosticInviteReload(t *testing.T) {
+func diagnosticInviteReader(t *testing.T, e *botEnv, id string) func(string, int) map[string]any {
+	t.Helper()
 	ctx := context.Background()
-	e := diagnosticEnv(t)
-	id := handoffInvite(t, e)
-	if _, err := e.bot.db.Exec("UPDATE tg_invites SET require_confirm=1 WHERE id=?", id); err != nil {
-		t.Fatal(err)
-	}
 	handler := e.bot.InviteHandler(e.ctrl.HTTPAuthenticator(nil))
-	get := func(tgid string, status int) map[string]any {
+	return func(tgid string, status int) map[string]any {
 		t.Helper()
 		sess, err := e.ctrl.TelegramSession(ctx, tgid)
 		if err != nil {
@@ -479,6 +475,47 @@ func TestDiagnosticInviteReload(t *testing.T) {
 		}
 		return doc
 	}
+}
+
+func TestDiagnosticSelfInviteReload(t *testing.T) {
+	ctx := context.Background()
+	e := diagnosticEnv(t)
+	setupGroup(t, e)
+	e.groupSend(t, 200, 77, "/invite@TestBot")
+	_, id, ok := strings.Cut(findButton(t, e.api.cardAt(t, -10001, 77), lblDMSubmit).URL, "?start=invite_")
+	if !ok {
+		t.Fatal("missing self invitation link")
+	}
+	e.send(200, "/start invite_"+id)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), lblDiagnostic)
+	e.click(t, 200, e.api.cardAt(t, 200, 0), "两段对照")
+	e.send(200, diagnosticYAML)
+	inv, _, err := e.bot.readInvite(ctx, id)
+	if err != nil || inv.Recipient != 200 || inv.ClaimedBy != 200 || inv.State != inviteStateOpen || inv.DraftID == "" || inv.TaskID != "" {
+		t.Fatal(err, inv, e.api.lastMessage())
+	}
+	get := diagnosticInviteReader(t, e, id)
+	doc := get("200", 200)
+	if doc["role"] != "sponsor" || doc["can_submit"] != true || doc["diagnostic"] != diagnostics.Both {
+		t.Fatal("wrong role or selection")
+	}
+	preview, ok := doc["draft_preview"].(map[string]any)
+	if !ok || preview["draft_id"] != inv.DraftID || preview["revision"] != float64(inv.DraftRev) || preview["params"].(map[string]any)["diagnostic"] != diagnostics.Both {
+		t.Fatal("self-invite DM draft unavailable in Mini App")
+	}
+	if other := get("301", 403); other["draft_preview"] != nil {
+		t.Fatal("self-invite preview exposed")
+	}
+}
+
+func TestDiagnosticInviteReload(t *testing.T) {
+	ctx := context.Background()
+	e := diagnosticEnv(t)
+	id := handoffInvite(t, e)
+	if _, err := e.bot.db.Exec("UPDATE tg_invites SET require_confirm=1 WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	get := diagnosticInviteReader(t, e, id)
 	input := control.InputRequest{Value: strings.ReplaceAll(diagnosticYAML, "    port:", "    username: user\n    password: secret-value\n    port:")}
 	for _, mode := range []string{"", diagnostics.Both} {
 		p, _, _, err := e.bot.previewInviteInput(ctx, id, 301, "A", input, invitePreviewOptions{Diagnostic: mode})
@@ -546,8 +583,8 @@ func TestDiagnosticTargetedReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	inv, ln, err := e.bot.readInvite(ctx, id)
-	if err != nil || inv.State != inviteStateOpen {
-		t.Fatal(err, inv.State)
+	if err != nil || inv.State != inviteStateOpen || inv.ClaimedBy != 301 || inv.Recipient != 301 {
+		t.Fatal(err, inv.State, inv.ClaimedBy, inv.Recipient)
 	}
 	data := buildInviteContext(ctx, e.bot, ln, inv, 301, "invitee", true)
 	if data.DraftPreview == nil || data.DraftPreview.DraftID != p.DraftID || data.Diagnostic != diagnostics.Entry {
