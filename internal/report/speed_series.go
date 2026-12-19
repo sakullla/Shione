@@ -163,8 +163,27 @@ func speedSeriesHeightFrac(val, refMax float64) float64 {
 	return 0.14 + 0.76*math.Pow(ratio, 0.48)
 }
 
-// drawSpeedSeriesCell renders the seamless full-bleed per-second speed area
-// waveform inside matrix cell bounds (x, y, w, h) in logical points.
+const (
+	// singleNodeSplineWidth is the canonical anti-aliased trend spline thickness
+	// for the single-node speed panel.
+	singleNodeSplineWidth = 2.2
+)
+
+// drawSingleNodeSpeedPeakDot renders the 3-layer soft peak halo marker
+// (r=5.2 @ 0.18 + surface ring r=3.6 + crisp core r=2.4) clipped cleanly to
+// the active render band.
+func drawSingleNodeSpeedPeakDot(c sheetCanvas, px, py float64, col color.RGBA) {
+	c.circleAlpha(px, py, 5.2, col, 0.18)
+	c.circle(px, py, 3.6, c.pal.surface)
+	c.circle(px, py, 2.4, col)
+}
+
+// drawSpeedSeriesCell renders the per-second speed sparkline waveform inside
+// matrix cell bounds (x, y, w, h) in logical points. In modern and minimal
+// styles the waveform sits inside a softly recessed inset rounded plot frame
+// (padX=5, padY=4, r=5) with a quiet dotted mid-height guide, subtle vertical
+// gradient fill, crisp 1.75pt anti-aliased top ridge, and peak dot; classic
+// keeps a full-bleed high-density fill.
 // colScaleMax is the column-wide peak speed (Mbps) so heights are comparable
 // across rows; when <= 0 it falls back to the node's own peak.
 // All drawing primitives clip cleanly to the active render band.
@@ -176,16 +195,27 @@ func drawSpeedSeriesCell(c sheetCanvas, x, y, w, h int, m model.MetricView, colS
 	lang := opts.effectiveLang()
 	style := opts.effectiveStyle()
 
-	// Non-success states render unified semantic cell fill + status label so
-	// Avg / Max / Series tri-columns remain visually cohesive without fake curves.
+	// Non-success states render unified semantic styling so Avg / Max / Series
+	// tri-columns remain visually cohesive without fake curves.
 	if m.Status != model.StatusSuccess {
-		bg, _, fg := pal.metricBadge(m)
-		if style == model.ReportStyleMinimal {
-			bg = blendRGBA(pal.surface, bg, 0.45)
-		}
-		c.rect(x, y, w, h, bg)
+		bg, border, fg := pal.metricBadge(m)
 		lbl := StatusLabelLang(m.Status, lang)
-		c.textCenterMidW(x, w, y, h, 12, weightSemiBold, fitW(c.face, lbl, 12, weightSemiBold, w-8), fg)
+		switch style {
+		case model.ReportStyleClassic:
+			c.rect(x, y, w, h, bg)
+			c.textCenterMidW(x, w, y, h, 12, weightSemiBold, fitW(c.face, lbl, 12, weightSemiBold, w-8), fg)
+		case model.ReportStyleMinimal:
+			c.textCenterMidW(x, w, y, h, 11, weightMedium, fitW(c.face, lbl, 11, weightMedium, w-8), fg)
+		default: // modern: inset soft rounded pill
+			if w > 16 && h > 16 {
+				px, py, pw, ph := x+4, y+4, w-8, h-8
+				c.roundRectBorder(px, py, pw, ph, 5, bg, border)
+				c.textCenterMidW(px, pw, py, ph, 11, weightSemiBold, fitW(c.face, lbl, 11, weightSemiBold, pw-8), fg)
+			} else {
+				c.rect(x, y, w, h, bg)
+				c.textCenterMidW(x, w, y, h, 11, weightSemiBold, fitW(c.face, lbl, 11, weightSemiBold, w-8), fg)
+			}
+		}
 		return
 	}
 
@@ -202,16 +232,23 @@ func drawSpeedSeriesCell(c sheetCanvas, x, y, w, h int, m model.MetricView, colS
 		avgVal = m.Value
 	}
 
+	useInsetFrame := style != model.ReportStyleClassic && w >= 24 && h >= 16
+
 	// Edge Case 1: All-zero speed (0 avg and all 0 samples) -> quiet zero baseline.
 	if avgVal <= 0 && samplePeak <= 0 {
-		baseBg := pal.surface
-		if style == model.ReportStyleModern {
-			baseBg = pal.plotBg
+		if useInsetFrame {
+			const padX, padY, frameR = 5, 4, 5
+			fx, fy, fw, fh := x+padX, y+padY, w-2*padX, h-2*padY
+			c.roundRectBorder(fx, fy, fw, fh, frameR, pal.plotBg, pal.rule)
+			baseH := max(1, s)
+			c.rectPhys((fx+4)*s, (fy+fh-2)*s-baseH, max(1, (fw-8)*s), baseH, pal.borderStrong)
+			c.textCenterMidW(fx, fw, fy, fh-2, 11, weightMedium, "0", pal.subtle)
+		} else {
+			c.rect(x, y, w, h, pal.surface)
+			baseH := max(1, 2*s)
+			c.rectPhys(x*s, (y+h)*s-baseH, w*s, baseH, pal.borderStrong)
+			c.textCenterMidW(x, w, y, h-2, 11, weightMedium, "0", pal.subtle)
 		}
-		c.rect(x, y, w, h, baseBg)
-		baseH := max(1, 2*s)
-		c.rectPhys(x*s, (y+h)*s-baseH, w*s, baseH, pal.borderStrong)
-		c.textCenterMidW(x, w, y, h-2, 11, weightMedium, "0", pal.subtle)
 		return
 	}
 
@@ -228,54 +265,88 @@ func drawSpeedSeriesCell(c sheetCanvas, x, y, w, h int, m model.MetricView, colS
 		refMax = 1e-6
 	}
 
-	// Softly harmonize cell backdrop with the row's average speed tier so the
-	// waveform flows seamlessly beside Avg/Max heatmap cells without stark boxes.
 	effAvg := avgVal
 	if effAvg <= 0 {
 		effAvg = samplePeak
 	}
 	avgHC := pal.speedHeatCell(effAvg)
-	cellBg := pal.surface
-	switch style {
-	case model.ReportStyleModern:
-		if pal.grading.tintCells {
-			cellBg = blendRGBA(pal.surface, avgHC.bg, 0.42)
-		} else {
-			cellBg = pal.plotBg
+
+	var innerPhysX, innerPhysY, innerPhysW, innerPhysH, innerPhysR int
+	var physTop, physBot int
+
+	if useInsetFrame {
+		const padX, padY, frameR = 5, 4, 5
+		fx, fy, fw, fh := x+padX, y+padY, w-2*padX, h-2*padY
+		frameBg := pal.plotBg
+		frameBorder := pal.rule
+		if style == model.ReportStyleModern {
+			if pal.grading.tintCells {
+				frameBg = blendRGBA(pal.surface, avgHC.bg, 0.16)
+			}
+			frameBorder = blendRGBA(frameBg, pal.border, 0.65)
 		}
-	case model.ReportStyleClassic:
+		c.roundRectBorder(fx, fy, fw, fh, frameR, frameBg, frameBorder)
+		innerPhysX = (fx + 1) * s
+		innerPhysY = (fy + 1) * s
+		innerPhysW = (fw - 2) * s
+		innerPhysH = (fh - 2) * s
+		innerPhysR = max(0, (frameR-1)*s)
+		physTop = innerPhysY + max(1, 2*s)
+		physBot = innerPhysY + innerPhysH
+	} else {
+		cellBg := pal.surface
 		if pal.grading.tintCells {
 			cellBg = blendRGBA(pal.surface, avgHC.bg, 0.50)
 		}
+		c.rect(x, y, w, h, cellBg)
+		innerPhysX = x * s
+		innerPhysY = y * s
+		innerPhysW = w * s
+		innerPhysH = h * s
+		innerPhysR = 0
+		physTop = (y + 3) * s
+		physBot = (y + h) * s
 	}
-	c.rect(x, y, w, h, cellBg)
 
-	if c.img == nil {
+	if c.img == nil || innerPhysW <= 0 || physBot <= physTop {
 		return
 	}
 	b := c.img.Bounds()
-	physX := x * s
-	physW := w * s
-	physTop := (y + 3) * s
-	physBot := (y + h) * s
-	if physBot <= b.Min.Y || y*s >= b.Max.Y || physW <= 0 || physBot <= physTop {
+	if physBot <= b.Min.Y || innerPhysY >= b.Max.Y {
 		return
 	}
+
+	// Subtle dotted mid-height guide inside inset plot frames (modern & minimal).
+	if useInsetFrame {
+		midY := innerPhysY + innerPhysH/2
+		if midY >= b.Min.Y && midY < b.Max.Y {
+			dashOn := max(1, 2*s)
+			dashPeriod := max(2, 5*s)
+			gx0 := max(innerPhysX+max(s, innerPhysR/2), b.Min.X)
+			gx1 := min(innerPhysX+innerPhysW-max(s, innerPhysR/2), b.Max.X)
+			for gx := gx0; gx < gx1; gx++ {
+				if (gx-innerPhysX)%dashPeriod < dashOn {
+					blendPixel(c.img, gx, midY, pal.border, 0.30)
+				}
+			}
+		}
+	}
+
 	physH := physBot - physTop
 
-	topAlpha, botAlpha := 0.56, 0.20
+	topAlpha, botAlpha := 0.32, 0.03
 	switch style {
 	case model.ReportStyleClassic:
-		topAlpha, botAlpha = 0.72, 0.42
+		topAlpha, botAlpha = 0.62, 0.28
 	case model.ReportStyleMinimal:
-		topAlpha, botAlpha = 0.36, 0.10
+		topAlpha, botAlpha = 0.24, 0.02
 	}
 	if pal.dark {
-		topAlpha = math.Min(0.82, topAlpha+0.10)
-		botAlpha = math.Min(0.50, botAlpha+0.08)
+		topAlpha = math.Min(0.75, topAlpha+0.08)
+		botAlpha = math.Min(0.36, botAlpha+0.04)
 	}
 
-	strokeW := 1.6 * float64(s)
+	strokeW := 1.75 * float64(s)
 	zeroH := max(1, 2*s)
 
 	// Build curve samples: 0/1-sample degrades to a constant proportional horizon.
@@ -290,18 +361,18 @@ func drawSpeedSeriesCell(c sheetCanvas, x, y, w, h int, m model.MetricView, colS
 		curve = downsampleSpeedBars(vals, max(16, w/2))
 	}
 	n := len(curve)
-	denom := float64(max(1, physW-1))
+	denom := float64(max(1, innerPhysW-1))
 
-	x0 := max(physX, b.Min.X)
-	x1 := min(physX+physW, b.Max.X)
-	yMin := max(y*s, b.Min.Y)
+	x0 := max(innerPhysX, b.Min.X)
+	x1 := min(innerPhysX+innerPhysW, b.Max.X)
+	yMin := max(innerPhysY, b.Min.Y)
 	yMax := min(physBot, b.Max.Y)
 	if x1 <= x0 || yMax <= yMin {
 		return
 	}
 
 	sampleAt := func(gx int) (val, yTopF float64) {
-		u := float64(gx-physX) / denom
+		u := float64(gx-innerPhysX) / denom
 		if u < 0 {
 			u = 0
 		} else if u > 1 {
@@ -335,6 +406,16 @@ func drawSpeedSeriesCell(c sheetCanvas, x, y, w, h int, m model.MetricView, colS
 		return val, yTopF
 	}
 
+	frameCoverAt := func(px, py int) float64 {
+		if innerPhysR <= 0 {
+			return 1.0
+		}
+		if d, inCorner := cornerDist(px, py, innerPhysX, innerPhysY, innerPhysW, innerPhysH, innerPhysR); inCorner {
+			return math.Max(0, math.Min(1, float64(innerPhysR)-d+0.5))
+		}
+		return 1.0
+	}
+
 	for gx := x0; gx < x1; gx++ {
 		val, yTopF := sampleAt(gx)
 
@@ -342,70 +423,96 @@ func drawSpeedSeriesCell(c sheetCanvas, x, y, w, h int, m model.MetricView, colS
 			// Clean muted baseline tick marking a zero-speed drop/stall.
 			zy0 := max(physBot-zeroH, yMin)
 			for gy := zy0; gy < yMax; gy++ {
-				o := c.img.PixOffset(gx, gy)
-				c.img.Pix[o] = pal.borderStrong.R
-				c.img.Pix[o+1] = pal.borderStrong.G
-				c.img.Pix[o+2] = pal.borderStrong.B
-				c.img.Pix[o+3] = 255
+				fc := frameCoverAt(gx, gy)
+				if fc > 0 {
+					blendPixel(c.img, gx, gy, pal.borderStrong, fc)
+				}
 			}
 			continue
 		}
 
 		// Compensate vertical stroke thickness by local curve slope so steep
 		// drops and sharp spikes maintain uniform anti-aliased line weight.
-		_, yPrev := sampleAt(max(physX, gx-1))
-		_, yNext := sampleAt(min(physX+physW-1, gx+1))
+		_, yPrev := sampleAt(max(innerPhysX, gx-1))
+		_, yNext := sampleAt(min(innerPhysX+innerPhysW-1, gx+1))
 		slope := math.Abs(yNext-yPrev) * 0.5
 		localStrokeW := strokeW * math.Min(4.5, math.Hypot(1.0, slope))
 
 		hc := pal.speedHeatCell(val)
 		ridgeCol := hc.barTop
-		if pal.dark {
-			ridgeCol = blendRGBA(hc.bar, hc.barTop, 0.72)
-		}
 
 		// Start slightly above yTopF for crisp anti-aliased top ridge coverage.
 		startY := max(yMin, int(math.Floor(yTopF))-1)
 		span := math.Max(1.0, float64(physBot)-yTopF)
 		for gy := startY; gy < yMax; gy++ {
+			fc := frameCoverAt(gx, gy)
+			if fc <= 0 {
+				continue
+			}
 			py := float64(gy) + 0.5
-			// Signed distance below the top edge (>0 inside fill).
 			dist := py - yTopF
 			if dist <= -0.75 {
 				continue
 			}
 
-			// Compute vertical gradient fill color inside the wave.
-			depth := math.Max(0, math.Min(1, dist/span))
-			fillAlpha := topAlpha*(1-depth) + botAlpha*depth
-			col := blendRGBA(cellBg, hc.bar, fillAlpha)
+			// Translucent vertical gradient fill below the ridge top edge.
+			if dist >= 0.5 {
+				depth := math.Max(0, math.Min(1, dist/span))
+				fillAlpha := topAlpha*(1-depth) + botAlpha*depth
+				if fillAlpha > 0 {
+					blendPixel(c.img, gx, gy, hc.bar, fillAlpha*fc)
+				}
+			}
 
-			// Overlay crisp anti-aliased ridge stroke along the top edge.
+			// Crisp 1.75pt anti-aliased top ridge stroke along the upper contour.
 			if dist < localStrokeW+0.75 {
 				covTop := math.Max(0, math.Min(1, dist+0.5))
 				covBot := math.Max(0, math.Min(1, (localStrokeW+0.5)-dist))
 				ridgeCov := math.Min(covTop, covBot)
-				if dist < 0.5 {
-					// Above fill area: blend ridge directly over cellBg.
-					col = blendRGBA(cellBg, ridgeCol, ridgeCov)
-				} else if ridgeCov > 0 {
-					col = blendRGBA(col, ridgeCol, ridgeCov)
+				if ridgeCov > 0 {
+					blendPixel(c.img, gx, gy, ridgeCol, ridgeCov*fc)
 				}
 			}
+		}
+	}
 
-			o := c.img.PixOffset(gx, gy)
-			c.img.Pix[o] = col.R
-			c.img.Pix[o+1] = col.G
-			c.img.Pix[o+2] = col.B
-			c.img.Pix[o+3] = 255
+	// Subtle peak dot (r=1.8) computed over full curve range for band invariance.
+	if len(vals) >= 2 && samplePeak > 0 {
+		peakVal := 0.0
+		peakGX := innerPhysX
+		peakY := float64(physBot)
+		for gx := innerPhysX; gx < innerPhysX+innerPhysW; gx++ {
+			v, yt := sampleAt(gx)
+			if v > peakVal {
+				peakVal = v
+				peakGX = gx
+				peakY = yt
+			}
+		}
+		if peakVal > 0 {
+			pHC := pal.speedHeatCell(peakVal)
+			pxLog := (float64(peakGX) + 0.5) / float64(s)
+			pyLog := (peakY + 0.5*strokeW) / float64(s)
+			minXLog := float64(innerPhysX)/float64(s) + 2.2
+			maxXLog := float64(innerPhysX+innerPhysW)/float64(s) - 2.2
+			minYLog := float64(innerPhysY)/float64(s) + 2.2
+			maxYLog := float64(physBot)/float64(s) - 2.2
+			if minXLog <= maxXLog {
+				pxLog = math.Max(minXLog, math.Min(maxXLog, pxLog))
+			}
+			if minYLog <= maxYLog {
+				pyLog = math.Max(minYLog, math.Min(maxYLog, pyLog))
+			}
+			c.circle(pxLog, pyLog, 1.8, pHC.barTop)
 		}
 	}
 }
 
-// drawSingleNodeHeatmapBars renders translucent per-second heatmap bars inside
-// the single-node speed panel plot area so the trend spline overlays them cleanly.
+// drawSingleNodeHeatmapBars renders rounded-top (r=2), softly faded per-second
+// heatmap bars inside the single-node speed panel plot area so the trend spline
+// overlays them cleanly. All drawing clips cleanly to the active render band.
 func drawSingleNodeHeatmapBars(c sheetCanvas, innerX, innerY, innerW, innerH int, vals []float64, yCeil float64, style string) {
-	if len(vals) == 0 || innerW <= 0 || innerH <= 0 || yCeil <= 0 {
+	if c.img == nil || len(vals) == 0 || innerW <= 0 || innerH <= 0 || yCeil <= 0 {
 		return
 	}
 	pal := c.pal
@@ -417,17 +524,23 @@ func drawSingleNodeHeatmapBars(c sheetCanvas, innerX, innerY, innerW, innerH int
 	physW := innerW * s
 	physBot := (innerY + innerH) * s
 	physH := (innerH - 2) * s
+	b := c.img.Bounds()
+	if physBot <= b.Min.Y || innerY*s >= b.Max.Y {
+		return
+	}
 
-	barAlpha := 0.44
+	topA, botA := 0.26, 0.06
 	switch style {
 	case model.ReportStyleClassic:
-		barAlpha = 0.68
+		topA, botA = 0.52, 0.24
 	case model.ReportStyleMinimal:
-		barAlpha = 0.28
+		topA, botA = 0.15, 0.03
 	}
 	if pal.dark {
-		barAlpha = math.Min(0.76, barAlpha+0.08)
+		topA = math.Min(0.66, topA+0.08)
+		botA = math.Min(0.32, botA+0.04)
 	}
+	capA := math.Min(0.92, topA+0.36)
 
 	gapPx := 0
 	if n <= 24 && physW/n >= 5*s {
@@ -458,10 +571,49 @@ func drawSingleNodeHeatmapBars(c sheetCanvas, innerX, innerY, innerW, innerH int
 		}
 		by := physBot - bh
 		hc := pal.speedHeatCell(val)
-		fillCol := blendRGBA(pal.plotBg, hc.bar, barAlpha)
-		topCol := blendRGBA(pal.plotBg, hc.barTop, math.Min(1.0, barAlpha+0.28))
-		c.rectPhys(bx0, by, bw, bh, fillCol)
-		c.rectPhys(bx0, by, bw, min(bh, capH), topCol)
+		rr := min(2*s, bw/2, bh/2)
+
+		y0 := max(by, b.Min.Y)
+		y1 := min(physBot, b.Max.Y)
+		x0 := max(bx0, b.Min.X)
+		x1 := min(bx0+bw, b.Max.X)
+		if x0 >= x1 || y0 >= y1 {
+			continue
+		}
+
+		span := float64(max(1, bh-1))
+		for py := y0; py < y1; py++ {
+			frac := math.Max(0, math.Min(1, float64(py-by)/span))
+			inCap := (py - by) < capH
+			var col color.RGBA
+			var a float64
+			if inCap {
+				col = hc.barTop
+				a = capA
+			} else {
+				col = hc.bar
+				a = topA*(1-frac) + botA*frac
+			}
+			for px := x0; px < x1; px++ {
+				cover := 1.0
+				if rr > 0 && py < by+rr {
+					var cx, cy float64
+					inCorner := false
+					if px < bx0+rr {
+						cx, cy, inCorner = float64(bx0+rr), float64(by+rr), true
+					} else if px >= bx0+bw-rr {
+						cx, cy, inCorner = float64(bx0+bw-rr), float64(by+rr), true
+					}
+					if inCorner {
+						dx, dy := float64(px)+0.5-cx, float64(py)+0.5-cy
+						cover = math.Max(0, math.Min(1, float64(rr)-math.Hypot(dx, dy)+0.5))
+					}
+				}
+				if cover > 0 {
+					blendPixel(c.img, px, py, col, a*cover)
+				}
+			}
+		}
 	}
 }
 

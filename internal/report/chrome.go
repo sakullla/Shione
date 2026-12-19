@@ -2,6 +2,7 @@ package report
 
 import (
 	"fmt"
+	"image/color"
 	"math"
 	"slices"
 	"strings"
@@ -11,11 +12,16 @@ import (
 )
 
 const (
-	modernAccentBarH  = 3
-	footerMinH        = 46
-	footerLineH       = 17
-	footerPadY        = 7
-	footerFontSize    = 11
+	modernAccentBarH = 3
+	reportTopGap     = 12
+	reportContTopGap = 8
+	brandPillW       = 3
+	brandPillH       = 18
+	brandPillGap     = 7 // x=margin, w=3, gap=7 => titleX = margin + 10
+	footerMinH       = 46
+	footerLineH      = 17
+	footerPadY       = 7
+	footerFontSize   = 11
 )
 
 // hGradRect paints a band-safe horizontal 3-stop brand gradient bar.
@@ -46,23 +52,53 @@ func (c sheetCanvas) hGradRect(x, y, w, h int) {
 	}
 }
 
-// topBarInfo captures structured header inputs for matrix and topology sheets.
-type topBarInfo struct {
-	title       string
-	state       model.TaskState
-	timestamp   string
-	kpis        []summaryItem
-	backends    []string
-	sortTag     string
-	pageTag     string
-	plainSub    string
-	contRight   string
-	page        model.Page
-	lang        string
+// drawHeaderBrandPill draws the crisp 3x18pt vertical rounded brand pill
+// (r=1.5) anchoring modern report titles.
+func drawHeaderBrandPill(c sheetCanvas, x, rowY, rowH int, col color.RGBA) {
+	py := float64(rowY) + float64(rowH-brandPillH)/2.0
+	c.roundRectAlphaF(float64(x), py, brandPillW, brandPillH, 1.5, col, float64(col.A)/255.0)
 }
 
-// drawReportTopBar renders the unified first-page (54pt) or continuation-page
-// (30pt) top header bar across modern, classic, and minimal styles.
+// measureStatusCapsuleWidth returns the logical width of a soft status capsule
+// (r=9, 19pt h) with a 2.5pt status dot and 11pt SemiBold label.
+func measureStatusCapsuleWidth(face *fontFace, label string) int {
+	if label == "" {
+		return 0
+	}
+	return int(math.Ceil(face.measureW(label, 11, weightSemiBold))) + 25
+}
+
+// drawStatusCapsule draws a soft status capsule (r=9, 19pt h) containing a
+// 2.5pt status dot and returns its logical width.
+func drawStatusCapsule(c sheetCanvas, x, y int, label string, pc pillColors) int {
+	if label == "" {
+		return 0
+	}
+	const h = 19
+	w := measureStatusCapsuleWidth(c.face, label)
+	c.roundRectBorder(x, y, w, h, 9, pc.bg, pc.border)
+	c.circle(float64(x)+9.5, float64(y)+float64(h)/2.0, 2.5, pc.dot)
+	c.textMidW(x+16, y, h, 11, weightSemiBold, label, pc.fg)
+	return w
+}
+
+// topBarInfo captures structured header inputs for matrix and topology sheets.
+type topBarInfo struct {
+	title     string
+	state     model.TaskState
+	timestamp string
+	kpis      []summaryItem
+	backends  []string
+	sortTag   string
+	pageTag   string
+	plainSub  string
+	contRight string
+	page      model.Page
+	lang      string
+}
+
+// drawReportTopBar renders the unified first-page (60pt) or continuation-page
+// (32pt) top header bar across modern, classic, and minimal styles.
 func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 	pal := c.pal
 	loc := localeFor(info.lang)
@@ -71,15 +107,19 @@ func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 
 	bg := pal.surface
 	borderCol := pal.border
-	if pal.style == model.ReportStyleClassic {
+	switch pal.style {
+	case model.ReportStyleClassic:
 		bg = pal.headerBg
 		borderCol = pal.borderStrong
+	case model.ReportStyleMinimal:
+		bg = pal.surface
+		borderCol = pal.rule
 	}
 
 	if isContinuationPage(info.page) {
 		c.rect(0, 0, width, matrixContHeaderH, bg)
-		if pal.style == model.ReportStyleModern {
-			c.hGradRect(0, 0, width, 2)
+		if pal.style == model.ReportStyleClassic {
+			c.rect(0, 0, width, 2, pal.borderStrong)
 		}
 		c.rect(0, matrixContHeaderH-1, width, 1, borderCol)
 
@@ -89,26 +129,44 @@ func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 			rightW = int(math.Ceil(c.face.measureW(rightText, 11, weightRegular))) + 12
 			c.textRightMidW(width-padX, 1, matrixContHeaderH-2, 11, weightRegular, rightText, pal.subtle)
 		}
+		titleX := padX
+		if pal.style == model.ReportStyleModern {
+			pillH := 14.0
+			py := float64(matrixContHeaderH-1)/2.0 - pillH/2.0
+			c.roundRectAlphaF(float64(padX), py, 2.5, pillH, 1.25, pal.accent, float64(pal.accent.A)/255.0)
+			titleX = padX + 8
+		}
 		leftText := info.title + " · " + loc.pageOf(info.page.Index+1, max(1, info.page.TotalPages))
-		c.textMidW(padX, 1, matrixContHeaderH-2, 13, weightSemiBold, fitW(c.face, leftText, 13, weightSemiBold, max(80, innerW-rightW)), pal.ink)
+		availLeft := max(80, width-padX-rightW-titleX)
+		c.textMidW(titleX, 1, matrixContHeaderH-2, 13, weightSemiBold, fitW(c.face, leftText, 13, weightSemiBold, availLeft), pal.ink)
 		return matrixContHeaderH
 	}
 
 	c.rect(0, 0, width, matrixHeaderH, bg)
-	topOff := 0
-	if pal.style == model.ReportStyleModern {
-		c.hGradRect(0, 0, width, modernAccentBarH)
-		topOff = modernAccentBarH
+	if pal.style == model.ReportStyleClassic {
+		c.rect(0, 0, width, 2, pal.borderStrong)
 	}
 	c.rect(0, matrixHeaderH-1, width, 1, borderCol)
 
-	// Row 1: 16pt bold title + optional non-completed state pill on left; timestamp (+ page tag) on right.
-	row1Y := topOff + 4
-	row1H := 22
+	// Row 1: 17pt bold title (+ 3x18pt brand pill in modern) + optional non-completed
+	// soft status capsule on left; right-aligned timestamp with "·" page separator.
+	row1Y := 8
+	row1H := 24
+	row2Y := 36
+	row2H := 20
+	if matrixHeaderH < 58 {
+		row1Y = 5
+		row1H = 22
+		row2Y = matrixHeaderH - 24
+	}
+	if pal.style == model.ReportStyleClassic {
+		row1Y++
+	}
+
 	rightMeta := info.timestamp
 	if info.pageTag != "" {
 		if rightMeta != "" {
-			rightMeta = info.pageTag + "  |  " + rightMeta
+			rightMeta = info.pageTag + " · " + rightMeta
 		} else {
 			rightMeta = info.pageTag
 		}
@@ -119,49 +177,54 @@ func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 		c.textRightMidW(width-padX, row1Y, row1H, 11, weightRegular, rightMeta, pal.subtle)
 	}
 
-	titleMaxW := max(80, innerW-tsW-14)
-	stateBadgeW := 0
-	stateLabel := ""
-	if info.state != "" && info.state != model.TaskCompleted {
-		stateLabel = TaskStateLabelLang(info.state, info.lang)
-		stateBadgeW = int(math.Ceil(c.face.measureW(stateLabel, 11, weightSemiBold))) + 18
-		titleMaxW = max(80, titleMaxW-stateBadgeW-8)
-	}
-	fittedTitle := fitW(c.face, info.title, 16, weightBold, titleMaxW)
-	c.textMidW(padX, row1Y, row1H, 16, weightBold, fittedTitle, pal.ink)
-	if stateLabel != "" {
-		tw := int(math.Ceil(c.face.measureW(fittedTitle, 16, weightBold)))
-		pc := pal.statePill(info.state)
-		bx := padX + tw + 8
-		bw := stateBadgeW - 4
-		c.roundRectBorder(bx, row1Y+2, bw, 18, 4, pc.bg, pc.border)
-		c.textCenterMidW(bx, bw, row1Y+2, 18, 11, weightSemiBold, stateLabel, pc.fg)
+	titleX := padX
+	if pal.style == model.ReportStyleModern {
+		drawHeaderBrandPill(c, padX, row1Y, row1H, pal.accent)
+		titleX = padX + brandPillW + brandPillGap
 	}
 
-	// Row 2: Structured KPI stats on left + backend pill(s) & sort tag on right (prevents "·" separator clashes).
-	row2Y := topOff + 27
-	row2H := 20
+	titleMaxW := max(80, width-padX-tsW-14-titleX)
+	stateLabel := ""
+	stateBadgeW := 0
+	if info.state != "" && info.state != model.TaskCompleted {
+		stateLabel = TaskStateLabelLang(info.state, info.lang)
+		stateBadgeW = measureStatusCapsuleWidth(c.face, stateLabel)
+		titleMaxW = max(80, titleMaxW-stateBadgeW-8)
+	}
+	fittedTitle := fitW(c.face, info.title, 17, weightBold, titleMaxW)
+	c.textMidW(titleX, row1Y, row1H, 17, weightBold, fittedTitle, pal.ink)
+	if stateLabel != "" {
+		tw := int(math.Ceil(c.face.measureW(fittedTitle, 17, weightBold)))
+		pc := pal.statePill(info.state)
+		bx := titleX + tw + 8
+		by := row1Y + (row1H-19)/2
+		drawStatusCapsule(c, bx, by, stateLabel, pc)
+	}
+
+	// Row 2: KPI strip separated by quiet "·" dots on left; right-aligned Backend + Sort pills (r=5, 20pt h).
 	rightEdge := width - padX
+	const pillH = 20
+	const pillR = 5
 
 	if len(info.backends) > 0 || info.sortTag != "" {
 		if info.sortTag != "" {
-			sw := int(math.Ceil(c.face.measureW(info.sortTag, 11, weightMedium))) + 12
+			sw := int(math.Ceil(c.face.measureW(info.sortTag, 11, weightMedium))) + 14
 			if rightEdge-sw > padX+120 {
 				sx := rightEdge - sw
-				c.roundRectBorder(sx, row2Y+1, sw, 18, 4, pal.badgeNeutral.bg, pal.badgeNeutral.border)
-				c.textCenterMidW(sx, sw, row2Y+1, 18, 11, weightMedium, info.sortTag, pal.badgeNeutral.fg)
+				c.roundRectBorder(sx, row2Y, sw, pillH, pillR, pal.badgeNeutral.bg, pal.badgeNeutral.border)
+				c.textCenterMidW(sx, sw, row2Y, pillH, 11, weightMedium, info.sortTag, pal.badgeNeutral.fg)
 				rightEdge = sx - 6
 			}
 		}
 		if len(info.backends) > 0 {
 			bText := loc.backendLabel(info.backends)
 			maxBW := max(80, innerW/3)
-			fittedB := fitW(c.face, bText, 11, weightMedium, maxBW-12)
-			bw := int(math.Ceil(c.face.measureW(fittedB, 11, weightMedium))) + 14
+			fittedB := fitW(c.face, bText, 11, weightMedium, maxBW-14)
+			bw := int(math.Ceil(c.face.measureW(fittedB, 11, weightMedium))) + 16
 			if rightEdge-bw > padX+100 {
 				bx := rightEdge - bw
-				c.roundRectBorder(bx, row2Y+1, bw, 18, 4, pal.badgeNeutral.bg, pal.badgeNeutral.border)
-				c.textCenterMidW(bx, bw, row2Y+1, 18, 11, weightMedium, fittedB, pal.badgeNeutral.fg)
+				c.roundRectBorder(bx, row2Y, bw, pillH, pillR, pal.badgeNeutral.bg, pal.badgeNeutral.border)
+				c.textCenterMidW(bx, bw, row2Y, pillH, 11, weightMedium, fittedB, pal.badgeNeutral.fg)
 				rightEdge = bx - 8
 			}
 		}
@@ -170,6 +233,7 @@ func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 	leftMaxW := max(80, rightEdge-padX)
 	if len(info.kpis) > 0 {
 		cx := padX
+		dotY := float64(row2Y) + float64(row2H)/2.0
 		for i, it := range info.kpis {
 			lblW := int(math.Ceil(c.face.measureW(it.label, 11, weightMedium)))
 			valW := int(math.Ceil(c.face.measureW(it.val, 11, weightBold)))
@@ -182,7 +246,7 @@ func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 				break
 			}
 			if i > 0 {
-				c.rect(cx+6, row2Y+5, 1, 10, pal.borderStrong)
+				c.circle(float64(cx)+7.0, dotY, 1.4, pal.borderStrong)
 				cx += sepW
 			}
 			c.textMidW(cx, row2Y, row2H, 11, weightMedium, it.label, pal.muted)
@@ -218,7 +282,8 @@ type footerLayout struct {
 }
 
 // buildFooterMeta collects non-empty run metadata from ReportView.Meta,
-// view.BackendNames, observed metrics, and Options into the structured 2-line footer.
+// view.BackendNames, observed metrics, and Options into the calm ·-separated
+// 2-line colophon footer.
 func buildFooterMeta(v model.ReportView, opts Options, backends []string, extraNote string, kernelNote string) footerMeta {
 	lang := opts.effectiveLang()
 	loc := localeFor(lang)
@@ -227,10 +292,9 @@ func buildFooterMeta(v model.ReportView, opts Options, backends []string, extraN
 
 	var line1 []string
 
-	// 1. App version
+	// 1. App version (clean bare version token, e.g. "v0.21.0")
 	if meta != nil && strings.TrimSpace(meta.AppVersion) != "" {
-		ver := strings.TrimSpace(meta.AppVersion)
-		line1 = append(line1, loc.metaVersion+"="+ver)
+		line1 = append(line1, strings.TrimSpace(meta.AppVersion))
 	}
 
 	// 2. Backends (+ versions when available)
@@ -264,14 +328,18 @@ func buildFooterMeta(v model.ReportView, opts Options, backends []string, extraN
 			}
 		}
 		if len(bParts) > 0 {
-			line1 = append(line1, loc.metaBackend+"="+strings.Join(bParts, loc.listSep))
+			line1 = append(line1, strings.Join(bParts, loc.listSep))
 		}
 	}
 
 	// 3. Total traffic bytes (only when > 0)
 	if meta != nil && meta.TotalTrafficBytes > 0 {
 		if tf := formatTrafficBytes(meta.TotalTrafficBytes); tf != "" {
-			line1 = append(line1, loc.metaTraffic+"="+tf)
+			lbl := "流量"
+			if loc.en {
+				lbl = loc.metaTraffic
+			}
+			line1 = append(line1, lbl+" "+tf)
 		}
 	}
 
@@ -307,7 +375,7 @@ func buildFooterMeta(v model.ReportView, opts Options, backends []string, extraN
 		if ulT > 0 {
 			tParts = append(tParts, fmt.Sprintf("↑%d", ulT))
 		}
-		line1 = append(line1, loc.metaThreads+"="+strings.Join(tParts, " "))
+		line1 = append(line1, loc.metaThreads+" "+strings.Join(tParts, " "))
 	}
 
 	// 5. Sort order: explicit opts.SortBy (including "original") always wins over Meta.SortBy.
@@ -322,18 +390,18 @@ func buildFooterMeta(v model.ReportView, opts Options, backends []string, extraN
 	}
 	if sortBy != "" && (sortBy != model.SortOriginal || meta != nil) {
 		if sl := sortByFooterLabelLang(sortBy, lang); sl != "" {
-			line1 = append(line1, loc.metaSort+"="+sl)
+			line1 = append(line1, loc.metaSort+" "+sl)
 		}
 	}
 
 	// 6. Elapsed time (ONLY when HasElapsed is explicitly true!)
 	if meta != nil && meta.HasElapsed {
-		line1 = append(line1, loc.metaElapsed+"="+formatElapsedShort(meta.ElapsedSeconds))
+		line1 = append(line1, loc.metaElapsed+" "+formatElapsedShort(meta.ElapsedSeconds))
 	}
 
 	// 7. Ping count (only when > 0)
 	if meta != nil && meta.PingCount > 0 {
-		line1 = append(line1, fmt.Sprintf("%s=%d%s", loc.metaPing, meta.PingCount, loc.pingUnitSuffix))
+		line1 = append(line1, fmt.Sprintf("%s %d%s", loc.metaPing, meta.PingCount, loc.pingUnitSuffix))
 	}
 
 	// 8. Filter summary (only when non-empty; IP-masked under maskIP)
@@ -342,7 +410,7 @@ func buildFooterMeta(v model.ReportView, opts Options, backends []string, extraN
 		if maskIP {
 			fs = loc.maskBrackets(netinfo.Mask(fs))
 		}
-		line1 = append(line1, loc.metaFilter+"="+fs)
+		line1 = append(line1, loc.metaFilter+" "+fs)
 	}
 
 	// Optional single-node kernel note
@@ -350,10 +418,11 @@ func buildFooterMeta(v model.ReportView, opts Options, backends []string, extraN
 		line1 = append(line1, strings.TrimSpace(kernelNote))
 	}
 
-	// Line 2: timestamp, brand/custom footer, disclaimer; right-aligned total nodes.
+	// Line 2: omit redundant timestamp when GeneratedAt is already shown in the
+	// first-page top-right header; keep it only on continuation final pages.
 	var line2Parts []string
-	if !v.GeneratedAt.IsZero() {
-		line2Parts = append(line2Parts, loc.metaTested+"="+v.GeneratedAt.Format(reportTimestampFormat))
+	if isContinuationPage(v.Page) && !v.GeneratedAt.IsZero() {
+		line2Parts = append(line2Parts, v.GeneratedAt.Format(reportTimestampFormat))
 	}
 	brand := opts.effectiveBrand()
 	custom := opts.effectiveFooter()
@@ -384,14 +453,14 @@ func measureStructuredFooter(face *fontFace, width int, fm footerMeta) footerLay
 	var wrapped1 []string
 	if len(fm.line1Tokens) > 0 {
 		cur := ""
-		const sep = "  "
+		const sep = " · "
 		for _, tok := range fm.line1Tokens {
 			if cur == "" {
 				cur = tok
 				continue
 			}
 			cand := cur + sep + tok
-			if face.measureW(cand, footerFontSize, weightMedium) <= float64(innerW) {
+			if face.measureW(cand, footerFontSize, weightRegular) <= float64(innerW) {
 				cur = cand
 			} else {
 				wrapped1 = append(wrapped1, cur)
@@ -403,7 +472,7 @@ func measureStructuredFooter(face *fontFace, width int, fm footerMeta) footerLay
 		}
 		// Cap line 1 to at most 2 wrapped lines so extreme filter text never bloats height.
 		if len(wrapped1) > 2 {
-			wrapped1 = []string{wrapped1[0], fitW(face, strings.Join(wrapped1[1:], sep), footerFontSize, weightMedium, innerW)}
+			wrapped1 = []string{wrapped1[0], fitW(face, strings.Join(wrapped1[1:], sep), footerFontSize, weightRegular, innerW)}
 		}
 	}
 
@@ -428,26 +497,26 @@ func measureStructuredFooter(face *fontFace, width int, fm footerMeta) footerLay
 	}
 }
 
-// drawStructuredFooter paints the full-width 2-line structured metadata footer
-// starting at logical y and returns its height.
+// drawStructuredFooter paints the 2-line structured colophon footer starting at
+// logical y and returns its height. In modern/minimal it blends seamlessly onto
+// pal.paper with an inset 1px pal.rule top hairline; classic retains pal.footerBg.
 func drawStructuredFooter(c sheetCanvas, width, y int, fl footerLayout) int {
 	pal := c.pal
 	if c.img != nil {
 		b := c.img.Bounds()
 		s := c.s()
 		if (y+fl.height)*s > b.Min.Y && y*s < b.Max.Y {
-			c.rect(0, y, width, fl.height, pal.footerBg)
-			topRule := pal.border
-			if pal.style == model.ReportStyleMinimal {
-				topRule = pal.rule
-			} else if pal.style == model.ReportStyleClassic {
-				topRule = pal.borderStrong
+			if pal.style == model.ReportStyleClassic {
+				c.rect(0, y, width, fl.height, pal.footerBg)
+				c.rect(0, y, width, 1, pal.borderStrong)
+			} else {
+				c.rect(0, y, width, fl.height, pal.paper)
+				c.rect(matrixMargin, y, max(0, width-2*matrixMargin), 1, pal.rule)
 			}
-			c.rect(0, y, width, 1, topRule)
 
 			curY := y + footerPadY
 			for _, line := range fl.line1Wrapped {
-				c.textMidW(matrixMargin, curY, footerLineH, footerFontSize, weightMedium, line, pal.inkSecondary)
+				c.textMidW(matrixMargin, curY, footerLineH, footerFontSize, weightRegular, line, pal.muted)
 				curY += footerLineH + 2
 			}
 			if fl.line2Right != "" {

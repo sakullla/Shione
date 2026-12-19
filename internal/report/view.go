@@ -207,10 +207,10 @@ func measureAutoPageMetrics(view model.ReportView, opts Options) autoPageMetrics
 		if footH < footerMinH {
 			footH = footerMinH
 		}
-		m.singleChromeH = matrixHeaderH + 10 + colHeadH + 10 + footH
-		m.firstChromeH = matrixHeaderH + 10 + colHeadH + 10
-		m.contChromeH = matrixContHeaderH + 8 + colHeadH + 10
-		m.lastChromeH = matrixContHeaderH + 8 + colHeadH + 10 + footH
+		m.singleChromeH = matrixHeaderH + reportTopGap + colHeadH + reportTopGap + footH
+		m.firstChromeH = matrixHeaderH + reportTopGap + colHeadH + reportTopGap
+		m.contChromeH = matrixContHeaderH + reportContTopGap + colHeadH + reportTopGap
+		m.lastChromeH = matrixContHeaderH + reportContTopGap + colHeadH + reportTopGap + footH
 		totalH := pt.tableBodyH
 		if totalH <= 0 || len(sample.Nodes) == 0 {
 			m.avgRowH = 38
@@ -230,10 +230,10 @@ func measureAutoPageMetrics(view model.ReportView, opts Options) autoPageMetrics
 		if footH < footerMinH {
 			footH = footerMinH
 		}
-		m.singleChromeH = matrixHeaderH + 10 + pm.headerRowH + matrixSummaryRowH + 10 + footH
-		m.firstChromeH = matrixHeaderH + 10 + pm.headerRowH + matrixSummaryRowH + 10
-		m.contChromeH = matrixContHeaderH + 8 + pm.headerRowH + matrixSummaryRowH + 10
-		m.lastChromeH = matrixContHeaderH + 8 + pm.headerRowH + matrixSummaryRowH + 10 + footH
+		m.singleChromeH = matrixHeaderH + reportTopGap + pm.headerRowH + matrixSummaryRowH + reportTopGap + footH
+		m.firstChromeH = matrixHeaderH + reportTopGap + pm.headerRowH + matrixSummaryRowH + reportTopGap
+		m.contChromeH = matrixContHeaderH + reportContTopGap + pm.headerRowH + matrixSummaryRowH + reportTopGap
+		m.lastChromeH = matrixContHeaderH + reportContTopGap + pm.headerRowH + matrixSummaryRowH + reportTopGap + footH
 		if len(pm.rows) == 0 {
 			m.avgRowH = matrixRowMinH
 			m.minRowH = matrixRowMinH

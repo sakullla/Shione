@@ -185,9 +185,91 @@ func (c sheetCanvas) roundRectAlphaPhys(x, y, w, h, r int, col color.RGBA, alpha
 	}
 }
 
+// roundRectAlphaF fills a rounded rectangle using fractional logical bounds
+// and radius (e.g. a 3x18pt brand pill with r=1.5), clipped cleanly to the
+// current render band.
+func (c sheetCanvas) roundRectAlphaF(x, y, w, h, r float64, col color.RGBA, alpha float64) {
+	if c.img == nil || w <= 0 || h <= 0 || alpha <= 0 {
+		return
+	}
+	s := float64(c.s())
+	rx, ry, rw, rh, rr := x*s, y*s, w*s, h*s, r*s
+	maxR := math.Min(rw, rh) / 2.0
+	if rr > maxR {
+		rr = maxR
+	}
+	if rr < 0 {
+		rr = 0
+	}
+	b := c.img.Bounds()
+	y0 := max(b.Min.Y, int(math.Floor(ry)))
+	y1 := min(b.Max.Y, int(math.Ceil(ry+rh)))
+	x0 := max(b.Min.X, int(math.Floor(rx)))
+	x1 := min(b.Max.X, int(math.Ceil(rx+rw)))
+	if x0 >= x1 || y0 >= y1 {
+		return
+	}
+	for py := y0; py < y1; py++ {
+		fy := float64(py) + 0.5
+		vCov := math.Max(0, math.Min(1, math.Min(fy-ry+0.5, (ry+rh)-fy+0.5)))
+		if vCov <= 0 {
+			continue
+		}
+		for px := x0; px < x1; px++ {
+			fx := float64(px) + 0.5
+			hCov := math.Max(0, math.Min(1, math.Min(fx-rx+0.5, (rx+rw)-fx+0.5)))
+			if hCov <= 0 {
+				continue
+			}
+			cover := math.Min(hCov, vCov)
+			if rr > 0 {
+				var cx, cy float64
+				inCorner := false
+				switch {
+				case fx < rx+rr && fy < ry+rr:
+					cx, cy, inCorner = rx+rr, ry+rr, true
+				case fx > rx+rw-rr && fy < ry+rr:
+					cx, cy, inCorner = rx+rw-rr, ry+rr, true
+				case fx < rx+rr && fy > ry+rh-rr:
+					cx, cy, inCorner = rx+rr, ry+rh-rr, true
+				case fx > rx+rw-rr && fy > ry+rh-rr:
+					cx, cy, inCorner = rx+rw-rr, ry+rh-rr, true
+				}
+				if inCorner {
+					d := math.Hypot(fx-cx, fy-cy)
+					cover = math.Max(0, math.Min(1, rr-d+0.5))
+				}
+			}
+			if cover > 0 {
+				blendPixel(c.img, px, py, col, cover*alpha)
+			}
+		}
+	}
+}
+
 // roundRect fills a rectangle with anti-aliased rounded corners.
 func (c sheetCanvas) roundRect(x, y, w, h, r int, col color.RGBA) {
 	c.roundRectAlpha(x, y, w, h, r, col, float64(col.A)/255.0)
+}
+
+// cardRadius returns the canonical logical card corner radius for the active style.
+func cardRadius(style string) int {
+	switch style {
+	case model.ReportStyleClassic:
+		return 4
+	case model.ReportStyleMinimal:
+		return 6
+	default:
+		return 10
+	}
+}
+
+// cardBorderColor returns the canonical card hairline border color for the palette.
+func cardBorderColor(pal reportPalette) color.RGBA {
+	if pal.style == model.ReportStyleClassic {
+		return pal.borderStrong
+	}
+	return pal.border
 }
 
 // roundRectBorder fills a rounded rectangle and strokes an anti-aliased 1pt inner border.
@@ -245,9 +327,11 @@ func (c sheetCanvas) roundRectBorderPhys(x, y, w, h, r, borderW int, fill, borde
 	}
 }
 
-// card draws a flat crisp themed card with a 1pt border, using a fast interior
-// fill so tall multi-hundred-node tables render quickly across 256px bands.
-// cardBordered draws a flat crisp themed card with an explicit border color.
+// cardBordered draws an elevated themed card with an explicit 1pt border,
+// adding a band-safe 2-pass ambient shadow on light/paper themes in modern
+// style and a crisp 1px inner top specular hairline on dark/ocean themes.
+// A fast interior fill ensures tall multi-hundred-node tables render quickly
+// across banded streams with 100% byte-identical output.
 func (c sheetCanvas) cardBordered(x, y, w, h, r int, borderCol color.RGBA) {
 	if c.img == nil || w <= 0 || h <= 0 {
 		return
@@ -255,29 +339,76 @@ func (c sheetCanvas) cardBordered(x, y, w, h, r int, borderCol color.RGBA) {
 	s := c.s()
 	px, py, pw, ph, pr := x*s, y*s, w*s, h*s, r*s
 	b := c.img.Bounds()
-	if py+ph <= b.Min.Y || py >= b.Max.Y {
+
+	isModern := c.pal.style == "" || c.pal.style == model.ReportStyleModern
+	drawShadow := !c.pal.dark && isModern && c.pal.cardShadow.A > 0
+	shadowPad := 0
+	if drawShadow {
+		shadowPad = 2 * s
+	}
+	if py+ph+shadowPad <= b.Min.Y || py >= b.Max.Y {
 		return
 	}
+
+	shadowBaseA := float64(c.pal.cardShadow.A) / 255.0
 	inner := image.Rect(px, py, px+pw, py+ph).Inset(max(s, pr))
 	if inner.Empty() {
+		if drawShadow {
+			c.roundRectAlphaPhys(px, py+2*s, pw, ph, pr, c.pal.cardShadow, 0.018*shadowBaseA)
+			c.roundRectAlphaPhys(px, py+s, pw, ph, pr, c.pal.cardShadow, 0.035*shadowBaseA)
+		}
 		c.roundRectBorderPhys(px, py, pw, ph, pr, s, c.pal.surface, borderCol)
-		return
+	} else {
+		if drawShadow {
+			// Only paint shadow outside the opaque interior (which rectPhys overwrites via draw.Src).
+			for _, strip := range [...]image.Rectangle{
+				image.Rect(px, py+s, px+pw, inner.Min.Y),
+				image.Rect(px, inner.Max.Y, px+pw, py+ph+shadowPad),
+				image.Rect(px, inner.Min.Y, inner.Min.X, inner.Max.Y),
+				image.Rect(inner.Max.X, inner.Min.Y, px+pw, inner.Max.Y),
+			} {
+				if !strip.Empty() && strip.Overlaps(b) {
+					sub := sheetCanvas{
+						img:   c.img.SubImage(strip).(*image.RGBA),
+						face:  c.face,
+						pal:   c.pal,
+						scale: s,
+					}
+					sub.roundRectAlphaPhys(px, py+2*s, pw, ph, pr, c.pal.cardShadow, 0.018*shadowBaseA)
+					sub.roundRectAlphaPhys(px, py+s, pw, ph, pr, c.pal.cardShadow, 0.035*shadowBaseA)
+				}
+			}
+		}
+		c.rectPhys(inner.Min.X, inner.Min.Y, inner.Dx(), inner.Dy(), c.pal.surface)
+		outer := image.Rect(px, py, px+pw, py+ph)
+		for _, strip := range [...]image.Rectangle{
+			image.Rect(outer.Min.X, outer.Min.Y, outer.Max.X, inner.Min.Y),
+			image.Rect(outer.Min.X, inner.Max.Y, outer.Max.X, outer.Max.Y),
+			image.Rect(outer.Min.X, inner.Min.Y, inner.Min.X, inner.Max.Y),
+			image.Rect(inner.Max.X, inner.Min.Y, outer.Max.X, inner.Max.Y),
+		} {
+			if !strip.Empty() && strip.Overlaps(b) {
+				sheetCanvas{
+					img:   c.img.SubImage(strip).(*image.RGBA),
+					face:  c.face,
+					pal:   c.pal,
+					scale: s,
+				}.roundRectBorderPhys(px, py, pw, ph, pr, s, c.pal.surface, borderCol)
+			}
+		}
 	}
-	c.rectPhys(inner.Min.X, inner.Min.Y, inner.Dx(), inner.Dy(), c.pal.surface)
-	outer := image.Rect(px, py, px+pw, py+ph)
-	for _, strip := range [...]image.Rectangle{
-		image.Rect(outer.Min.X, outer.Min.Y, outer.Max.X, inner.Min.Y),
-		image.Rect(outer.Min.X, inner.Max.Y, outer.Max.X, outer.Max.Y),
-		image.Rect(outer.Min.X, inner.Min.Y, inner.Min.X, inner.Max.Y),
-		image.Rect(inner.Max.X, inner.Min.Y, outer.Max.X, inner.Max.Y),
-	} {
-		if strip.Overlaps(b) {
-			sheetCanvas{
-				img:   c.img.SubImage(strip).(*image.RGBA),
-				face:  c.face,
-				pal:   c.pal,
-				scale: s,
-			}.roundRectBorderPhys(px, py, pw, ph, pr, s, c.pal.surface, borderCol)
+
+	// Crisp 1px inner top specular hairline on dark/ocean cards in modern style.
+	if c.pal.dark && isModern && c.pal.cardHighlight.A > 0 {
+		hy := py + s
+		if hy >= b.Min.Y && hy < b.Max.Y && hy < py+ph-s {
+			insetX := max(s, min(pr, pw/2))
+			hx0 := max(b.Min.X, px+insetX)
+			hx1 := min(b.Max.X, px+pw-insetX)
+			hlA := float64(c.pal.cardHighlight.A) / 255.0
+			for hx := hx0; hx < hx1; hx++ {
+				blendPixel(c.img, hx, hy, c.pal.cardHighlight, hlA)
+			}
 		}
 	}
 }
@@ -286,9 +417,10 @@ func (c sheetCanvas) card(x, y, w, h, r int) {
 	c.cardBordered(x, y, w, h, r, c.pal.border)
 }
 
-// circle fills an anti-aliased circle centered at logical (cx, cy) with logical radius r.
-func (c sheetCanvas) circle(cx, cy, r float64, col color.RGBA) {
-	if c.img == nil || r <= 0 {
+// circleAlpha fills an anti-aliased circle centered at logical (cx, cy) with
+// logical radius r and explicit alpha multiplier in [0, 1].
+func (c sheetCanvas) circleAlpha(cx, cy, r float64, col color.RGBA, alpha float64) {
+	if c.img == nil || r <= 0 || alpha <= 0 {
 		return
 	}
 	s := float64(c.s())
@@ -299,16 +431,20 @@ func (c sheetCanvas) circle(cx, cy, r float64, col color.RGBA) {
 	}
 	x0, x1 := int(math.Floor(cx-r-1)), int(math.Ceil(cx+r+1))
 	y0, y1 := max(b.Min.Y, int(math.Floor(cy-r-1))), min(b.Max.Y-1, int(math.Ceil(cy+r+1)))
-	a := float64(col.A) / 255.0
 	for py := y0; py <= y1; py++ {
 		for px := x0; px <= x1; px++ {
 			dx, dy := float64(px)+0.5-cx, float64(py)+0.5-cy
 			cover := math.Max(0, math.Min(1, r-math.Sqrt(dx*dx+dy*dy)+0.5))
 			if cover > 0 {
-				blendPixel(c.img, px, py, col, cover*a)
+				blendPixel(c.img, px, py, col, cover*alpha)
 			}
 		}
 	}
+}
+
+// circle fills an anti-aliased circle centered at logical (cx, cy) with logical radius r.
+func (c sheetCanvas) circle(cx, cy, r float64, col color.RGBA) {
+	c.circleAlpha(cx, cy, r, col, float64(col.A)/255.0)
 }
 
 // lineSegment draws an anti-aliased line segment clipped to the current band.
