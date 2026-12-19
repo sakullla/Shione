@@ -3,6 +3,7 @@ package report
 import (
 	"fmt"
 	"image"
+	"image/color"
 	"math"
 	"slices"
 	"sort"
@@ -322,40 +323,56 @@ type topoExitRow struct {
 }
 
 type topoExitSection struct {
-	entryTag string
-	summary  string
-	countTag string
-	headerH  int
-	offset   int
-	rows     []topoExitRow
-	totalH   int
+	entryTag  string
+	summary   string
+	countTag  string
+	exitCount int
+	headerH   int
+	offset    int
+	rows      []topoExitRow
+	totalH    int
+}
+
+type topoDiagRow struct {
+	nodeLabel   string
+	metricLabel string
+	reason      string
+	singleLine  bool
+	headerLines []string
+	reasonLines []string
+	isFailure   bool
+	failLines   []string
+	h           int
 }
 
 type preparedTopology struct {
-	width        int
-	showCIDR     bool
-	hideEntry    bool
-	hideExit     bool
-	groups       []entryGroup
-	uniqueExits  int
-	inHeaders    []string
-	inWidths     []int
-	inColCIDR    int
-	inRows       []entryRowData
-	inBodyH      int
-	outHeaders   []string
-	outWidths    []int
-	outColCIDR   int
-	outColNode   int
-	exitSections []topoExitSection
-	totalOutRows int
-	outBodyH     int
-	tableBodyH   int
-	diagnostics  []topoDiagnostic
-	entryNote    string
-	diagLines    [][]string
-	backends     []string
-	footer       footerLayout
+	width           int
+	showCIDR        bool
+	hideEntry       bool
+	hideExit        bool
+	groups          []entryGroup
+	uniqueExits     int
+	inHeaders       []string
+	inWidths        []int
+	inColCIDR       int
+	inRows          []entryRowData
+	inBodyH         int
+	outHeaders      []string
+	outWidths       []int
+	outColCIDR      int
+	outColNode      int
+	exitSections    []topoExitSection
+	totalOutRows    int
+	outBodyH        int
+	tableBodyH      int
+	diagnostics     []topoDiagnostic
+	entryNote       string
+	diagLines       [][]string
+	diagRows        []topoDiagRow
+	diagOmitted     int
+	diagOmittedText string
+	backends        []string
+	footer          footerLayout
 }
 
 func inColWeight(col, colCIDR int) int {
@@ -630,11 +647,11 @@ func prepareTopology(face *fontFace, v model.ReportView, opts Options) preparedT
 
 	var outMins, outMaxs []int
 	if showCIDR {
-		outMins = []int{112, 76, 150, 58, 136, 190}
-		outMaxs = []int{176, 104, 270, 96, 196, 380}
+		outMins = []int{112, 76, 150, 84, 136, 190}
+		outMaxs = []int{176, 104, 270, 132, 196, 380}
 	} else {
-		outMins = []int{116, 78, 168, 58, 220}
-		outMaxs = []int{184, 108, 300, 96, 440}
+		outMins = []int{116, 78, 168, 84, 220}
+		outMaxs = []int{184, 108, 300, 132, 440}
 	}
 
 	inNat := measureAdaptiveCols(face, inHeaders, inRawRows, inMins, inMaxs, entryColMinW)
@@ -682,7 +699,7 @@ func prepareTopology(face *fontFace, v model.ReportView, opts Options) preparedT
 		inBodyH = 42
 	}
 
-	const exitSectionHeaderH = 38
+	const exitSectionHeaderH = 36
 	exitSections := make([]topoExitSection, 0, len(rawSections))
 	curOff := 0
 	for _, rs := range rawSections {
@@ -691,12 +708,13 @@ func prepareTopology(face *fontFace, v model.ReportView, opts Options) preparedT
 			secHeaderH = 0
 		}
 		sec := topoExitSection{
-			entryTag: rs.entryTag,
-			summary:  rs.summary,
-			countTag: rs.countTag,
-			headerH:  secHeaderH,
-			offset:   curOff,
-			rows:     make([]topoExitRow, 0, len(rs.rows)),
+			entryTag:  rs.entryTag,
+			summary:   rs.summary,
+			countTag:  rs.countTag,
+			exitCount: len(rs.exitSet),
+			headerH:   secHeaderH,
+			offset:    curOff,
+			rows:      make([]topoExitRow, 0, len(rs.rows)),
 		}
 		curOff += secHeaderH
 		for _, rg := range rs.rows {
@@ -715,7 +733,7 @@ func prepareTopology(face *fontFace, v model.ReportView, opts Options) preparedT
 				nodeLines[j] = wl
 				totalNodeLines += len(wl)
 			}
-			nodeGap := max(0, len(rg.nodes)-1) * 3
+			nodeGap := max(0, len(rg.nodes)-1) * 4
 			padY := 14
 			if len(rg.nodes) > 1 {
 				padY = 16
@@ -739,10 +757,18 @@ func prepareTopology(face *fontFace, v model.ReportView, opts Options) preparedT
 	}
 
 	var diagLines [][]string
-	const maxDiagItems = 20
+	var diagRows []topoDiagRow
+	const maxDiagItems = 12
+	diagTextMaxW := max(120, cardW-38)
+	const diagSep = " · "
+	diagSepW := int(math.Ceil(face.measureW(diagSep, 12, weightRegular)))
+	diagOmitted := 0
+	diagOmittedText := ""
 	for i, d := range diags {
 		if i >= maxDiagItems {
-			diagLines = append(diagLines, wrapTextW(face, loc.moreDiag(len(diags)-maxDiagItems), 12, weightMedium, cardW-32))
+			diagOmitted = len(diags) - maxDiagItems
+			diagOmittedText = loc.moreDiag(diagOmitted)
+			diagLines = append(diagLines, wrapTextW(face, diagOmittedText, 11, weightRegular, diagTextMaxW))
 			break
 		}
 		label := d.nodeName
@@ -750,10 +776,50 @@ func prepareTopology(face *fontFace, v model.ReportView, opts Options) preparedT
 			label += " [" + d.backendName + "]"
 		}
 		line := fmt.Sprintf("%s · %s · %s", label, d.metricLabel, d.reason)
-		diagLines = append(diagLines, wrapTextW(face, line, 12, weightMedium, cardW-32))
+		diagLines = append(diagLines, wrapTextW(face, line, 12, weightMedium, diagTextMaxW))
+
+		nodeW := int(math.Ceil(face.measureW(label, 12, weightMedium)))
+		metricW := int(math.Ceil(face.measureW(d.metricLabel, 12, weightRegular)))
+		reasonW := int(math.Ceil(face.measureW(d.reason, 12, weightRegular)))
+		if nodeW+diagSepW+metricW+diagSepW+reasonW <= diagTextMaxW {
+			diagRows = append(diagRows, topoDiagRow{
+				nodeLabel:   label,
+				metricLabel: d.metricLabel,
+				reason:      d.reason,
+				singleLine:  true,
+				h:           22,
+			})
+		} else {
+			rLines := wrapTextW(face, d.reason, 12, weightRegular, diagTextMaxW)
+			if nodeW+diagSepW+metricW <= diagTextMaxW {
+				diagRows = append(diagRows, topoDiagRow{
+					nodeLabel:   label,
+					metricLabel: d.metricLabel,
+					reason:      d.reason,
+					reasonLines: rLines,
+					h:           (1+len(rLines))*18 + 5,
+				})
+			} else {
+				hLines := wrapTextW(face, label+diagSep+d.metricLabel, 12, weightMedium, diagTextMaxW)
+				diagRows = append(diagRows, topoDiagRow{
+					nodeLabel:   label,
+					metricLabel: d.metricLabel,
+					reason:      d.reason,
+					headerLines: hLines,
+					reasonLines: rLines,
+					h:           (len(hLines)+len(rLines))*18 + 5,
+				})
+			}
+		}
 	}
 	if v.Failure != nil {
-		diagLines = append(diagLines, wrapTextW(face, failureTextLang(v.Failure, lang), 12, weightSemiBold, cardW-32))
+		fLines := wrapTextW(face, failureTextLang(v.Failure, lang), 12, weightSemiBold, diagTextMaxW)
+		diagLines = append(diagLines, fLines)
+		diagRows = append(diagRows, topoDiagRow{
+			isFailure: true,
+			failLines: fLines,
+			h:         len(fLines)*18 + 5,
+		})
 	}
 
 	entryNote := loc.noEntryData
@@ -815,10 +881,13 @@ func prepareTopology(face *fontFace, v model.ReportView, opts Options) preparedT
 		totalOutRows: len(out),
 		outBodyH:     outBodyH,
 		tableBodyH:   tableBodyH,
-		diagnostics:  diags,
-		diagLines:    diagLines,
-		backends:     backendIDs,
-		footer:       fl,
+		diagnostics:     diags,
+		diagLines:       diagLines,
+		diagRows:        diagRows,
+		diagOmitted:     diagOmitted,
+		diagOmittedText: diagOmittedText,
+		backends:        backendIDs,
+		footer:          fl,
 	}
 }
 
@@ -863,7 +932,7 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 	}
 
 	totalNodes := max(v.Page.Total, len(v.Nodes))
-	// 1. Unified Top Bar (54pt first page, 30pt continuation pages)
+	// 1. Unified Top Bar (first page vs continuation pages)
 	headerH := drawReportTopBar(c, width, topBarInfo{
 		title:     title,
 		state:     v.State,
@@ -875,23 +944,30 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 		page:      v.Page,
 		lang:      lang,
 	})
-	topGap := 10
+	topGap := 12
 	if isContinuationPage(v.Page) {
 		topGap = 8
 	}
 	y := headerH + topGap
 
 	const colHeadH = 30
-	cardR := 8
+	cardR := 10
 	cardBorder := pal.border
-	if pal.style == model.ReportStyleClassic {
+	switch pal.style {
+	case model.ReportStyleClassic:
 		cardR = 4
 		cardBorder = pal.borderStrong
+	case model.ReportStyleMinimal:
+		cardR = 6
 	}
 	hdrR := max(0, cardR-1)
+	rowDividerCol := pal.rule
+	if pal.style == model.ReportStyleClassic {
+		rowDividerCol = pal.gridH
+	}
 
 	drawColsGrid := func(startX, topY, h int, widths []int) {
-		if h <= 0 || len(widths) <= 1 {
+		if pal.style != model.ReportStyleClassic || h <= 0 || len(widths) <= 1 {
 			return
 		}
 		gx := startX
@@ -917,7 +993,7 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 				if hdrR > 0 {
 					c.rect(margin+1, curY+noteH-hdrR-1, cardW-2, hdrR+1, pal.headerBg)
 				}
-				c.rect(margin+1, curY+noteH-1, cardW-2, 1, pal.gridH)
+				c.rect(margin+1, curY+noteH-1, cardW-2, 1, rowDividerCol)
 				c.textMidW(margin+12, curY, noteH, 12, weightMedium, fitW(face, pt.entryNote, 12, weightMedium, cardW-24), pal.muted)
 			}
 			curY += noteH
@@ -933,7 +1009,11 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 				c.rect(margin+1, curY, cardW-2, colHeadH, pal.headerBg)
 			}
 			drawColsGrid(margin, curY+1, colHeadH-2, pt.outWidths)
-			c.rect(margin+1, curY+colHeadH-1, cardW-2, 1, cardBorder)
+			colHeadBot := cardBorder
+			if pal.style == model.ReportStyleMinimal {
+				colHeadBot = pal.rule
+			}
+			c.rect(margin+1, curY+colHeadH-1, cardW-2, 1, colHeadBot)
 			cx := margin
 			for i, colTitle := range pt.outHeaders {
 				if i == 3 {
@@ -951,9 +1031,9 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 		if len(pt.exitSections) == 0 {
 			c.textMidW(margin+12, ry, 42, 12, weightMedium, loc.noExitData, pal.muted)
 		} else if img != nil && (ry+pt.outBodyH)*s > bandMinY && ry*s < bandMaxY {
-			drawGroupedExitSections(c, face, margin, ry, cardW, pt.outWidths, pt.exitSections, pt.outColCIDR, pt.outColNode)
+			drawGroupedExitSections(c, face, margin, ry, cardW, hdrR, pt.outWidths, pt.exitSections, pt.outColCIDR, pt.outColNode, loc)
 		}
-		y += outCardH + 10
+		y += outCardH + 12
 	} else if !pt.hideEntry {
 		inCardH := colHeadH + pt.inBodyH
 		c.cardBordered(margin, y, cardW, inCardH, cardR, cardBorder)
@@ -964,7 +1044,11 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 				c.rect(margin+1, y+colHeadH-hdrR-1, cardW-2, hdrR+1, pal.headerBg)
 			}
 			drawColsGrid(margin, y+1, colHeadH-2, pt.inWidths)
-			c.rect(margin+1, y+colHeadH-1, cardW-2, 1, cardBorder)
+			colHeadBot := cardBorder
+			if pal.style == model.ReportStyleMinimal {
+				colHeadBot = pal.rule
+			}
+			c.rect(margin+1, y+colHeadH-1, cardW-2, 1, colHeadBot)
 			cx := margin
 			for i, colTitle := range pt.inHeaders {
 				if i == 0 || i >= len(pt.inHeaders)-2 {
@@ -985,7 +1069,7 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 					ry += er.h
 					continue
 				}
-				if idx%2 == 1 {
+				if idx%2 == 1 && pal.style != model.ReportStyleMinimal {
 					if idx == len(pt.inRows)-1 {
 						c.roundRect(margin+1, ry, cardW-2, er.h-1, hdrR, pal.rowStripe)
 						if hdrR > 0 {
@@ -1008,6 +1092,14 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 						if wt == weightMedium {
 							col = pal.ink
 						}
+						if isUnresolvedTopoCell(er.vals[k], loc) {
+							wt = weightRegular
+							if k == 1 {
+								col = pal.muted
+							} else {
+								col = pal.subtle
+							}
+						}
 						if len(er.lines[k]) == 1 {
 							c.textMidW(cx+10, ry, er.h, 12, wt, er.lines[k][0], col)
 						} else {
@@ -1021,41 +1113,124 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 				}
 				drawColsGrid(margin, ry, er.h-1, pt.inWidths)
 				if idx < len(pt.inRows)-1 {
-					c.rect(margin+1, ry+er.h-1, cardW-2, 1, pal.gridH)
+					c.rect(margin+1, ry+er.h-1, cardW-2, 1, rowDividerCol)
 				}
 				ry += er.h
 			}
 		}
-		y += inCardH + 10
+		y += inCardH + 12
 	}
 
-	// 3. Optional Probe Failure Diagnostics
-	if len(pt.diagLines) > 0 {
-		dh := 28
-		for _, lines := range pt.diagLines {
-			dh += len(lines)*18 + 4
+	// 3. Calm Structured Probe Anomaly Card
+	if len(pt.diagRows) > 0 {
+		const diagHeadH = 32
+		const diagTopPad = 8
+		const diagBotPad = 6
+		const diagOmitH = 26
+		dh := diagHeadH + diagTopPad
+		for _, dr := range pt.diagRows {
+			dh += dr.h
 		}
-		dh += 8
-		if img == nil || ((y+dh)*s > bandMinY && y*s < bandMaxY) {
-			c.roundRectBorder(margin, y, cardW, dh, 6, pal.calloutErrorBg, pal.calloutErrorBorder)
-			c.textMidW(margin+12, y+5, 20, 12, weightBold, loc.topoDiagTitle, pal.calloutErrorTitle)
-			dy := y + 26
-			for idx, lines := range pt.diagLines {
-				isTaskFail := v.Failure != nil && idx == len(pt.diagLines)-1
-				col := pal.calloutErrorInk
-				wt := weightMedium
-				if isTaskFail {
-					col = pal.calloutErrorTitle
-					wt = weightSemiBold
+		if pt.diagOmitted > 0 {
+			dh += diagOmitH + 2
+		} else {
+			dh += diagBotPad
+		}
+
+		diagCanvas := c
+		diagCanvas.pal.surface = pal.calloutErrorBg
+		diagCanvas.cardBordered(margin, y, cardW, dh, cardR, pal.calloutErrorBorder)
+
+		if img != nil && (y+dh)*s > bandMinY && y*s < bandMaxY {
+			drawLeftCardAccentBar(c, margin, y, cardW, dh, cardR, 3, pal.failure)
+
+			// Structured 32pt header strip
+			hdrDiv := blendRGBA(pal.calloutErrorBg, pal.calloutErrorBorder, 0.72)
+			c.rect(margin+4, y+diagHeadH-1, cardW-5, 1, hdrDiv)
+			c.circle(float64(margin+17), float64(y)+float64(diagHeadH)/2.0, 3.0, pal.failure)
+			c.textMidW(margin+27, y, diagHeadH, 12, weightSemiBold, loc.topoDiagTitle, pal.calloutErrorTitle)
+
+			totalCount := len(pt.diagnostics)
+			if totalCount == 0 && v.Failure != nil {
+				totalCount = 1
+			}
+			countBadge := strconv.Itoa(totalCount)
+			if !loc.en {
+				countBadge = fmt.Sprintf("%d 条", totalCount)
+			}
+			cbw := int(math.Ceil(face.measureW(countBadge, 11, weightSemiBold))) + 14
+			cbh := 19
+			cbx := margin + cardW - 12 - cbw
+			cby := y + (diagHeadH-cbh)/2
+			if pal.style == model.ReportStyleClassic {
+				c.roundRectBorder(cbx, cby, cbw, cbh, 4, pal.badgeFailure.bg, pal.badgeFailure.border)
+			} else {
+				c.roundRect(cbx, cby, cbw, cbh, 5, pal.badgeFailure.bg)
+			}
+			c.textCenterMidW(cbx, cbw, cby, cbh, 11, weightSemiBold, countBadge, pal.badgeFailure.fg)
+
+			// De-emphasized 3-part row typography
+			const diagSep = " · "
+			sepW := int(math.Ceil(face.measureW(diagSep, 12, weightRegular)))
+			dotCol := blendRGBA(pal.calloutErrorBg, pal.failure, 0.52)
+			dy := y + diagHeadH + diagTopPad
+			textX := margin + 24
+			for _, dr := range pt.diagRows {
+				if (dy+dr.h)*s <= bandMinY || dy*s >= bandMaxY {
+					dy += dr.h
+					continue
 				}
-				c.circle(float64(margin+14), float64(dy)+9.0, 2.2, pal.failure)
-				for j, line := range lines {
-					c.textMidW(margin+22, dy+j*18, 18, 12, wt, line, col)
+				if dr.isFailure {
+					c.circle(float64(margin+15), float64(dy)+9.0, 2.2, pal.failure)
+					for j, line := range dr.failLines {
+						c.textMidW(textX, dy+j*18, 18, 12, weightSemiBold, line, pal.calloutErrorTitle)
+					}
+					dy += dr.h
+					continue
 				}
-				dy += len(lines)*18 + 4
+				c.circle(float64(margin+15), float64(dy)+9.0, 1.8, dotCol)
+				if dr.singleLine {
+					cx := textX
+					c.textMidW(cx, dy, 18, 12, weightMedium, dr.nodeLabel, pal.ink)
+					cx += int(math.Ceil(face.measureW(dr.nodeLabel, 12, weightMedium)))
+					c.textMidW(cx, dy, 18, 12, weightRegular, diagSep, pal.subtle)
+					cx += sepW
+					c.textMidW(cx, dy, 18, 12, weightRegular, dr.metricLabel, pal.inkSecondary)
+					cx += int(math.Ceil(face.measureW(dr.metricLabel, 12, weightRegular)))
+					c.textMidW(cx, dy, 18, 12, weightRegular, diagSep, pal.subtle)
+					cx += sepW
+					c.textMidW(cx, dy, 18, 12, weightRegular, dr.reason, pal.calloutErrorInk)
+				} else {
+					lineIdx := 0
+					if len(dr.headerLines) > 0 {
+						for _, hl := range dr.headerLines {
+							c.textMidW(textX, dy+lineIdx*18, 18, 12, weightMedium, hl, pal.ink)
+							lineIdx++
+						}
+					} else {
+						cx := textX
+						c.textMidW(cx, dy, 18, 12, weightMedium, dr.nodeLabel, pal.ink)
+						cx += int(math.Ceil(face.measureW(dr.nodeLabel, 12, weightMedium)))
+						c.textMidW(cx, dy, 18, 12, weightRegular, diagSep, pal.subtle)
+						cx += sepW
+						c.textMidW(cx, dy, 18, 12, weightRegular, dr.metricLabel, pal.inkSecondary)
+						lineIdx = 1
+					}
+					for _, rl := range dr.reasonLines {
+						c.textMidW(textX, dy+lineIdx*18, 18, 12, weightRegular, rl, pal.calloutErrorInk)
+						lineIdx++
+					}
+				}
+				dy += dr.h
+			}
+
+			if pt.diagOmitted > 0 && (dy+diagOmitH)*s > bandMinY && dy*s < bandMaxY {
+				omitRule := blendRGBA(pal.calloutErrorBg, pal.calloutErrorBorder, 0.55)
+				c.rect(margin+14, dy+2, cardW-26, 1, omitRule)
+				c.textMidW(textX, dy+4, diagOmitH-2, 11, weightRegular, pt.diagOmittedText, pal.muted)
 			}
 		}
-		y += dh + 10
+		y += dh + 12
 	}
 
 	// 4. Unified 2-Line Structured Metadata Footer (single-page or last page only)
@@ -1104,13 +1279,52 @@ func scaleColsProtected(base []int, total, minCol0 int) []int {
 	return out
 }
 
-func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW int, widths []int, sections []topoExitSection, colCIDR, colNode int) {
+func isUnresolvedTopoCell(val string, loc reportLocale) bool {
+	s := strings.TrimSpace(val)
+	return s == "" || s == "—" || s == loc.unknownShort
+}
+
+// drawLeftCardAccentBar paints a band-safe vertical accent bar clipped neatly
+// inside the 1pt inner rounded boundary of a card.
+func drawLeftCardAccentBar(c sheetCanvas, x, y, w, h, r, barW int, col color.RGBA) {
+	if c.img == nil || w <= 2 || h <= 2 || barW <= 0 {
+		return
+	}
+	s := c.s()
+	ix, iy, iw, ih := (x+1)*s, (y+1)*s, (w-2)*s, (h-2)*s
+	ir := min(max(0, (r-1)*s), iw/2, ih/2)
+	bw := min(barW*s, iw)
+	b := c.img.Bounds()
+	y0, y1 := max(iy, b.Min.Y), min(iy+ih, b.Max.Y)
+	x0, x1 := max(ix, b.Min.X), min(ix+bw, b.Max.X)
+	if y0 >= y1 || x0 >= x1 {
+		return
+	}
+	colA := float64(col.A) / 255.0
+	for py := y0; py < y1; py++ {
+		for px := x0; px < x1; px++ {
+			cover := 1.0
+			if d, inCorner := cornerDist(px, py, ix, iy, iw, ih, ir); inCorner {
+				cover = math.Max(0, math.Min(1, float64(ir)-d+0.5))
+			}
+			if cover > 0 {
+				blendPixel(c.img, px, py, col, cover*colA)
+			}
+		}
+	}
+}
+
+func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW, hdrR int, widths []int, sections []topoExitSection, colCIDR, colNode int, loc reportLocale) {
 	if c.img == nil {
 		return
 	}
 	pal := c.pal
 	s := c.s()
 	b := c.img.Bounds()
+	rowDividerCol := pal.rule
+	if pal.style == model.ReportStyleClassic {
+		rowDividerCol = pal.gridH
+	}
 
 	for sIdx, sec := range sections {
 		secTop := baseY + sec.offset
@@ -1118,45 +1332,87 @@ func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW
 			continue
 		}
 
-		// 1. Entry Gateway Section Header Bar with crisp left accent stripe & count pill
+		// 1. Calm Inbound Group Header Bar with inset accent pill & quiet count chip
 		if sec.headerH > 0 && (secTop+sec.headerH)*s > b.Min.Y && secTop*s < b.Max.Y {
+			isUnknownEntry := sec.entryTag == "—"
 			hdrBg := pal.entryAlt0
 			accentCol := pal.accent
-			if sec.entryTag == "—" {
+			if isUnknownEntry {
 				hdrBg = pal.entryAlt1
 				accentCol = pal.borderStrong
 			}
-			c.rect(startX+1, secTop, cardW-2, sec.headerH, hdrBg)
-			c.rect(startX+1, secTop, 3, sec.headerH, accentCol)
-			if sIdx > 0 {
-				c.rect(startX+1, secTop, cardW-2, 2, pal.borderStrong)
+			if pal.style == model.ReportStyleMinimal {
+				hdrBg = pal.surfaceSubtle
 			}
-			c.rect(startX+1, secTop+sec.headerH-1, cardW-2, 1, pal.border)
+			c.rect(startX+1, secTop, cardW-2, sec.headerH, hdrBg)
+			if sIdx > 0 {
+				c.rect(startX+1, secTop, cardW-2, 1, pal.borderStrong)
+			}
+			secBotCol := pal.border
+			if pal.style == model.ReportStyleMinimal {
+				secBotCol = pal.rule
+			}
+			c.rect(startX+1, secTop+sec.headerH-1, cardW-2, 1, secBotCol)
 
+			// Inset 2x20pt vertical accent pill
+			accentH := 20
+			accentY := secTop + (sec.headerH-accentH)/2
+			c.roundRect(startX+8, accentY, 2, accentH, 1, accentCol)
+
+			// Soft #1 entry chip (borderless in modern/minimal, bordered in classic)
 			badgeMaxW := min(160, cardW/3)
 			badgeText, bw := entryBadgeLayout(face, badgeMaxW, sec.entryTag)
 			bh := 20
-			bx := startX + 12
+			bx := startX + 16
 			by := secTop + (sec.headerH-bh)/2
-			if sec.entryTag == "—" {
-				c.roundRectBorder(bx, by, bw, bh, 4, pal.badgeNeutral.bg, pal.badgeNeutral.border)
-				c.textCenterMidW(bx, bw, by, bh, 11, weightBold, badgeText, pal.badgeNeutral.fg)
+			if isUnknownEntry {
+				if pal.style == model.ReportStyleClassic {
+					c.roundRectBorder(bx, by, bw, bh, 4, pal.badgeNeutral.bg, pal.badgeNeutral.border)
+				} else {
+					c.roundRect(bx, by, bw, bh, 5, pal.badgeNeutral.bg)
+				}
+				c.textCenterMidW(bx, bw, by, bh, 11, weightSemiBold, badgeText, pal.badgeNeutral.fg)
 			} else {
-				c.roundRectBorder(bx, by, bw, bh, 4, pal.badgeEntry.bg, pal.badgeEntry.border)
+				if pal.style == model.ReportStyleClassic {
+					c.roundRectBorder(bx, by, bw, bh, 4, pal.badgeEntry.bg, pal.badgeEntry.border)
+				} else {
+					c.roundRect(bx, by, bw, bh, 5, pal.badgeEntry.bg)
+				}
 				c.textCenterMidW(bx, bw, by, bh, 11, weightBold, badgeText, pal.badgeEntry.fg)
 			}
 
+			// Quiet right count chip (recessed pal.muted when 0 exits)
+			countInk := pal.inkSecondary
+			if sec.exitCount == 0 {
+				countInk = pal.muted
+			}
 			countTextW := int(math.Ceil(face.measureW(sec.countTag, 11, weightMedium)))
 			pillW := countTextW + 14
 			pillH := 20
-			pillX := startX + cardW - 10 - pillW
+			pillX := startX + cardW - 12 - pillW
 			pillY := secTop + (sec.headerH-pillH)/2
-			c.roundRectBorder(pillX, pillY, pillW, pillH, 4, pal.surface, pal.border)
-			c.textCenterMidW(pillX, pillW, pillY, pillH, 11, weightMedium, sec.countTag, pal.inkSecondary)
+			switch pal.style {
+			case model.ReportStyleClassic:
+				c.roundRectBorder(pillX, pillY, pillW, pillH, 4, pal.surface, pal.border)
+				c.textCenterMidW(pillX, pillW, pillY, pillH, 11, weightMedium, sec.countTag, countInk)
+			case model.ReportStyleMinimal:
+				c.textRightMidW(startX+cardW-12, secTop, sec.headerH, 11, weightMedium, sec.countTag, countInk)
+			default:
+				if sec.exitCount == 0 {
+					c.roundRect(pillX, pillY, pillW, pillH, 5, pal.surface)
+				} else {
+					c.roundRectBorder(pillX, pillY, pillW, pillH, 5, pal.surface, pal.rule)
+				}
+				c.textCenterMidW(pillX, pillW, pillY, pillH, 11, weightMedium, sec.countTag, countInk)
+			}
 
 			sumX := bx + bw + 8
 			sumMaxW := max(40, pillX-sumX-10)
-			c.textMidW(sumX, secTop, sec.headerH, 12, weightBold, fitW(face, sec.summary, 12, weightBold, sumMaxW), pal.ink)
+			sumInk := pal.ink
+			if isUnknownEntry {
+				sumInk = pal.inkSecondary
+			}
+			c.textMidW(sumX, secTop, sec.headerH, 13, weightSemiBold, fitW(face, sec.summary, 13, weightSemiBold, sumMaxW), sumInk)
 		}
 
 		// 2. Deduplicated Exit Rows for this Entry Gateway
@@ -1168,10 +1424,12 @@ func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW
 				continue
 			}
 			isLastRowOverall := isLastSection && rIdx == len(sec.rows)-1
-			if rIdx%2 == 1 {
+			if rIdx%2 == 1 && pal.style != model.ReportStyleMinimal {
 				if isLastRowOverall {
-					c.roundRect(startX+1, top, cardW-2, h-1, 7, pal.rowStripe)
-					c.rect(startX+1, top, cardW-2, min(7, h-1), pal.rowStripe)
+					c.roundRect(startX+1, top, cardW-2, h-1, hdrR, pal.rowStripe)
+					if hdrR > 0 {
+						c.rect(startX+1, top, cardW-2, min(hdrR, h-1), pal.rowStripe)
+					}
 				} else {
 					c.rect(startX+1, top, cardW-2, h-1, pal.rowStripe)
 				}
@@ -1188,35 +1446,57 @@ func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW
 				}
 				lines := row.lines[col]
 				if col == 3 {
-					// Compact centered IPv4 / IPv6 badge chip so Address Family stays crisp and balanced.
+					// Compact centered IPv4 / IPv6 neutral chip or recessed missing-stack text.
 					val := strings.TrimSpace(row.vals[col])
 					if len(lines) == 1 && (val == "IPv4" || val == "IPv6") {
-						pw := min(cw-12, int(math.Ceil(face.measureW(val, 11, weightMedium)))+12)
-						ph := 18
+						pw := min(cw-12, int(math.Ceil(face.measureW(val, 11, weightMedium)))+14)
+						ph := 19
 						px := cx + (cw-pw)/2
 						py := top + (h-ph)/2
 						if multiNode {
-							py = top + 8
+							py = top + 7
 						}
-						c.roundRectBorder(px, py, pw, ph, 4, pal.badgeNeutral.bg, pal.badgeNeutral.border)
-						c.textCenterMidW(px, pw, py, ph, 11, weightMedium, val, pal.badgeNeutral.fg)
-					} else if len(lines) == 1 {
-						if multiNode {
-							c.textCenterMidW(cx, cw, top+8, 18, 12, wt, lines[0], pal.subtle)
-						} else {
-							c.textCenterMidW(cx, cw, top, h, 12, wt, lines[0], pal.subtle)
+						switch pal.style {
+						case model.ReportStyleClassic:
+							c.roundRectBorder(px, py, pw, ph, 4, pal.badgeNeutral.bg, pal.badgeNeutral.border)
+							c.textCenterMidW(px, pw, py, ph, 11, weightMedium, val, pal.badgeNeutral.fg)
+						case model.ReportStyleMinimal:
+							c.textCenterMidW(cx, cw, py, ph, 11, weightMedium, val, pal.inkSecondary)
+						default:
+							c.roundRect(px, py, pw, ph, 5, pal.badgeNeutral.bg)
+							c.textCenterMidW(px, pw, py, ph, 11, weightMedium, val, pal.badgeNeutral.fg)
 						}
 					} else {
-						startY := top + 8
-						if !multiNode {
-							startY = top + (h-len(lines)*17)/2
+						stackInk := pal.subtle
+						if strings.Contains(val, "IPv4") || strings.Contains(val, "IPv6") {
+							stackInk = pal.muted
 						}
-						for j, line := range lines {
-							c.textCenterMidW(cx, cw, startY+j*17, 17, 11, wt, line, colInk)
+						if len(lines) == 1 {
+							if multiNode {
+								c.textCenterMidW(cx, cw, top+8, 18, 11, weightRegular, lines[0], stackInk)
+							} else {
+								c.textCenterMidW(cx, cw, top, h, 11, weightRegular, lines[0], stackInk)
+							}
+						} else {
+							startY := top + 8
+							if !multiNode {
+								startY = top + (h-len(lines)*17)/2
+							}
+							for j, line := range lines {
+								c.textCenterMidW(cx, cw, startY+j*17, 17, 11, weightRegular, line, stackInk)
+							}
 						}
 					}
 					cx += cw
 					continue
+				}
+				if isUnresolvedTopoCell(row.vals[col], loc) {
+					wt = weightRegular
+					if col == 0 {
+						colInk = pal.muted
+					} else {
+						colInk = pal.subtle
+					}
 				}
 				if len(lines) == 1 {
 					if multiNode {
@@ -1240,14 +1520,14 @@ func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW
 			for _, nl := range row.nodeLines {
 				totalLines += len(nl)
 			}
-			nodeGap := max(0, len(row.nodeLines)-1) * 3
+			nodeGap := max(0, len(row.nodeLines)-1) * 4
 			blockH := totalLines*17 + nodeGap
 			ny := top + (h-blockH)/2
 			if multiNode {
 				ny = top + 8
-				// Subtle vertical guide rail marks grouped nodes while keeping all flags flush-aligned.
+				// Soft vertical guide rail marks grouped nodes while keeping all flags flush-aligned.
 				railH := max(12, blockH-2)
-				c.roundRect(cx+6, ny+1, 2, railH, 1, blendRGBA(pal.surface, pal.accent, 0.55))
+				c.roundRect(cx+6, ny+1, 2, railH, 1, blendRGBA(pal.surface, pal.accent, 0.38))
 			}
 			for _, nl := range row.nodeLines {
 				for _, line := range nl {
@@ -1255,17 +1535,19 @@ func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW
 					ny += 17
 				}
 				if multiNode {
-					ny += 3
+					ny += 4
 				}
 			}
 
 			if !isLastRowOverall && rIdx < len(sec.rows)-1 {
-				c.rect(startX+1, top+h-1, cardW-2, 1, pal.gridH)
+				c.rect(startX+1, top+h-1, cardW-2, 1, rowDividerCol)
 			}
-			gx := startX
-			for col := 0; col < len(widths)-1; col++ {
-				gx += widths[col]
-				c.rect(gx, top, 1, h-1, pal.gridV)
+			if pal.style == model.ReportStyleClassic {
+				gx := startX
+				for col := 0; col < len(widths)-1; col++ {
+					gx += widths[col]
+					c.rect(gx, top, 1, h-1, pal.gridV)
+				}
 			}
 		}
 	}
