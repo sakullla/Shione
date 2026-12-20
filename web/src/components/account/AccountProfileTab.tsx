@@ -660,10 +660,16 @@ export function AccountProfileTab() {
             className="space-y-4"
           >
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <label className="space-y-1.5 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("当前密码")}</span>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="account-current-pwd"
+                  className="block text-xs font-medium text-[var(--ink-2)]"
+                >
+                  {t("当前密码")}
+                </label>
                 <div className="relative">
                   <input
+                    id="account-current-pwd"
                     type={showPwd ? "text" : "password"}
                     autoComplete="current-password"
                     required
@@ -688,7 +694,7 @@ export function AccountProfileTab() {
                     )}
                   </button>
                 </div>
-              </label>
+              </div>
               <div className="space-y-1">
                 <label className="block space-y-1.5 text-xs font-medium text-[var(--ink-2)]">
                   <span>{t("新密码（至少 8 位）")}</span>

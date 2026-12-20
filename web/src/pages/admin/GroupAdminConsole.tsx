@@ -1463,7 +1463,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
 
         {/* Sticky Unsaved Action Bar */}
         <div
-          className={`sticky bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-20 rounded-xl px-4 py-3 transition-colors md:bottom-4 ${
+          className={`sticky bottom-[calc(4rem+max(env(safe-area-inset-bottom,0px),var(--tg-safe-area-inset-bottom,0px)))] z-20 rounded-xl px-4 py-3 transition-colors md:bottom-4 ${
             dirty
               ? "panel-elevated border-[var(--brand-line)]"
               : "card-surface"
