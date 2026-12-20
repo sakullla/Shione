@@ -449,7 +449,7 @@ PRAGMA user_version = 8;`); err != nil {
 		t.Fatalf("GET /mini-app bridge/CSP unexpected: code=%d csp=%q", code, hdr.Get("Content-Security-Policy"))
 	}
 	code, _, themeBoot := fetch("/assets/theme-boot.js")
-	if code != http.StatusOK || !strings.Contains(themeBoot, "#f1f5fc") || !strings.Contains(themeBoot, "#070b16") {
+	if code != http.StatusOK || !strings.Contains(themeBoot, "#f7f8fa") || !strings.Contains(themeBoot, "#0b0c0e") {
 		t.Fatalf("theme-boot.js missing light and dark backgrounds: code=%d", code)
 	}
 
@@ -472,7 +472,7 @@ PRAGMA user_version = 8;`); err != nil {
 			combinedJS.WriteString(body)
 		}
 	}
-	for _, tok := range []string{"#f1f5fc", "#070b16", "#0e1526", "#0ea5e9", "#38d6ff", "tabular-nums"} {
+	for _, tok := range []string{"#f7f8fa", "#0b0c0e", "#111317", "#0f628b", "#38bdf8", "tabular-nums"} {
 		if !strings.Contains(combinedCSS.String(), tok) {
 			t.Fatalf("served CSS missing theme token %q", tok)
 		}
