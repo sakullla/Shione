@@ -771,7 +771,7 @@ export function InviteReportView({
               <button
                 type="button"
                 onClick={onCloseToGroup}
-                className="btn-secondary rounded-xl px-3 py-1.5 text-xs font-medium"
+                className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium"
               >
                 {t("返回群聊")}
               </button>
@@ -782,7 +782,7 @@ export function InviteReportView({
 
       {/* Status & export strip when terminal */}
       {isTaskTerminal && (
-        <div className="card-surface flex flex-wrap items-center justify-between gap-2.5 rounded-2xl px-3.5 py-2.5 sm:px-5">
+        <div className="card-surface flex flex-wrap items-center justify-between gap-2.5 rounded-xl px-4 py-2.5 sm:px-5">
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone={statusTone(taskStatus.state)} dot>
               {statusLabel(taskStatus.state)}
@@ -803,7 +803,7 @@ export function InviteReportView({
                       ok ? "ok" : "error"
                     );
                   }}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
                 >
                   <Copy className="h-3.5 w-3.5" />
                   {t("复制摘要")}
@@ -817,7 +817,7 @@ export function InviteReportView({
                       "text/csv;charset=utf-8"
                     );
                   }}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
                 >
                   <FileSpreadsheet className="h-3.5 w-3.5" />
                   {t("导出 CSV")}
@@ -828,7 +828,7 @@ export function InviteReportView({
               <button
                 type="button"
                 onClick={onCloseToGroup}
-                className="btn-primary inline-flex items-center gap-1 rounded-xl px-3.5 py-1.5 text-xs font-semibold"
+                className="btn-primary inline-flex items-center gap-1 rounded-lg px-3.5 py-1.5 text-xs font-semibold"
               >
                 {t("返回群聊")}
               </button>
@@ -868,9 +868,7 @@ export function InviteReportView({
           rows={rows}
           isActive={isTaskActive}
           pending={kpiPending}
-          fallbackTotalNodes
           speedUnit={speedUnit}
-          onSpeedUnitChange={handleSpeedUnitChange}
           colorScales={colorScales}
         />
       )}
@@ -888,21 +886,17 @@ export function InviteReportView({
 
         {(effectiveView === "table" || effectiveView === "topology") &&
           (result?.backends?.length || 0) > 1 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {result!.backends.map((bid) => (
-                <button
-                  key={bid}
-                  type="button"
-                  onClick={() => setActiveBackendTab(bid)}
-                  className={`rounded-full border px-3 py-1 text-xs font-medium transition-all ${
-                    activeBackend === bid
-                      ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] shadow-[var(--shadow-xs)]"
-                      : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
-                  }`}
-                >
-                  {result!.backend_names?.[bid] || bid}
-                </button>
-              ))}
+            <div className="max-w-full overflow-x-auto">
+              <SegmentedControl<string>
+                size="sm"
+                ariaLabel={t("切换测速后端")}
+                value={activeBackend}
+                onChange={setActiveBackendTab}
+                options={result!.backends.map((bid) => ({
+                  value: bid,
+                  label: result!.backend_names?.[bid] || bid,
+                }))}
+              />
             </div>
           )}
       </div>

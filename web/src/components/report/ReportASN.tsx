@@ -434,7 +434,7 @@ export function ReportASN({ asn, group, className = "" }: ReportASNProps) {
       ? createPortal(
           narrow ? (
             <div
-              className="backdrop-enter fixed inset-0 z-[95] flex items-end bg-slate-950/40 backdrop-blur-[2px]"
+              className="overlay-backdrop backdrop-enter fixed inset-0 z-[95] flex items-end backdrop-blur-[2px]"
               onClick={(e) => {
                 e.stopPropagation();
                 close();
@@ -446,7 +446,7 @@ export function ReportASN({ asn, group, className = "" }: ReportASNProps) {
                 aria-modal="true"
                 aria-label={label}
                 onClick={(e) => e.stopPropagation()}
-                className="diag-sheet safe-bottom max-h-[85vh] w-full overflow-y-auto rounded-t-2xl px-4 pb-5 pt-3"
+                className="diag-sheet safe-bottom max-h-[85vh] w-full overflow-y-auto rounded-t-xl px-4 pb-5 pt-3"
               >
                 <div
                   aria-hidden="true"
@@ -470,7 +470,7 @@ export function ReportASN({ asn, group, className = "" }: ReportASNProps) {
                 transform:
                   coords.placement === "top" ? "translateY(-100%)" : undefined,
               }}
-              className="diag-popover z-[96] overflow-y-auto rounded-2xl p-3.5"
+              className="diag-popover z-[96] overflow-y-auto rounded-xl p-3.5"
             >
               {cardBody}
             </div>

@@ -7,12 +7,11 @@ import {
   Loader2,
   PanelRightOpen,
   RotateCcw,
-  Search,
   X,
 } from "lucide-react";
 import { t } from "@/i18n";
 import { FlagText } from "@/components/FlagText";
-import { Badge } from "@/components/ui";
+import { Badge, SearchInput, SegmentedControl } from "@/components/ui";
 import { DiagnosticReport } from "./DiagnosticReport";
 import { readableReason } from "@/lib/format";
 import {
@@ -267,23 +266,17 @@ export function DiagnosticWorkspace({
 
         {/* Multi-backend switcher inside workspace */}
         {backends.length > 1 && onSelectBackend && (
-          <div
-            className="diag-pill-group max-w-full overflow-x-auto"
-            role="group"
-            aria-label={t("切换测速后端")}
-          >
-            {backends.map((bid) => (
-              <button
-                key={bid}
-                type="button"
-                data-active={activeBackend === bid}
-                aria-pressed={activeBackend === bid}
-                onClick={() => onSelectBackend(bid)}
-                className="diag-pill shrink-0"
-              >
-                {backendNames?.[bid] || bid}
-              </button>
-            ))}
+          <div className="max-w-full overflow-x-auto">
+            <SegmentedControl<string>
+              size="sm"
+              ariaLabel={t("切换测速后端")}
+              value={activeBackend}
+              onChange={onSelectBackend}
+              options={backends.map((bid) => ({
+                value: bid,
+                label: backendNames?.[bid] || bid,
+              }))}
+            />
           </div>
         )}
       </div>
@@ -312,27 +305,14 @@ export function DiagnosticWorkspace({
             </div>
 
             {rows.length > 4 && (
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted)]" />
-                <input
-                  type="search"
-                  value={nodeSearch}
-                  onChange={(e) => setNodeSearch(e.target.value)}
-                  placeholder={t("筛选节点…")}
-                  aria-label={t("筛选诊断节点")}
-                  className="field-input h-8 w-full rounded-lg py-1 pl-8 pr-7 text-xs"
-                />
-                {nodeSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setNodeSearch("")}
-                    aria-label={t("清除搜索")}
-                    className="absolute right-1.5 top-1/2 inline-flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-[var(--muted)] hover:text-[var(--ink)]"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-              </div>
+              <SearchInput
+                size="sm"
+                value={nodeSearch}
+                onChange={setNodeSearch}
+                placeholder={t("筛选节点…")}
+                aria-label={t("筛选诊断节点")}
+                containerClassName="w-full"
+              />
             )}
 
             <div className="max-h-56 space-y-0.5 overflow-y-auto pr-0.5 lg:max-h-[calc(100vh-15rem)]">
@@ -353,7 +333,7 @@ export function DiagnosticWorkspace({
                       aria-current={selected ? "true" : undefined}
                       className={`w-full rounded-lg px-2.5 py-2 text-left transition-colors ${
                         selected
-                          ? "bg-[var(--brand-soft)]/80 text-[var(--ink)]"
+                          ? "bg-[var(--brand-soft)] text-[var(--ink)] ring-1 ring-inset ring-[var(--brand-line)]"
                           : "bg-transparent hover:bg-[var(--surface-2)]/70"
                       }`}
                     >

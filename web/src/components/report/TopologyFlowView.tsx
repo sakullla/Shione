@@ -7,6 +7,7 @@ import React, {
 } from "react";
 import { ArrowRight, ChevronDown, ChevronUp, GitBranch } from "lucide-react";
 import { t } from "@/i18n";
+import { useApp } from "@/context/AppContext";
 import { FlagSprite, FlagText } from "@/components/FlagText";
 import { PagedList } from "@/components/PagedList";
 import { Badge, Card, SearchInput } from "@/components/ui";
@@ -17,13 +18,28 @@ import type {
   TopologyNodeRef,
 } from "@/lib/reportMetrics";
 
-const ENTRY_ACCENTS = [
-  "var(--brand)",
-  "var(--ok)",
-  "var(--info)",
-  "var(--warn)",
-  "var(--brand-2)",
-];
+// 8-color topology flow palette synchronized 1:1 with Go internal/report/theme.go
+const LIGHT_FLOW_PALETTE = [
+  "#0F628B", // Brand Petrol Blue
+  "#4F46E5", // Royal Indigo
+  "#D97706", // Warm Amber
+  "#059669", // Emerald
+  "#0284C7", // Sky
+  "#9333EA", // Orchid
+  "#EA580C", // Tangerine
+  "#E11D48", // Rose
+] as const;
+
+const DARK_FLOW_PALETTE = [
+  "#38BDF8", // Sky
+  "#2DD4BF", // Teal
+  "#818CF8", // Indigo
+  "#34D399", // Emerald
+  "#FBBF24", // Amber
+  "#C084FC", // Purple
+  "#FB923C", // Orange
+  "#FB7185", // Rose
+] as const;
 
 const INITIAL_NODES_PER_EXIT = 12;
 
@@ -63,13 +79,15 @@ function NodeChip({
 function EntryFlowRow({
   group,
   index,
+  palette,
   onSelectNode,
 }: {
   group: TopologyEntryGroup;
   index: number;
+  palette: readonly string[];
   onSelectNode: (nodeId: string) => void;
 }) {
-  const accent = ENTRY_ACCENTS[index % ENTRY_ACCENTS.length];
+  const accent = palette[index % palette.length];
   const [hoveredExit, setHoveredExit] = useState<string | null>(null);
   const [expandedExits, setExpandedExits] = useState<Record<string, boolean>>({});
 
@@ -441,7 +459,9 @@ export function TopologyFlowView({
   listKey: string;
   onSelectNode: (nodeId: string) => void;
 }) {
+  const { theme } = useApp();
   const [query, setQuery] = useState("");
+  const palette = theme === "dark" ? DARK_FLOW_PALETTE : LIGHT_FLOW_PALETTE;
 
   const filteredEntries = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -540,6 +560,7 @@ export function TopologyFlowView({
                   key={group.key}
                   group={group}
                   index={offset + idx}
+                  palette={palette}
                   onSelectNode={onSelectNode}
                 />
               ))

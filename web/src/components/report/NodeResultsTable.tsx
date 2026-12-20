@@ -1,4 +1,11 @@
-import React, { useLayoutEffect, useMemo, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -11,15 +18,16 @@ import {
   Sparkles,
 } from "lucide-react";
 import { t } from "@/i18n";
-import { FlagSprite, FlagText } from "@/components/FlagText";
+import { FlagText } from "@/components/FlagText";
 import { PagedList } from "@/components/PagedList";
 import {
+  LatencyBadge,
   MetricCellView,
+  ServiceMetricBadge,
   SpeedHeatBadge,
   type ColumnPeaks,
 } from "@/components/NodeMetricBadges";
 import { SpeedSparkbar } from "@/components/SpeedSparkbar";
-import { parseFlagCode } from "@/lib/flags";
 import {
   Badge,
   Card,
@@ -30,9 +38,7 @@ import {
   type DropdownMenuItem,
 } from "@/components/ui";
 import {
-  formatMetricCell,
   formatMaxSamples,
-  readableReason,
   statusLabel,
   statusTone,
   type Tone,
@@ -46,9 +52,7 @@ import {
 import {
   DEFAULT_DARK_COLOR_SCALES,
   DEFAULT_LIGHT_COLOR_SCALES,
-  getLatencyCell,
   getRateTone,
-  getSpeedCell,
   type ResolvedColorScales,
 } from "@/lib/colorScales";
 import {
@@ -141,6 +145,70 @@ function bandwidthSubColumnLabels(
   };
 }
 
+function HorizontalScrollTable({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+
+  const checkScroll = useCallback(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const overflow = el.scrollWidth - el.clientWidth;
+    setCanScrollRight(overflow > 6 && el.scrollLeft < overflow - 4);
+  }, []);
+
+  useEffect(() => {
+    checkScroll();
+    const el = scrollerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => checkScroll());
+    ro.observe(el);
+    if (el.firstElementChild) {
+      ro.observe(el.firstElementChild);
+    }
+    return () => ro.disconnect();
+  }, [checkScroll]);
+
+  return (
+    <div className="relative hidden md:block">
+      <div
+        ref={scrollerRef}
+        onScroll={checkScroll}
+        className="overflow-x-auto"
+      >
+        {children}
+      </div>
+      {canScrollRight && (
+        <>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 right-0 z-20 w-10 bg-gradient-to-l from-[var(--surface)] via-[var(--surface)]/75 to-transparent"
+          />
+          <button
+            type="button"
+            aria-label={t("更多")}
+            title={t("更多")}
+            onClick={() => {
+              const el = scrollerRef.current;
+              if (!el) return;
+              el.scrollBy({
+                left: Math.max(220, Math.round(el.clientWidth * 0.55)),
+                behavior: "smooth",
+              });
+            }}
+            className="btn-secondary absolute right-2 top-2 z-30 inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--muted)] hover:text-[var(--ink)]"
+          >
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
 function renderCompareValue(
   cell: CompareCell,
   metric: CompareMetric,
@@ -175,15 +243,12 @@ function renderCompareValue(
     if (cell.minLatency === null) {
       return <span className="text-[var(--muted)]">—</span>;
     }
-    const v = Math.round(cell.minLatency);
-    const latCell = getLatencyCell(colorScales, cell.minLatency);
     return (
-      <span
-        className="rounded-md px-1.5 py-0.5 text-xs font-semibold tabular-nums"
-        style={{ backgroundColor: latCell.bg, color: latCell.fg }}
-      >
-        {v} ms
-      </span>
+      <LatencyBadge
+        ms={cell.minLatency}
+        compact
+        colorScales={colorScales}
+      />
     );
   }
 
@@ -191,21 +256,17 @@ function renderCompareValue(
     if (cell.maxDownload === null) {
       return <span className="text-[var(--muted)]">—</span>;
     }
-    const spdCell = getSpeedCell(colorScales, cell.maxDownload);
     return (
       <span className="inline-flex items-center gap-1.5 tabular-nums">
-        <span
-          className="rounded-md px-1.5 py-0.5 text-xs font-semibold"
-          style={{
-            backgroundColor: spdCell.bg,
-            color: spdCell.fg,
-          }}
-        >
-          {formatSpeedCompact(cell.maxDownload, speedUnit)}
-        </span>
+        <SpeedHeatBadge
+          mbps={cell.maxDownload}
+          speedUnit={speedUnit}
+          compact
+          colorScales={colorScales}
+        />
         {cell.peakDownload !== null &&
           cell.peakDownload > cell.maxDownload * 1.05 && (
-            <span className="text-[10.5px] text-[var(--muted)]">
+            <span className="text-[11px] text-[var(--muted)]">
               ↑{formatSpeedCompact(cell.peakDownload, speedUnit)}
             </span>
           )}
@@ -217,21 +278,17 @@ function renderCompareValue(
     if (cell.maxUpload === null) {
       return <span className="text-[var(--muted)]">—</span>;
     }
-    const spdCell = getSpeedCell(colorScales, cell.maxUpload);
     return (
       <span className="inline-flex items-center gap-1.5 tabular-nums">
-        <span
-          className="rounded-md px-1.5 py-0.5 text-xs font-semibold"
-          style={{
-            backgroundColor: spdCell.bg,
-            color: spdCell.fg,
-          }}
-        >
-          {formatSpeedCompact(cell.maxUpload, speedUnit)}
-        </span>
+        <SpeedHeatBadge
+          mbps={cell.maxUpload}
+          speedUnit={speedUnit}
+          compact
+          colorScales={colorScales}
+        />
         {cell.peakUpload !== null &&
           cell.peakUpload > cell.maxUpload * 1.05 && (
-            <span className="text-[10.5px] text-[var(--muted)]">
+            <span className="text-[11px] text-[var(--muted)]">
               ↑{formatSpeedCompact(cell.peakUpload, speedUnit)}
             </span>
           )}
@@ -276,112 +333,6 @@ function renderCompareValue(
       <span className="font-medium text-[var(--ink)]">
         {parts.length > 0 ? parts.join(" · ") : statusLabel(cell.status)}
       </span>
-    </span>
-  );
-}
-
-const UNLOCK_BADGE_TONE: Record<Tone, string> = {
-  ok: "bg-[var(--ok-soft)] text-[var(--ok)]",
-  warn: "bg-[var(--warn-soft)] text-[var(--warn)]",
-  bad: "bg-[var(--bad-soft)] text-[var(--bad)]",
-  info: "bg-[var(--info-soft)] text-[var(--info)]",
-  neutral: "bg-[var(--surface-2)]/75 text-[var(--muted)]",
-};
-
-const UNLOCK_DOT_TONE: Record<Tone, string> = {
-  ok: "bg-[var(--ok)]",
-  warn: "bg-[var(--warn)]",
-  bad: "bg-[var(--bad)]",
-  info: "bg-[var(--info)]",
-  neutral: "bg-[var(--muted)]",
-};
-
-function UnlockBadgeChip({
-  label,
-  measurement,
-  colorScales,
-}: {
-  label: string;
-  measurement?: Measurement | null;
-  colorScales: ResolvedColorScales;
-}) {
-  const cell = formatMetricCell(measurement);
-  const titleText = [label, cell.text, cell.sub || readableReason(measurement)]
-    .filter(Boolean)
-    .join(" · ");
-  const region = measurement?.service_region;
-  const suffix =
-    measurement?.status === "success"
-      ? region || ""
-      : measurement?.status === "partial"
-        ? region
-          ? `${measurement.partial_label || t("部分")}·${region}`
-          : measurement.partial_label || t("部分")
-        : cell.text;
-
-  const flagCode = parseFlagCode(region);
-  const chrome = colorScales.chrome;
-  const isDNSUnlock =
-    measurement?.kind === "service" &&
-    measurement.status === "success" &&
-    measurement.unlock_relation === "cross_region";
-  const isServiceRestricted =
-    measurement?.kind === "service" && measurement.status === "restricted";
-
-  const customPillStyle = isDNSUnlock
-    ? {
-        backgroundColor: chrome.dnsBg,
-        color: chrome.dnsFg,
-      }
-    : isServiceRestricted
-      ? {
-          backgroundColor: chrome.restrictedBg,
-          color: chrome.restrictedFg,
-        }
-      : undefined;
-  const customDotColor = isDNSUnlock
-    ? chrome.accent2
-    : isServiceRestricted
-      ? chrome.restricted
-      : undefined;
-
-  return (
-    <span
-      title={titleText}
-      className={`inline-flex max-w-full items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium leading-tight ${
-        customPillStyle ? "" : UNLOCK_BADGE_TONE[cell.tone]
-      }`}
-      style={customPillStyle}
-    >
-      <span
-        aria-hidden="true"
-        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-          customDotColor ? "" : UNLOCK_DOT_TONE[cell.tone]
-        }`}
-        style={customDotColor ? { backgroundColor: customDotColor } : undefined}
-      />
-      <span className="truncate font-semibold">{label}</span>
-      {flagCode && <FlagSprite code={flagCode} size="xs" />}
-      {suffix && (
-        <span className="shrink-0 opacity-85">{suffix}</span>
-      )}
-      {cell.badge && (
-        <span
-          className={`rounded-full px-1 font-mono text-[9px] font-bold ${
-            isDNSUnlock ? "" : "bg-[var(--surface)]/80"
-          }`}
-          style={
-            isDNSUnlock
-              ? {
-                  backgroundColor: `color-mix(in srgb, ${chrome.dnsBorder} 35%, ${chrome.dnsBg})`,
-                  color: chrome.dnsFg,
-                }
-              : undefined
-          }
-        >
-          {cell.badge}
-        </span>
-      )}
     </span>
   );
 }
@@ -799,12 +750,36 @@ export function NodeResultsTable({
     });
   }, [isCompare, rows, desktopColumns, itemMaxPeaks, speedUnit, effectiveColorScales]);
 
-  const sortSelectValue =
-    sortCol.startsWith("item:") ||
-    sortCol.startsWith("item_peak:") ||
-    sortCol === "protocol"
-      ? "original"
-      : sortCol;
+  const sortOptions = useMemo(() => {
+    const base = [
+      { value: "original", label: t("原始顺序") },
+      { value: "latency", label: t("延迟最低") },
+      { value: "download", label: t("下载均速最快") },
+      { value: "download_peak", label: t("下载峰值最快") },
+      { value: "upload", label: t("上传均速最快") },
+      { value: "upload_peak", label: t("上传峰值最快") },
+      { value: "unlocks", label: t("解锁最多") },
+      { value: "name", label: t("名称排序") },
+    ];
+    if (sortCol === "protocol") {
+      return [...base, { value: "protocol", label: t("协议") }];
+    }
+    if (sortCol.startsWith("item:")) {
+      const id = sortCol.slice(5);
+      const baseLabel = itemLabels.get(id) || id;
+      const colLabel = isBandwidthItemId(id)
+        ? bandwidthSubColumnLabels(id, baseLabel).avg
+        : baseLabel;
+      return [...base, { value: sortCol, label: colLabel }];
+    }
+    if (sortCol.startsWith("item_peak:")) {
+      const id = sortCol.slice(10);
+      const baseLabel = itemLabels.get(id) || id;
+      const colLabel = bandwidthSubColumnLabels(id, baseLabel).max;
+      return [...base, { value: sortCol, label: colLabel }];
+    }
+    return base;
+  }, [sortCol, itemLabels]);
 
   return (
     <Card noPadding>
@@ -860,24 +835,15 @@ export function NodeResultsTable({
 
           <Select
             ariaLabel={t("排序方式")}
-            value={sortSelectValue}
+            value={sortCol}
             onChange={(next) => {
               onSortColChange(next);
               onSortDirChange?.(defaultSortDirForColumn(next));
             }}
             align="right"
             minMenuWidth={152}
-            className="w-auto min-w-[116px] py-1.5 text-xs"
-            options={[
-              { value: "original", label: t("原始顺序") },
-              { value: "latency", label: t("延迟最低") },
-              { value: "download", label: t("下载均速最快") },
-              { value: "download_peak", label: t("下载峰值最快") },
-              { value: "upload", label: t("上传均速最快") },
-              { value: "upload_peak", label: t("上传峰值最快") },
-              { value: "unlocks", label: t("解锁最多") },
-              { value: "name", label: t("名称排序") },
-            ]}
+            className="w-auto min-w-[120px] py-1.5 text-xs"
+            options={sortOptions}
           />
 
           {!isCompare && selectedItems.length > 0 && (
@@ -896,7 +862,7 @@ export function NodeResultsTable({
                       : t("显示列")}
                   </span>
                   {hiddenCols.length > 0 && (
-                    <span className="rounded-full bg-[var(--brand-soft)] px-1.5 text-[10px] font-semibold text-[var(--brand-ink)] tabular-nums">
+                    <span className="rounded-md bg-[var(--brand-soft)] px-1.5 text-[10px] font-semibold text-[var(--brand-ink)] tabular-nums">
                       -{hiddenCols.length}
                     </span>
                   )}
@@ -1005,7 +971,7 @@ export function NodeResultsTable({
                           </div>
                           <div className="flex shrink-0 items-center gap-1.5">
                             {showProtocolCol && row.protocol && (
-                              <span className="rounded-full border border-[var(--line)] bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[10px] font-medium uppercase text-[var(--muted)]">
+                              <span className="rounded-md border border-[var(--line)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase text-[var(--muted)]">
                                 {row.protocol}
                               </span>
                             )}
@@ -1022,7 +988,7 @@ export function NodeResultsTable({
                               return (
                                 <div
                                   key={itemId}
-                                  className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-2.5 py-2"
+                                  className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/40 px-2.5 py-2"
                                 >
                                   <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5">
                                     <span className="text-[11px] font-semibold text-[var(--muted)]">
@@ -1093,7 +1059,7 @@ export function NodeResultsTable({
                           <div
                             className={
                               scalarItems.length === 1
-                                ? "flex items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 px-3 py-2 text-xs"
+                                ? "flex items-center justify-between gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/35 px-3 py-2 text-xs"
                                 : "grid grid-cols-2 gap-2 text-xs"
                             }
                           >
@@ -1127,7 +1093,7 @@ export function NodeResultsTable({
                               return (
                                 <div
                                   key={itemId}
-                                  className="flex min-w-0 flex-col gap-1 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 px-2.5 py-2 [&:last-child:nth-child(odd)]:col-span-2 [&:last-child:nth-child(odd)]:flex-row [&:last-child:nth-child(odd)]:items-center [&:last-child:nth-child(odd)]:justify-between"
+                                  className="flex min-w-0 flex-col gap-1 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/35 px-2.5 py-2 [&:last-child:nth-child(odd)]:col-span-2 [&:last-child:nth-child(odd)]:flex-row [&:last-child:nth-child(odd)]:items-center [&:last-child:nth-child(odd)]:justify-between"
                                 >
                                   <span className="truncate text-[10.5px] font-medium text-[var(--muted)]">
                                     {itemLabels.get(itemId) || itemId}
@@ -1155,7 +1121,7 @@ export function NodeResultsTable({
                         )}
 
                         {routeItems.length > 0 && (
-                          <div className="divide-y divide-[var(--line)]/60 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 text-xs">
+                          <div className="divide-y divide-[var(--line)]/60 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/35 text-xs">
                             {routeItems.map((itemId) => {
                               const meas = row.measurements.get(itemId);
                               const shortLabel =
@@ -1210,7 +1176,7 @@ export function NodeResultsTable({
                                   return (
                                     <span
                                       key={itemId}
-                                      className="inline-flex items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--surface-2)]/60 px-2 py-0.5 text-[11px] text-[var(--muted)]"
+                                      className="inline-flex items-center gap-1 rounded-md border border-[var(--line)] bg-[var(--surface-2)]/60 px-2 py-0.5 text-[11px] text-[var(--muted)]"
                                     >
                                       {row.inProgress && (
                                         <Loader2 className="h-2.5 w-2.5 animate-spin text-[var(--brand)]" />
@@ -1220,10 +1186,11 @@ export function NodeResultsTable({
                                   );
                                 }
                                 return (
-                                  <UnlockBadgeChip
+                                  <ServiceMetricBadge
                                     key={itemId}
                                     label={label}
                                     measurement={meas}
+                                    compact
                                     colorScales={effectiveColorScales}
                                   />
                                 );
@@ -1237,7 +1204,7 @@ export function NodeResultsTable({
                 </div>
 
                 {/* Desktop borderless precision table with clickable sortable headers */}
-                <div className="hidden overflow-x-auto md:block">
+                <HorizontalScrollTable>
                   <table className="w-full border-collapse text-left text-[13px]">
                     <thead>
                       <tr className="border-b border-[var(--line)] bg-[var(--surface-2)]/55 text-xs font-semibold tracking-wide text-[var(--muted)]">
@@ -1331,7 +1298,7 @@ export function NodeResultsTable({
                           </td>
                           {showProtocolCol && (
                             <td className="whitespace-nowrap px-3 py-3 font-mono text-[11px] uppercase text-[var(--muted)]">
-                              <span className="rounded-full border border-[var(--line)] bg-[var(--surface-2)]/70 px-2 py-0.5 text-[10px]">
+                              <span className="rounded-md border border-[var(--line)] bg-[var(--surface-2)]/70 px-1.5 py-0.5 text-[10.5px]">
                                 {row.protocol || "—"}
                               </span>
                             </td>
@@ -1511,7 +1478,7 @@ export function NodeResultsTable({
                       </tfoot>
                     )}
                   </table>
-                </div>
+                </HorizontalScrollTable>
               </>
             )
           }
@@ -1588,7 +1555,7 @@ export function NodeResultsTable({
                                   {bName}
                                 </span>
                                 {cell?.isBest && (
-                                  <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-[var(--ok-soft)] px-1.5 py-px text-[10px] font-semibold text-[var(--ok)]">
+                                  <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-[var(--ok-soft)] px-1.5 py-px text-[10px] font-semibold text-[var(--ok)]">
                                     <Award className="h-2.5 w-2.5" />
                                     {t("最优")}
                                   </span>
@@ -1615,11 +1582,11 @@ export function NodeResultsTable({
                   ))}
                 </div>
 
-                <div className="hidden overflow-x-auto md:block">
+                <HorizontalScrollTable>
                   <table className="w-full border-collapse text-left text-[13px]">
                     <thead>
                       <tr className="border-b border-[var(--line)] bg-[var(--surface-2)]/55 text-xs font-semibold tracking-wide text-[var(--muted)]">
-                        <th className="sticky left-0 z-10 min-w-[160px] max-w-[240px] border-r border-[var(--line)] bg-[var(--surface)] px-4 py-2.5">
+                        <th className="sticky-col-shadow sticky left-0 z-10 min-w-[160px] max-w-[240px] border-r border-[var(--line)] bg-[var(--surface)] px-4 py-2.5">
                           <button
                             type="button"
                             onClick={() => handleHeaderSort("name")}
@@ -1715,7 +1682,7 @@ export function NodeResultsTable({
                       ))}
                     </tbody>
                   </table>
-                </div>
+                </HorizontalScrollTable>
               </>
             )
           }

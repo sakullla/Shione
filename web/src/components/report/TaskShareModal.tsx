@@ -159,7 +159,7 @@ export function TaskShareModal({
             type="button"
             disabled={creating || loading}
             onClick={createShare}
-            className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+            className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
           >
             {creating ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />

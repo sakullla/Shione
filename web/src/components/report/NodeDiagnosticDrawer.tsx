@@ -14,10 +14,11 @@ import {
 } from "lucide-react";
 import { t } from "@/i18n";
 import { FlagSprite, FlagText } from "@/components/FlagText";
-import { Badge, Drawer } from "@/components/ui";
+import { Badge, Drawer, SegmentedControl } from "@/components/ui";
 import {
   LatencyBadge,
   LossBadge,
+  ServiceMetricBadge,
   SpeedHeatBadge,
 } from "@/components/NodeMetricBadges";
 import { SpeedChart } from "@/components/SpeedChart";
@@ -151,13 +152,13 @@ export function NodeDiagnosticDrawer({
     return null;
   }, [row]);
 
-  // Extract streaming & AI unlock items for a scannable top badge matrix
+  // Extract streaming & AI unlock items (including queued/in-progress) for a single unified top badge matrix
   const unlockItems = useMemo(() => {
     if (!row) return [];
-    const list: { id: string; label: string; m: Measurement }[] = [];
+    const list: { id: string; label: string; m?: Measurement }[] = [];
     for (const id of selectedItems) {
       const m = row.measurements.get(id);
-      if (m && (m.kind === "service" || id.startsWith("service."))) {
+      if (m?.kind === "service" || id.startsWith("service.")) {
         list.push({ id, label: itemLabels.get(id) || id, m });
       }
     }
@@ -174,7 +175,33 @@ export function NodeDiagnosticDrawer({
   const route = row?.measurements.get("diagnostics.route");
   const hasRoute = Boolean(route?.diagnostic);
   const partialRoute = route?.status === "partial" || (route?.status === "success" && !row?.healthy && hasRoute);
-  const detailItems = hasRoute ? selectedItems.filter(id => id !== "diagnostics.route") : selectedItems;
+
+  // Deduplicate items already presented in dedicated top sections (route report, IP risk profile, unlock matrix)
+  const unlockIdSet = useMemo(() => new Set(unlockItems.map((u) => u.id)), [unlockItems]);
+  const detailItems = useMemo(
+    () =>
+      selectedItems.filter((id) => {
+        if (hasRoute && id === "diagnostics.route") return false;
+        if (ipQualityMeas && id === ipQualityMeas.item_id) return false;
+        if (unlockIdSet.has(id)) return false;
+        return true;
+      }),
+    [selectedItems, hasRoute, ipQualityMeas, unlockIdSet]
+  );
+
+  const unlockIssueNotes = useMemo(() => {
+    const notes: { id: string; label: string; owner: string; reason: string; raw?: string }[] = [];
+    for (const { id, label, m } of unlockItems) {
+      if (!m) continue;
+      const reason = readableReason(m);
+      const owner = failureOwnerLabel(m.failure_owner);
+      const raw = m.message && m.message !== reason ? m.message : undefined;
+      if (reason || owner || raw) {
+        notes.push({ id, label, owner, reason, raw });
+      }
+    }
+    return notes;
+  }, [unlockItems]);
   const statusTone = !row
     ? "neutral"
     : row.queued || (row.inProgress && !row.hasFailure)
@@ -289,47 +316,38 @@ export function NodeDiagnosticDrawer({
           {/* Quick multi-backend switcher & speed unit control inside drawer body */}
           {((backends.length > 1 && onSelectBackend) ||
             (onSpeedUnitChange && (downloadMeas || uploadMeas))) && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--surface-2)]/55 px-2.5 py-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               {backends.length > 1 && onSelectBackend ? (
-                <div className="flex flex-wrap items-center gap-1">
-                  <span className="px-1 text-[11px] font-medium text-[var(--muted)]">
-                    {t("测速后端")}
-                  </span>
-                  {backends.map((bid) => {
-                    const active = bid === activeBackend;
-                    return (
-                      <button
-                        key={bid}
-                        type="button"
-                        onClick={() => onSelectBackend(bid)}
-                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                          active
-                            ? "bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)]"
-                            : "text-[var(--muted)] hover:text-[var(--ink)]"
-                        }`}
-                      >
-                        {backendNames?.[bid] || bid}
-                      </button>
-                    );
-                  })}
+                <div className="max-w-full overflow-x-auto">
+                  <SegmentedControl<string>
+                    size="sm"
+                    ariaLabel={t("切换测速后端")}
+                    value={activeBackend}
+                    onChange={onSelectBackend}
+                    options={backends.map((bid) => ({
+                      value: bid,
+                      label: backendNames?.[bid] || bid,
+                    }))}
+                  />
                 </div>
               ) : (
-                <span className="text-[11px] text-[var(--muted)]">
+                <span className="text-xs font-medium text-[var(--muted)]">
                   {activeBackend && backends.length > 1
                     ? backendNames?.[activeBackend] || activeBackend
                     : t("速度单位")}
                 </span>
               )}
               {onSpeedUnitChange && (downloadMeas || uploadMeas) && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onSpeedUnitChange(speedUnit === "MB/s" ? "Mbps" : "MB/s")
-                  }
-                  className="rounded-md bg-[var(--surface)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--brand-ink)] shadow-[var(--shadow-xs)]"
-                >
-                  {speedUnit}
-                </button>
+                <SegmentedControl<SpeedUnit>
+                  size="sm"
+                  ariaLabel={t("速度单位")}
+                  value={speedUnit}
+                  onChange={onSpeedUnitChange}
+                  options={[
+                    { value: "MB/s", label: "MB/s" },
+                    { value: "Mbps", label: "Mbps" },
+                  ]}
+                />
               )}
             </div>
           )}
@@ -345,7 +363,7 @@ export function NodeDiagnosticDrawer({
           />
           {/* Entry -> Exit Network Attribution Card */}
           {(row.entrances.some(net => formatNetworkSummary(net, lang).label !== "—") || (exitSummary && exitSummary.label !== "—")) && (
-            <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-4">
+            <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-3.5 sm:p-4">
               <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
                 <Globe className="h-3.5 w-3.5 text-[var(--brand)]" />
                 <span>{t("入口与出口归属")}</span>
@@ -434,45 +452,81 @@ export function NodeDiagnosticDrawer({
             colorScales={colorScales}
           />
 
-          {/* IP Risk Quick Profile Card (if available) */}
-          {ipQualityMeas?.ip_quality && (
-            <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-4">
-              <div className="mb-2.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
-                <ShieldCheck className="h-3.5 w-3.5 text-[var(--brand)]" />
-                <span>{t("IP 风险画像")}</span>
+          {/* IP Risk Quick Profile Card (single authoritative risk section) */}
+          {ipQualityMeas?.ip_quality && (() => {
+            const iqReason = readableReason(ipQualityMeas);
+            const iqOwner = failureOwnerLabel(ipQualityMeas.failure_owner);
+            const iqRaw =
+              ipQualityMeas.message && ipQualityMeas.message !== iqReason
+                ? ipQualityMeas.message
+                : "";
+            return (
+              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-3.5 sm:p-4">
+                <div className="mb-2.5 flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <ShieldCheck className="h-3.5 w-3.5 text-[var(--brand)]" />
+                    <span>{t("IP 风险画像")}</span>
+                  </span>
+                  <ServiceMetricBadge
+                    measurement={ipQualityMeas}
+                    compact
+                    colorScales={colorScales}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {typeof ipQualityMeas.ip_quality.score === "number" && (
+                    <Badge tone={formatMetricCell(ipQualityMeas).tone}>
+                      {t("风险分")} {Math.round(ipQualityMeas.ip_quality.score)}/100
+                    </Badge>
+                  )}
+                  {ipQualityMeas.ip_quality.ip_type && (
+                    <Badge tone="neutral">
+                      {formatIPType(ipQualityMeas.ip_quality.ip_type)}
+                    </Badge>
+                  )}
+                  {ipQualityMeas.ip_quality.native === true && (
+                    <Badge tone="ok">{t("原生 IP")}</Badge>
+                  )}
+                  {ipQualityMeas.ip_quality.native === false && (
+                    <Badge tone="warn">{t("广播 IP")}</Badge>
+                  )}
+                  {ipQualityMeas.ip_quality.proxy && <Badge tone="warn">Proxy</Badge>}
+                  {ipQualityMeas.ip_quality.vpn && <Badge tone="warn">VPN</Badge>}
+                  {ipQualityMeas.ip_quality.tor && <Badge tone="bad">Tor</Badge>}
+                  {(ipQualityMeas.ip_quality.tags || []).slice(0, 6).map((tag) => (
+                    <Badge key={tag} tone="neutral">
+                      {tag}
+                    </Badge>
+                  ))}
+                </div>
+                {iqOwner && (
+                  <div className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-[var(--warn)]">
+                    <AlertTriangle className="h-3 w-3" />
+                    {iqOwner}
+                  </div>
+                )}
+                {iqReason && (
+                  <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-2)]">
+                    {iqReason}
+                  </p>
+                )}
+                {iqRaw && (
+                  <details className="mt-2">
+                    <summary className="cursor-pointer text-[11px] font-medium text-[var(--muted)] hover:text-[var(--ink-2)]">
+                      {t("原始技术详情")}
+                    </summary>
+                    <pre className="mt-1.5 overflow-x-auto rounded-lg border border-[var(--line)] bg-[var(--surface)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--ink-2)]">
+                      {iqRaw}
+                    </pre>
+                  </details>
+                )}
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {typeof ipQualityMeas.ip_quality.score === "number" && (
-                  <Badge tone={formatMetricCell(ipQualityMeas).tone}>
-                    {t("风险分")} {Math.round(ipQualityMeas.ip_quality.score)}/100
-                  </Badge>
-                )}
-                {ipQualityMeas.ip_quality.ip_type && (
-                  <Badge tone="neutral">
-                    {formatIPType(ipQualityMeas.ip_quality.ip_type)}
-                  </Badge>
-                )}
-                {ipQualityMeas.ip_quality.native === true && (
-                  <Badge tone="ok">{t("原生 IP")}</Badge>
-                )}
-                {ipQualityMeas.ip_quality.native === false && (
-                  <Badge tone="warn">{t("广播 IP")}</Badge>
-                )}
-                {ipQualityMeas.ip_quality.proxy && <Badge tone="warn">Proxy</Badge>}
-                {ipQualityMeas.ip_quality.vpn && <Badge tone="warn">VPN</Badge>}
-                {ipQualityMeas.ip_quality.tor && <Badge tone="bad">Tor</Badge>}
-                {(ipQualityMeas.ip_quality.tags || []).slice(0, 6).map((tag) => (
-                  <Badge key={tag} tone="neutral">
-                    {tag}
-                  </Badge>
-                ))}
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
-          {/* Streaming & AI Unlock Matrix Card (if service probes are present) */}
+          {/* Streaming & AI Unlock Matrix Card (single authoritative unlock section using colorScales.chrome) */}
           {unlockItems.length > 0 && (
-            <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-4">
+            <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-3.5 sm:p-4">
               <div className="mb-2.5 flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
                 <span className="inline-flex items-center gap-1.5">
                   <Sparkles className="h-3.5 w-3.5 text-[var(--brand)]" />
@@ -483,21 +537,55 @@ export function NodeDiagnosticDrawer({
                 </span>
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {unlockItems.map(({ id, label, m }) => {
-                  const cell = formatMetricCell(m);
-                  return (
-                    <Badge key={id} tone={cell.tone} dot>
+                {unlockItems.map(({ id, label, m }) =>
+                  !m && (row.queued || row.inProgress) ? (
+                    <Badge key={id} tone="info">
                       <span className="font-semibold">{label}</span>
-                      <span className="opacity-85">· {cell.text}</span>
-                      {cell.badge && (
-                        <span className="rounded bg-[var(--surface)]/80 px-1 font-mono text-[9px]">
-                          {cell.badge}
-                        </span>
-                      )}
+                      <span className="opacity-80">
+                        · {row.queued ? t("排队中") : t("检测中")}
+                      </span>
                     </Badge>
-                  );
-                })}
+                  ) : (
+                    <ServiceMetricBadge
+                      key={id}
+                      label={label}
+                      measurement={m}
+                      compact
+                      colorScales={colorScales}
+                    />
+                  )
+                )}
               </div>
+              {unlockIssueNotes.length > 0 && (
+                <div className="mt-2.5 space-y-1.5 border-t border-[var(--line)] pt-2.5 text-xs">
+                  {unlockIssueNotes.map((note) => (
+                    <div key={note.id} className="space-y-1">
+                      <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[var(--ink-2)]">
+                        <span className="font-semibold text-[var(--ink)]">
+                          {note.label}
+                        </span>
+                        {note.owner && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--warn)]">
+                            <AlertTriangle className="h-3 w-3" />
+                            {note.owner}
+                          </span>
+                        )}
+                        {note.reason && <span>{note.reason}</span>}
+                      </div>
+                      {note.raw && (
+                        <details>
+                          <summary className="cursor-pointer text-[11px] font-medium text-[var(--muted)] hover:text-[var(--ink-2)]">
+                            {t("原始技术详情")}
+                          </summary>
+                          <pre className="mt-1 overflow-x-auto rounded-lg border border-[var(--line)] bg-[var(--surface)] p-2 font-mono text-[11px] leading-relaxed text-[var(--ink-2)]">
+                            {note.raw}
+                          </pre>
+                        </details>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -591,6 +679,16 @@ export function NodeDiagnosticDrawer({
                         <SpeedHeatBadge
                           mbps={rawValueToMbps(m.value, m.unit)}
                           speedUnit={speedUnit}
+                          compact
+                          colorScales={colorScales}
+                        />
+                      ) : m &&
+                        (m.kind === "service" ||
+                          m.nat_type ||
+                          m.ip_quality ||
+                          m.item_id === "network.ip_risk") ? (
+                        <ServiceMetricBadge
+                          measurement={m}
                           compact
                           colorScales={colorScales}
                         />

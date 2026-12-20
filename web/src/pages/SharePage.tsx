@@ -82,8 +82,8 @@ import {
   usePngPreview,
 } from "@/components/report";
 import {
-  AlertBanner,
   Badge,
+  Card,
   DropdownMenu,
   EmptyState,
   SegmentedControl,
@@ -744,19 +744,19 @@ export function SharePage({ token }: { token: string }) {
   ];
 
   return (
-    <div className="tide-backdrop min-h-screen bg-[var(--bg)] text-[var(--ink)]">
-      {/* Standalone Anonymous Share Chrome */}
-      <header className="sticky top-0 z-30 border-b border-[var(--line)] bg-[var(--surface)]/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+    <div className="min-h-screen bg-[var(--bg)] text-[var(--ink)]">
+      {/* Standalone Anonymous Share Chrome — aligned with Shell 52px / 1360px rhythm */}
+      <header className="nav-glass sticky top-0 z-30 border-b border-[var(--line)]">
+        <div className="mx-auto flex h-[52px] w-full max-w-[1360px] items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
           <div className="flex min-w-0 items-center gap-2.5">
             <img
               src="/assets/mark.svg"
               alt=""
-              width={28}
-              height={28}
-              className="h-7 w-7 shrink-0 rounded-xl shadow-[var(--shadow-xs)]"
+              width={24}
+              height={24}
+              className="h-6 w-6 shrink-0 rounded-md"
             />
-            <span className="truncate text-sm font-bold tracking-tight text-[var(--ink)]">
+            <span className="truncate text-sm font-semibold tracking-tight text-[var(--ink)]">
               {t("汐音")}
             </span>
             <Badge tone="brand">
@@ -767,7 +767,7 @@ export function SharePage({ token }: { token: string }) {
 
           <div className="flex shrink-0 items-center gap-1.5">
             {shareMeta?.expires_at && (
-              <span className="hidden items-center gap-1 rounded-full border border-[var(--line)] bg-[var(--surface-2)]/65 px-2.5 py-1 text-[11px] text-[var(--muted)] tabular-nums sm:inline-flex">
+              <span className="hidden items-center gap-1.5 rounded-md border border-[var(--line)] bg-[var(--surface-2)]/70 px-2.5 py-1 text-xs text-[var(--muted)] tabular-nums sm:inline-flex">
                 <Clock className="h-3 w-3" />
                 {t("有效期至")} {formatDateTime(shareMeta.expires_at)}
               </span>
@@ -776,7 +776,7 @@ export function SharePage({ token }: { token: string }) {
               type="button"
               onClick={toggleLang}
               aria-label={t("切换语言")}
-              className="btn-ghost inline-flex h-8 items-center gap-1 rounded-xl px-2.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+              className="btn-ghost inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
             >
               <Languages className="h-3.5 w-3.5" />
               <span className="uppercase">{lang}</span>
@@ -785,7 +785,7 @@ export function SharePage({ token }: { token: string }) {
               type="button"
               onClick={toggleTheme}
               aria-label={theme === "dark" ? t("切换到浅色") : t("切换到深色")}
-              className="btn-ghost inline-flex h-8 w-8 items-center justify-center rounded-xl text-[var(--muted)] hover:text-[var(--ink)]"
+              className="btn-ghost inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--ink)]"
             >
               {theme === "dark" ? (
                 <Sun className="h-4 w-4" />
@@ -797,7 +797,7 @@ export function SharePage({ token }: { token: string }) {
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl space-y-4 px-4 py-5 sm:space-y-5 sm:px-6">
+      <main className="mx-auto w-full max-w-[1360px] space-y-4 px-3 py-5 sm:space-y-5 sm:px-6">
         {loading ? (
           <Skeleton kind="report" />
         ) : error || !status ? (
@@ -813,7 +813,7 @@ export function SharePage({ token }: { token: string }) {
                 <button
                   type="button"
                   onClick={() => void loadShare()}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium"
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                   {t("重新检查")}
@@ -823,18 +823,18 @@ export function SharePage({ token }: { token: string }) {
           </div>
         ) : (
           <>
-            {/* Report Title & Read-Only Export Strip */}
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="min-w-0">
+            {/* Report Title & Read-Only Export Strip — aligned with PageHeader scale */}
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 max-w-full">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="truncate text-xl font-bold tracking-tight text-[var(--ink)]">
+                  <h1 className="break-words text-xl font-semibold tracking-tight text-[var(--ink)] sm:text-2xl">
                     {titleText}
                   </h1>
                   <Badge tone={statusTone(status.state)} dot={isActive}>
                     {statusLabel(status.state)}
                   </Badge>
                 </div>
-                <p className="mt-1 text-xs text-[var(--muted)] tabular-nums">
+                <p className="mt-1 break-words text-sm leading-relaxed text-[var(--muted)] tabular-nums">
                   {formatDateTime(status.created_at)}
                   {(result?.backends || status.backends || []).length > 0 &&
                     ` · ${(result?.backends || status.backends || [])
@@ -852,9 +852,10 @@ export function SharePage({ token }: { token: string }) {
                 <div className="flex flex-wrap items-center gap-2">
                   {viewMode !== "png" && (
                     <a
-                      aria-disabled={pendingPng} href={pendingPng ? undefined : pngUrl}
+                      aria-disabled={pendingPng}
+                      href={pendingPng ? undefined : pngUrl}
                       download={`shione-share-${cleanToken.slice(0, 8)}.png`}
-                      className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+                      className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
                     >
                       <Download className="h-3.5 w-3.5" />
                       {t("下载 PNG")}
@@ -865,7 +866,7 @@ export function SharePage({ token }: { token: string }) {
                       ariaLabel={t("更多操作")}
                       align="right"
                       minWidth={172}
-                      triggerClassName="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
+                      triggerClassName="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium"
                       trigger={
                         <>
                           <MoreHorizontal className="h-4 w-4" />
@@ -937,7 +938,6 @@ export function SharePage({ token }: { token: string }) {
                 isActive={isActive}
                 pending={!result && isActive}
                 speedUnit={speedUnit}
-                onSpeedUnitChange={handleSpeedUnitChange}
                 colorScales={colorScales}
               />
             )}
@@ -955,27 +955,23 @@ export function SharePage({ token }: { token: string }) {
 
               {(viewMode === "table" || viewMode === "topology") &&
                 (result?.backends?.length || 0) > 1 && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {result!.backends.map((bid) => (
-                      <button
-                        key={bid}
-                        type="button"
-                        onClick={() => setActiveBackendTab(bid)}
-                        className={`rounded-full border px-3 py-1 text-xs font-medium transition-all ${
-                          activeBackend === bid
-                            ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] shadow-[var(--shadow-xs)]"
-                            : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
-                        }`}
-                      >
-                        {result!.backend_names?.[bid] || bid}
-                      </button>
-                    ))}
+                  <div className="max-w-full overflow-x-auto">
+                    <SegmentedControl<string>
+                      size="sm"
+                      ariaLabel={t("切换测速后端")}
+                      value={activeBackend}
+                      onChange={setActiveBackendTab}
+                      options={result!.backends.map((bid) => ({
+                        value: bid,
+                        label: result!.backend_names?.[bid] || bid,
+                      }))}
+                    />
                   </div>
                 )}
             </div>
 
             {viewMode === "diagnostic" && isDiagnosticTask && (!result || rows.length === 0) && (
-              <div className="diag-canvas flex items-center justify-center gap-2 rounded-2xl px-4 py-10 text-xs text-[var(--muted)]">
+              <div className="card-surface flex items-center justify-center gap-2 rounded-xl px-4 py-10 text-xs text-[var(--muted)]">
                 {isActive ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin text-[var(--brand)]" />
@@ -985,6 +981,34 @@ export function SharePage({ token }: { token: string }) {
                   <span>{t("暂无可展示的诊断结果。")}</span>
                 )}
               </div>
+            )}
+
+            {viewMode !== "png" && viewMode !== "diagnostic" && !result && (
+              <Card>
+                <div
+                  className="space-y-3"
+                  aria-busy="true"
+                  aria-label={t("正在加载节点明细…")}
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="skeleton-box h-8 w-52 rounded-lg" />
+                    <div className="skeleton-box h-8 w-36 rounded-lg" />
+                  </div>
+                  <div className="space-y-2 pt-1">
+                    {[0, 1, 2, 3, 4].map((idx) => (
+                      <div key={idx} className="skeleton-box h-10 w-full rounded-lg" />
+                    ))}
+                  </div>
+                </div>
+              </Card>
+            )}
+
+            {viewMode !== "png" && viewMode !== "diagnostic" && result && rows.length === 0 && (
+              <EmptyState
+                icon={<TableIcon className="h-5 w-5" />}
+                title={t("暂无节点明细")}
+                description={t("本次任务未产生可展示的节点检测结果。")}
+              />
             )}
 
             {viewMode === "diagnostic" &&

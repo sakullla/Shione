@@ -322,7 +322,7 @@ export function PngStudioPanel({
           <span className="inline-flex items-center gap-1.5">
             <span>{t("进阶自定义")}</span>
             {advancedCustomizedCount > 0 && (
-              <span className="rounded-full bg-[var(--brand-soft)] px-1.5 py-px text-[10px] font-semibold text-[var(--brand-ink)] tabular-nums">
+              <span className="rounded-md bg-[var(--brand-soft)] px-1.5 py-px text-[10px] font-semibold text-[var(--brand-ink)] tabular-nums">
                 {advancedCustomizedCount}
               </span>
             )}
@@ -335,7 +335,7 @@ export function PngStudioPanel({
         </button>
 
         {advancedOpen && (
-          <div className="mt-3 space-y-3.5 rounded-xl bg-[var(--surface-2)]/40 p-3">
+          <div className="mt-3 space-y-3.5 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/45 p-3">
             <div className="grid grid-cols-2 gap-2.5">
               <label className="space-y-1 font-medium text-[var(--ink-2)]">
                 <span>{t("清晰度")}</span>
@@ -550,18 +550,23 @@ export function PngStudioPanel({
   );
 
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[324px_minmax(0,1fr)]">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[340px_minmax(0,1fr)] lg:items-start">
       {/* Preview canvas: first on mobile, right on desktop */}
       <Card
         className="order-1 lg:order-2"
         title={t("PNG 报告预览")}
+        subtitle={t(
+          "导出当前页 · 第 {0} / {1} 页 · 不应用列表筛选",
+          pngPage,
+          totalPngPages
+        )}
         actions={
           <>
             <button
               type="button"
               disabled={copyingPng || pngError || pngLoading}
               onClick={onCopyPng}
-              className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
+              className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
             >
               {copyingPng ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -574,7 +579,7 @@ export function PngStudioPanel({
               aria-disabled={pngLoading || pngError}
               href={pngLoading || pngError ? undefined : pngUrl}
               download={downloadName}
-              className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold"
+              className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold"
             >
               <Download className="h-3.5 w-3.5" />
               <span>{t("下载 PNG")}</span>
@@ -584,7 +589,7 @@ export function PngStudioPanel({
               aria-label={t("全屏查看")}
               disabled={pngLoading || pngError || (previewSrc !== undefined && !previewSrc)}
               onClick={pngLoading || pngError ? undefined : onOpenLightbox}
-              className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
+              className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
             >
               <Maximize2 className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">{t("全屏查看")}</span>
@@ -592,19 +597,29 @@ export function PngStudioPanel({
           </>
         }
       >
-        <p className="mb-3 text-xs text-[var(--muted)]" role="status">
-          {t("导出当前页 · 第 {0} / {1} 页 · 不应用列表筛选", pngPage, totalPngPages)}
-        </p>
-        <div className="relative flex min-h-[320px] items-center justify-center overflow-auto rounded-2xl border border-[var(--line-strong)] bg-[var(--surface-2)]/60 p-4 sm:p-5">
+        <div
+          className="relative flex min-h-[340px] items-center justify-center overflow-auto rounded-xl border border-[var(--line-strong)] bg-[var(--surface-2)]/70 p-4 sm:p-6"
+          style={{
+            backgroundImage:
+              "radial-gradient(color-mix(in srgb, var(--line-strong) 85%, transparent) 1px, transparent 1px)",
+            backgroundSize: "16px 16px",
+          }}
+        >
           {/* Smooth non-flickering loading indicator: keep prior frame visible while updating */}
           {pngLoading && !pngError && (
             hasLoadedFrame ? (
-              <div className="pointer-events-none absolute top-3 right-3 z-20 inline-flex items-center gap-1.5 rounded-full border border-[var(--line-strong)] bg-[var(--surface-elevated)]/95 px-3 py-1 text-[11px] font-medium text-[var(--ink-2)] shadow-[var(--shadow-sm)] backdrop-blur-sm">
+              <div
+                role="status"
+                className="pointer-events-none absolute right-3 top-3 z-20 inline-flex items-center gap-1.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-elevated)]/95 px-2.5 py-1 text-xs font-medium text-[var(--ink-2)] shadow-[var(--shadow-sm)] backdrop-blur-sm"
+              >
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--brand)]" />
                 <span>{t("正在更新预览…")}</span>
               </div>
             ) : (
-              <div className="absolute inset-0 z-10 flex items-center justify-center gap-2 bg-[var(--surface)]/75 text-xs font-medium text-[var(--ink-2)] backdrop-blur-[2px]">
+              <div
+                role="status"
+                className="absolute inset-0 z-10 flex items-center justify-center gap-2 bg-[var(--surface)]/75 text-xs font-medium text-[var(--ink-2)] backdrop-blur-[2px]"
+              >
                 <Loader2 className="h-5 w-5 animate-spin text-[var(--brand)]" />
                 <span>{t("正在渲染报告图…")}</span>
               </div>
@@ -648,7 +663,7 @@ export function PngStudioPanel({
                 alt={title}
                 onLoad={onImageLoad}
                 onError={onImageError}
-                className={`max-w-full cursor-zoom-in rounded-lg shadow-[var(--shadow-sm)] transition-opacity duration-200 ${
+                className={`max-w-full cursor-zoom-in rounded-lg border border-[var(--line)] shadow-[var(--shadow-md)] transition-opacity duration-200 ${
                   pngLoading ? "opacity-75" : "opacity-100"
                 }`}
                 onClick={pngLoading || pngError ? undefined : onOpenLightbox}
@@ -660,7 +675,7 @@ export function PngStudioPanel({
               alt={title}
               onLoad={onImageLoad}
               onError={onImageError}
-              className={`max-w-full cursor-zoom-in rounded-lg shadow-[var(--shadow-sm)] transition-opacity duration-200 ${
+              className={`max-w-full cursor-zoom-in rounded-lg border border-[var(--line)] shadow-[var(--shadow-md)] transition-opacity duration-200 ${
                 pngLoading ? "opacity-75" : "opacity-100"
               }`}
               onClick={pngLoading || pngError ? undefined : onOpenLightbox}
@@ -669,12 +684,12 @@ export function PngStudioPanel({
         </div>
 
         {totalPngPages > 1 && onPngPageChange && (
-          <div className="mt-3.5 flex items-center justify-between gap-2 rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/45 px-4 py-2.5 text-xs">
+          <div className="mt-3.5 flex items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 px-3.5 py-2 text-xs">
             <button
               type="button"
               disabled={pngPage <= 1}
               onClick={() => onPngPageChange(Math.max(1, pngPage - 1))}
-              className="btn-secondary inline-flex items-center gap-1 rounded-xl px-3 py-1 font-medium disabled:opacity-40"
+              className="btn-secondary inline-flex items-center gap-1 rounded-lg px-3 py-1 font-medium disabled:opacity-40"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
               {t("上一页")}
@@ -688,7 +703,7 @@ export function PngStudioPanel({
               onClick={() =>
                 onPngPageChange(Math.min(totalPngPages, pngPage + 1))
               }
-              className="btn-secondary inline-flex items-center gap-1 rounded-xl px-3 py-1 font-medium disabled:opacity-40"
+              className="btn-secondary inline-flex items-center gap-1 rounded-lg px-3 py-1 font-medium disabled:opacity-40"
             >
               {t("下一页")}
               <ChevronRight className="h-3.5 w-3.5" />
@@ -697,14 +712,14 @@ export function PngStudioPanel({
         )}
       </Card>
 
-      {/* Appearance customizer: collapsible on mobile, left panel on desktop */}
-      <div className="order-2 lg:order-1">
+      {/* Appearance customizer: collapsible on mobile, left sticky panel on desktop */}
+      <div className="order-2 lg:sticky lg:top-[68px] lg:order-1">
         <div className="lg:hidden">
           <button
             type="button"
             aria-expanded={mobileControlsOpen}
             onClick={() => setMobileControlsOpen((v) => !v)}
-            className="card-surface flex w-full items-center justify-between gap-2 rounded-2xl px-4 py-3.5 text-left text-xs font-semibold text-[var(--ink)]"
+            className="card-surface flex w-full items-center justify-between gap-2 rounded-xl px-4 py-3 text-left text-xs font-semibold text-[var(--ink)]"
           >
             <span className="inline-flex items-center gap-2">
               <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--brand)]" />
@@ -723,6 +738,7 @@ export function PngStudioPanel({
 
         <div className="hidden lg:block">
           <Card
+            className="max-h-[calc(100vh-88px)] overflow-y-auto"
             title={t("外观自定义")}
             subtitle={
               onSavePrefs

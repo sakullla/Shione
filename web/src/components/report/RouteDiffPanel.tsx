@@ -11,7 +11,7 @@ import {
   Route,
 } from "lucide-react";
 import { FlagSprite, FlagText } from "@/components/FlagText";
-import { AlertBanner, Badge } from "@/components/ui";
+import { AlertBanner, Badge, SegmentedControl } from "@/components/ui";
 import { t } from "@/i18n";
 import {
   buildRouteDiff,
@@ -378,7 +378,7 @@ function SegmentDiffSection({
   if (!diff.comparable) {
     const isMissing = diff.reason === "missing_segment";
     return (
-      <div className="diag-card rounded-2xl p-4 sm:p-5">
+      <div className="diag-card rounded-xl p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex h-7 w-7 items-center justify-center rounded-xl bg-[var(--warn-soft)] text-[var(--warn)]">
@@ -462,7 +462,7 @@ function SegmentDiffSection({
     : diff.rows;
 
   return (
-    <div className="diag-card overflow-hidden rounded-2xl">
+    <div className="diag-card overflow-hidden rounded-xl">
       {/* Segment Header & Condition Verification */}
       <div className="border-b border-[var(--line)] bg-[var(--diag-surface-subtle)]/70 px-4 py-3.5 sm:px-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -598,7 +598,7 @@ function SegmentDiffSection({
             <button
               type="button"
               onClick={onShowAllHops}
-              className="btn-secondary rounded-xl px-3 py-1.5 text-xs font-medium"
+              className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium"
             >
               {t("显示全部 {0} 跳", diff.totalHops)}
             </button>
@@ -826,27 +826,19 @@ export function RouteDiffPanel({
 
         <div className="flex flex-wrap items-center gap-2">
           {sideDiffs.length > 1 && (
-            <div className="diag-pill-group" role="group" aria-label={t("分段筛选")}>
-              <button
-                type="button"
-                className="diag-pill"
-                data-active={activeSideFilter === "all"}
-                onClick={() => setSideFilter("all")}
-              >
-                {t("全部段")}
-              </button>
-              {sideDiffs.map((s) => (
-                <button
-                  key={s.side}
-                  type="button"
-                  className="diag-pill"
-                  data-active={activeSideFilter === s.side}
-                  onClick={() => setSideFilter(s.side)}
-                >
-                  {t(s.side === "entry" ? "入口线路" : "出口线路")}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl<"all" | Segment["side"]>
+              size="sm"
+              ariaLabel={t("分段筛选")}
+              value={activeSideFilter}
+              onChange={setSideFilter}
+              options={[
+                { value: "all", label: t("全部段") },
+                ...sideDiffs.map((s) => ({
+                  value: s.side,
+                  label: t(s.side === "entry" ? "入口线路" : "出口线路"),
+                })),
+              ]}
+            />
           )}
 
           {hasComparable && (
@@ -854,7 +846,7 @@ export function RouteDiffPanel({
               type="button"
               aria-pressed={onlyChangedHops}
               onClick={() => setOnlyChangedHops((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
                 onlyChangedHops
                   ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
                   : "border-[var(--line-strong)] bg-[var(--diag-surface)] text-[var(--ink-2)] hover:text-[var(--ink)]"
@@ -862,7 +854,7 @@ export function RouteDiffPanel({
             >
               <Filter className="h-3.5 w-3.5" />
               <span>{t("仅看变化跳")}</span>
-              <span className="rounded-full bg-[var(--surface-2)] px-1.5 py-px font-mono text-[10.5px] tabular-nums">
+              <span className="rounded-md bg-[var(--surface-2)] px-1.5 py-px font-mono text-[10.5px] tabular-nums">
                 {totalChangedCount}
               </span>
             </button>

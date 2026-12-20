@@ -124,7 +124,7 @@ function MonoChipButton({
       type="button"
       aria-pressed={active}
       onClick={onClick}
-      className={`inline-flex items-center gap-1.5 rounded-full border font-medium transition-all ${
+      className={`inline-flex items-center gap-1.5 rounded-lg border font-medium transition-all ${
         compact ? "px-2 py-0.5 text-[11px]" : "px-2.5 py-1 text-xs"
       } ${
         active
@@ -424,7 +424,7 @@ export function ReportColorControls({
               <span className="inline-flex items-center gap-1.5">
                 <span>{t("自定义分段阈值（高级）")}</span>
                 {hasCustomThresholds && (
-                  <span className="rounded-full bg-[var(--brand-soft)] px-1.5 py-px text-[10px] font-semibold text-[var(--brand-ink)]">
+                  <span className="rounded-md bg-[var(--brand-soft)] px-1.5 py-px text-[10px] font-semibold text-[var(--brand-ink)]">
                     {t("已自定义")}
                   </span>
                 )}

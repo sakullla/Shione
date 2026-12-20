@@ -1077,7 +1077,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       ) : (
         <Copy className="h-3.5 w-3.5" />
       ),
-      disabled: copyingPng,
+      disabled: copyingPng || pendingPng,
       onSelect: () => {
         void copyPngImage();
       },
@@ -1241,7 +1241,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
               type="button"
               disabled={canceling || status.state === "canceling"}
               onClick={cancelTask}
-              className="btn-danger inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+              className="btn-danger inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
             >
               {canceling ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1256,7 +1256,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
                 <button
                   type="button"
                   onClick={() => setExportModalOpen(true)}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium"
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium"
                 >
                   <PackageOpen className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
                   {t("导出可用节点")}
@@ -1265,7 +1265,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
                 <button
                   type="button"
                   onClick={() => setShareModalOpen(true)}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium"
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium"
                 >
                   <Share2 className="h-3.5 w-3.5 text-[var(--brand)]" />
                   {t("分享")}
@@ -1274,9 +1274,10 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
 
               {viewMode !== "png" && (
                 <a
-                  aria-disabled={pendingPng} href={pendingPng ? undefined : pngUrl}
+                  aria-disabled={pendingPng}
+                  href={pendingPng ? undefined : pngUrl}
                   download={`shione-report-${reportNumber || taskId}.png`}
-                  className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
                 >
                   <Download className="h-3.5 w-3.5" />
                   {t("下载 PNG")}
@@ -1288,7 +1289,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
                 align="right"
                 minWidth={196}
                 items={moreMenuItems}
-                triggerClassName="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
+                triggerClassName="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium"
                 trigger={
                   <>
                     <MoreHorizontal className="h-4 w-4" />
@@ -1361,7 +1362,6 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           isActive={isActive}
           pending={kpiPending}
           speedUnit={speedUnit}
-          onSpeedUnitChange={handleSpeedUnitChange}
           colorScales={colorScales}
         />
       )}
@@ -1380,21 +1380,17 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         {/* Multi-backend switcher for single-backend table & topology modes */}
         {(viewMode === "table" || viewMode === "topology") &&
           (result?.backends?.length || 0) > 1 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {result!.backends.map((bid) => (
-                <button
-                  key={bid}
-                  type="button"
-                  onClick={() => setActiveBackendTab(bid)}
-                  className={`rounded-full border px-3 py-1 text-xs font-medium transition-all ${
-                    activeBackend === bid
-                      ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] shadow-[var(--shadow-xs)]"
-                      : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
-                  }`}
-                >
-                  {result!.backend_names?.[bid] || bid}
-                </button>
-              ))}
+            <div className="max-w-full overflow-x-auto">
+              <SegmentedControl<string>
+                size="sm"
+                ariaLabel={t("切换测速后端")}
+                value={activeBackend}
+                onChange={setActiveBackendTab}
+                options={result!.backends.map((bid) => ({
+                  value: bid,
+                  label: result!.backend_names?.[bid] || bid,
+                }))}
+              />
             </div>
           )}
       </div>

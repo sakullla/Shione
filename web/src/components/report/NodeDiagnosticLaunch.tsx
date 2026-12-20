@@ -136,7 +136,7 @@ export function NodeDiagnosticLaunch({
         <div className="diag-card space-y-2.5 rounded-xl p-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[var(--muted)] tabular-nums">
             <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ink)]">
-              <span className="rounded-full border border-[var(--brand-line)] bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--brand-ink)]">
+              <span className="rounded-md border border-[var(--brand-line)] bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--brand-ink)]">
                 {group ? t("本群额度") : t("个人额度")}
               </span>
               <span>{t("1 个节点 · 1 次新任务")}</span>
@@ -158,7 +158,7 @@ export function NodeDiagnosticLaunch({
             type="button"
             disabled={Boolean(blocked || busy)}
             onClick={start}
-            className="btn-primary flex w-full items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-semibold"
+            className="btn-primary flex w-full items-center justify-center gap-1.5 rounded-lg px-4 py-2.5 text-xs font-semibold"
           >
             {busy ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />

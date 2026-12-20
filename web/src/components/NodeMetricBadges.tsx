@@ -125,8 +125,8 @@ export function LatencyBadge({
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full font-semibold leading-none tabular-nums ${
-        compact ? "px-2 py-0.5 text-[11px]" : "px-2.5 py-1 text-[12px]"
+      className={`inline-flex items-center gap-1.5 rounded-md font-semibold leading-tight tabular-nums ${
+        compact ? "px-1.5 py-0.5 text-[11px]" : "px-2 py-0.5 text-xs"
       }`}
       style={{
         backgroundColor: cell.bg,
@@ -134,7 +134,7 @@ export function LatencyBadge({
         boxShadow:
           scales.preset === "high_contrast"
             ? "inset 0 0 0 1px var(--line-strong)"
-            : "inset 0 0 0 1px color-mix(in srgb, currentColor 20%, transparent)",
+            : "inset 0 0 0 1px color-mix(in srgb, currentColor 18%, transparent)",
       }}
     >
       <span
@@ -167,8 +167,8 @@ export function LossBadge({
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full font-semibold leading-none tabular-nums ${
-        compact ? "px-2 py-0.5 text-[11px]" : "px-2.5 py-1 text-[12px]"
+      className={`inline-flex items-center gap-1.5 rounded-md font-semibold leading-tight tabular-nums ${
+        compact ? "px-1.5 py-0.5 text-[11px]" : "px-2 py-0.5 text-xs"
       }`}
       style={{
         backgroundColor: cell.bg,
@@ -176,7 +176,7 @@ export function LossBadge({
         boxShadow:
           scales.preset === "high_contrast"
             ? "inset 0 0 0 1px var(--line-strong)"
-            : "inset 0 0 0 1px color-mix(in srgb, currentColor 20%, transparent)",
+            : "inset 0 0 0 1px color-mix(in srgb, currentColor 18%, transparent)",
       }}
     >
       <span
@@ -208,8 +208,8 @@ export function SpeedHeatBadge({
   return (
     <span
       title={isPeak ? t("本列最高") : undefined}
-      className={`inline-flex items-center gap-1 rounded-md font-semibold leading-none tabular-nums ${
-        compact ? "px-1.5 py-0.5 text-[11px]" : "px-2 py-1 text-[12px]"
+      className={`inline-flex items-center gap-1 rounded-md font-semibold leading-tight tabular-nums ${
+        compact ? "px-1.5 py-0.5 text-[11px]" : "px-2 py-0.5 text-xs"
       }`}
       style={{
         backgroundColor: cell.bg,
@@ -234,6 +234,121 @@ export function SpeedHeatBadge({
           {speedUnit}
         </span>
       </span>
+    </span>
+  );
+}
+
+export function ServiceMetricBadge({
+  measurement,
+  label,
+  compact = false,
+  colorScales,
+  titleText,
+}: {
+  measurement?: Measurement | null;
+  label?: string;
+  compact?: boolean;
+  colorScales?: ResolvedColorScales;
+  titleText?: string;
+}) {
+  const cell = formatMetricCell(measurement, { colorScales });
+  const resolvedTitle =
+    titleText ||
+    [label, cell.text, cell.sub || readableReason(measurement)]
+      .filter(Boolean)
+      .join(" · ") ||
+    undefined;
+
+  const region = measurement?.service_region;
+  const svcFlagCode =
+    measurement?.kind === "service" || measurement?.item_id?.startsWith("service.")
+      ? parseFlagCode(region)
+      : null;
+
+  const scales = effectiveScales(colorScales);
+  const chrome = scales.chrome;
+  const isService =
+    measurement?.kind === "service" ||
+    Boolean(measurement?.item_id?.startsWith("service."));
+  const isDNSUnlock =
+    isService &&
+    measurement?.status === "success" &&
+    measurement?.unlock_relation === "cross_region";
+  const isServiceRestricted =
+    isService && measurement?.status === "restricted";
+
+  const customPillStyle = isDNSUnlock
+    ? {
+        backgroundColor: chrome.dnsBg,
+        borderColor: chrome.dnsBorder,
+        color: chrome.dnsFg,
+      }
+    : isServiceRestricted
+      ? {
+          backgroundColor: chrome.restrictedBg,
+          borderColor: chrome.restrictedBorder,
+          color: chrome.restrictedFg,
+        }
+      : undefined;
+  const customDotColor = isDNSUnlock
+    ? chrome.accent2
+    : isServiceRestricted
+      ? chrome.restricted
+      : undefined;
+
+  const valueText = label
+    ? measurement?.status === "success"
+      ? region || ""
+      : measurement?.status === "partial"
+        ? region
+          ? `${measurement.partial_label || t("部分")}·${region}`
+          : measurement.partial_label || t("部分")
+        : cell.text
+    : cell.text;
+
+  return (
+    <span
+      title={resolvedTitle}
+      className={`inline-flex max-w-full items-center gap-1.5 rounded-md border font-medium leading-tight tabular-nums ${
+        compact ? "px-1.5 py-0.5 text-[11px]" : "px-2 py-0.5 text-xs"
+      } ${customPillStyle ? "" : TONE_PILL[cell.tone]}`}
+      style={customPillStyle}
+    >
+      <span
+        aria-hidden="true"
+        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+          customDotColor ? "" : TONE_DOT[cell.tone]
+        }`}
+        style={customDotColor ? { backgroundColor: customDotColor } : undefined}
+      />
+      {label && <span className="truncate font-semibold">{label}</span>}
+      {svcFlagCode && <FlagSprite code={svcFlagCode} size="xs" />}
+      {valueText && (
+        <span className={label ? "shrink-0 opacity-85" : "truncate"}>
+          <FlagText text={valueText} size="xs" />
+        </span>
+      )}
+      {cell.badge && (
+        <span
+          className={`rounded px-1 py-px font-mono text-[9.5px] font-semibold leading-none ${
+            isDNSUnlock
+              ? ""
+              : cell.badgeTone === "warn"
+                ? "bg-[var(--warn-soft)] text-[var(--warn)]"
+                : "bg-[var(--surface)]/85 text-[var(--muted)]"
+          }`}
+          style={
+            isDNSUnlock
+              ? {
+                  backgroundColor: `color-mix(in srgb, ${chrome.dnsBorder} 35%, ${chrome.dnsBg})`,
+                  color: chrome.dnsFg,
+                }
+              : undefined
+          }
+        >
+          {cell.badge}
+        </span>
+      )}
     </span>
   );
 }
@@ -301,7 +416,7 @@ export function BandwidthBar({
           </span>
         </span>
         {showThreads && (threads ?? 0) > 1 && (
-          <span className="rounded-full border border-[var(--line)] bg-[var(--surface-2)] px-1.5 py-px font-mono text-[9px] font-semibold text-[var(--muted)]">
+          <span className="rounded-md border border-[var(--line)] bg-[var(--surface-2)] px-1.5 py-px font-mono text-[10px] font-semibold text-[var(--muted)]">
             {threads}T
           </span>
         )}
@@ -440,7 +555,7 @@ function NetworkAttributionCell({
         </span>
       )}
       {parsed.extraCount > 0 && (
-        <span className="shrink-0 rounded-full bg-[var(--brand-soft)] px-1.5 py-px font-mono text-[9.5px] font-semibold text-[var(--brand-ink)] tabular-nums">
+        <span className="shrink-0 rounded-md bg-[var(--brand-soft)] px-1.5 py-px font-mono text-[10px] font-semibold text-[var(--brand-ink)] tabular-nums">
           +{parsed.extraCount}
         </span>
       )}
@@ -542,78 +657,13 @@ export function MetricCellView({
       measurement.ip_quality ||
       measurement.item_id === "network.ip_risk")
   ) {
-    const svcFlagCode =
-      measurement.kind === "service"
-        ? parseFlagCode(measurement.service_region)
-        : null;
-    const scales = effectiveScales(colorScales);
-    const chrome = scales.chrome;
-    const isDNSUnlock =
-      measurement.kind === "service" &&
-      measurement.status === "success" &&
-      measurement.unlock_relation === "cross_region";
-    const isServiceRestricted =
-      measurement.kind === "service" && measurement.status === "restricted";
-
-    const customPillStyle = isDNSUnlock
-      ? {
-          backgroundColor: chrome.dnsBg,
-          borderColor: chrome.dnsBorder,
-          color: chrome.dnsFg,
-        }
-      : isServiceRestricted
-        ? {
-            backgroundColor: chrome.restrictedBg,
-            borderColor: chrome.restrictedBorder,
-            color: chrome.restrictedFg,
-          }
-        : undefined;
-    const customDotColor = isDNSUnlock
-      ? chrome.accent2
-      : isServiceRestricted
-        ? chrome.restricted
-        : undefined;
-
     return (
-      <span
-        title={titleText}
-        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium leading-snug ${
-          customPillStyle ? "" : TONE_PILL[cell.tone]
-        }`}
-        style={customPillStyle}
-      >
-        <span
-          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-            customDotColor ? "" : TONE_DOT[cell.tone]
-          }`}
-          style={customDotColor ? { backgroundColor: customDotColor } : undefined}
-        />
-        {svcFlagCode && <FlagSprite code={svcFlagCode} size="xs" />}
-        <span className="truncate">
-          <FlagText text={cell.text} size="xs" />
-        </span>
-        {cell.badge && (
-          <span
-            className={`rounded-full px-1.5 py-px font-mono text-[9px] font-semibold ${
-              isDNSUnlock
-                ? ""
-                : cell.badgeTone === "warn"
-                  ? "bg-[var(--warn-soft)] text-[var(--warn)]"
-                  : "bg-[var(--surface)]/85 text-[var(--muted)]"
-            }`}
-            style={
-              isDNSUnlock
-                ? {
-                    backgroundColor: `color-mix(in srgb, ${chrome.dnsBorder} 35%, ${chrome.dnsBg})`,
-                    color: chrome.dnsFg,
-                  }
-                : undefined
-            }
-          >
-            {cell.badge}
-          </span>
-        )}
-      </span>
+      <ServiceMetricBadge
+        measurement={measurement}
+        compact={compact}
+        colorScales={colorScales}
+        titleText={titleText}
+      />
     );
   }
 

@@ -9,14 +9,12 @@ import {
   Gauge,
   Info,
   Minus,
-  Search,
   Timer,
   TrendingDown,
   TrendingUp,
-  X,
 } from "lucide-react";
 import { FlagSprite } from "@/components/FlagText";
-import { Badge } from "@/components/ui";
+import { Badge, SearchInput, SegmentedControl } from "@/components/ui";
 import { ReportASN } from "./ReportASN";
 import { t } from "@/i18n";
 import { copyText } from "@/lib/format";
@@ -202,7 +200,7 @@ function CopySummaryButton({
     <button
       type="button"
       onClick={() => void handleCopy()}
-      className="btn-secondary inline-flex shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium"
+      className="btn-secondary inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
       title={t("复制脱敏诊断摘要（不含原始地址、探针 ID 或私密归属）")}
     >
       {copied ? (
@@ -411,102 +409,50 @@ function HopTable({
           </div>
 
           {!trace && (
-            <div
-              className="diag-pill-group"
-              role="group"
-              aria-label={t("列密度切换")}
-            >
-              <button
-                type="button"
-                data-active={colMode === "compact"}
-                aria-pressed={colMode === "compact"}
-                onClick={() => onColModeChange("compact")}
-                className="diag-pill"
-              >
-                {t("精简")}
-              </button>
-              <button
-                type="button"
-                data-active={colMode === "full"}
-                aria-pressed={colMode === "full"}
-                onClick={() => onColModeChange("full")}
-                className="diag-pill"
-              >
-                {t("完整")}
-              </button>
-            </div>
+            <SegmentedControl<HopColumnMode>
+              size="sm"
+              ariaLabel={t("列密度切换")}
+              value={colMode}
+              onChange={onColModeChange}
+              options={[
+                { value: "compact", label: t("精简") },
+                { value: "full", label: t("完整") },
+              ]}
+            />
           )}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div
-            className="diag-pill-group max-w-full overflow-x-auto"
-            role="group"
-            aria-label={t("逐跳筛选")}
-          >
-            <button
-              type="button"
-              data-active={filterMode === "all"}
-              aria-pressed={filterMode === "all"}
-              onClick={() => setFilterMode("all")}
-              className="diag-pill shrink-0"
-            >
-              <span>{t("全部")}</span>
-              <span className="font-mono text-[10.5px] opacity-75 tabular-nums">
-                {counts.all}
-              </span>
-            </button>
-            <button
-              type="button"
-              data-active={filterMode === "anomalous"}
-              aria-pressed={filterMode === "anomalous"}
-              onClick={() => setFilterMode("anomalous")}
-              className="diag-pill shrink-0"
-            >
-              <span>{t("异常跳")}</span>
-              {counts.anomalous > 0 && (
-                <span className="font-mono text-[10.5px] opacity-80 tabular-nums">
-                  {counts.anomalous}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              data-active={filterMode === "no_reply"}
-              aria-pressed={filterMode === "no_reply"}
-              onClick={() => setFilterMode("no_reply")}
-              className="diag-pill shrink-0"
-            >
-              <span>{t("未响应")}</span>
-              {counts.noReply > 0 && (
-                <span className="font-mono text-[10.5px] opacity-80 tabular-nums">
-                  {counts.noReply}
-                </span>
-              )}
-            </button>
+          <div className="max-w-full overflow-x-auto">
+            <SegmentedControl<DiagnosticHopFilterMode>
+              size="sm"
+              ariaLabel={t("逐跳筛选")}
+              value={filterMode}
+              onChange={setFilterMode}
+              options={[
+                { value: "all", label: t("全部"), badge: counts.all },
+                {
+                  value: "anomalous",
+                  label: t("异常跳"),
+                  badge: counts.anomalous > 0 ? counts.anomalous : undefined,
+                },
+                {
+                  value: "no_reply",
+                  label: t("未响应"),
+                  badge: counts.noReply > 0 ? counts.noReply : undefined,
+                },
+              ]}
+            />
           </div>
 
-          <div className="relative min-w-0 flex-1 sm:max-w-[220px]">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted)]" />
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={t("搜跳号 / 地区 / ASN…")}
-              aria-label={t("搜索逐跳观测")}
-              className="field-input h-8 w-full rounded-lg py-1 pl-8 pr-7 text-xs"
-            />
-            {query && (
-              <button
-                type="button"
-                onClick={() => setQuery("")}
-                aria-label={t("清除搜索")}
-                className="absolute right-1.5 top-1/2 inline-flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-[var(--muted)] hover:text-[var(--ink)]"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            )}
-          </div>
+          <SearchInput
+            size="sm"
+            value={query}
+            onChange={setQuery}
+            placeholder={t("搜跳号 / 地区 / ASN…")}
+            aria-label={t("搜索逐跳观测")}
+            containerClassName="min-w-0 flex-1 sm:max-w-[220px]"
+          />
         </div>
       </div>
 
@@ -833,7 +779,7 @@ function SegmentCard({
 
   if (!segment) {
     return (
-      <div className="diag-card rounded-2xl p-4">
+      <div className="diag-card rounded-xl p-4">
         <div className="flex items-center justify-between gap-2">
           <h4 className="text-sm font-semibold text-[var(--ink)]">{label}</h4>
           <Badge tone="neutral">{t("未收到该段结果")}</Badge>
@@ -1036,38 +982,18 @@ function Route({
 
         <div className="flex flex-wrap items-center gap-2">
           {!single && layout === "workspace" && (
-            <div
-              className={`diag-pill-group ${hideThresholdClass}`}
-              role="group"
-              aria-label={t("分段显示切换")}
-            >
-              <button
-                type="button"
-                data-active={mobileSideFilter === "both"}
-                aria-pressed={mobileSideFilter === "both"}
-                onClick={() => setMobileSideFilter("both")}
-                className="diag-pill"
-              >
-                {t("全部两段")}
-              </button>
-              <button
-                type="button"
-                data-active={mobileSideFilter === "entry"}
-                aria-pressed={mobileSideFilter === "entry"}
-                onClick={() => setMobileSideFilter("entry")}
-                className="diag-pill"
-              >
-                {t("入口")}
-              </button>
-              <button
-                type="button"
-                data-active={mobileSideFilter === "exit"}
-                aria-pressed={mobileSideFilter === "exit"}
-                onClick={() => setMobileSideFilter("exit")}
-                className="diag-pill"
-              >
-                {t("出口")}
-              </button>
+            <div className={hideThresholdClass}>
+              <SegmentedControl<"both" | "entry" | "exit">
+                size="sm"
+                ariaLabel={t("分段显示切换")}
+                value={mobileSideFilter}
+                onChange={setMobileSideFilter}
+                options={[
+                  { value: "both", label: t("全部两段") },
+                  { value: "entry", label: t("入口") },
+                  { value: "exit", label: t("出口") },
+                ]}
+              />
             </div>
           )}
 
@@ -1244,7 +1170,7 @@ function DistributionCard({
 }) {
   if (!data || (data.count === 0 && !data.timeouts && !data.failed)) {
     return (
-      <div className="diag-card space-y-2 rounded-2xl p-4">
+      <div className="diag-card space-y-2 rounded-xl p-4">
         <div className="flex items-center justify-between gap-2">
           <h4 className="text-xs font-semibold text-[var(--ink)]">{title}</h4>
           <Badge tone="neutral">{t("样本不足")}</Badge>
@@ -1262,7 +1188,7 @@ function DistributionCard({
       : 0;
 
   return (
-    <div className="diag-card space-y-3 rounded-2xl p-4 tabular-nums">
+    <div className="diag-card space-y-3 rounded-xl p-4 tabular-nums">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h4 className="text-xs font-semibold text-[var(--ink)]">{title}</h4>
         {data.count === 0 && <Badge tone="warn">{t("无有效样本")}</Badge>}
@@ -1456,7 +1382,7 @@ function Application({
 
       {/* Mode 1: HTTP Timing */}
       {isHttp && (
-        <div className="diag-card space-y-4 rounded-2xl p-4 tabular-nums">
+        <div className="diag-card space-y-4 rounded-xl p-4 tabular-nums">
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--diag-border-strong)] bg-[var(--brand-soft)]/50 px-3.5 py-3">
             <div className="flex flex-wrap items-center gap-2">
               <Badge tone={httpStateTone(o.http_state)} dot>
@@ -1548,7 +1474,7 @@ function Application({
 
       {/* Mode 2: Latency Stability */}
       {o.mode === "stability" && (
-        <div className="diag-card space-y-4 rounded-2xl p-4 tabular-nums">
+        <div className="diag-card space-y-4 rounded-xl p-4 tabular-nums">
           {!o.idle || o.idle.count === 0 ? (
             <div className="space-y-3">
               {o.idle && <SampleHealthBar data={o.idle} />}
@@ -1602,7 +1528,7 @@ function Application({
       {isLoaded && (
         <div className="space-y-3 tabular-nums">
           {/* Hero Delta Card */}
-          <div className="diag-card flex flex-wrap items-center justify-between gap-3 rounded-2xl border-[var(--diag-border-strong)] bg-[var(--brand-soft)]/45 px-4 py-3">
+          <div className="diag-card flex flex-wrap items-center justify-between gap-3 rounded-xl border-[var(--diag-border-strong)] bg-[var(--brand-soft)]/45 px-4 py-3">
             <div className="space-y-0.5">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
                 <span>{t("空闲")}</span>
