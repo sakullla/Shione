@@ -270,7 +270,9 @@ export function ReportKpiStrip<
 
           {/* 5. Streaming / AI Unlock Overview */}
           {kpis.hasServiceItems && (
-            <div className="col-span-2 border-b border-r border-[var(--line)] px-4 py-3 sm:col-span-3 lg:col-span-1">
+            <div
+              className={`col-span-2 border-b border-r border-[var(--line)] px-4 py-3 ${fourthTileSpan}`}
+            >
               <div className="text-xs font-medium text-[var(--muted)]">
                 {t("解锁命中")}
               </div>

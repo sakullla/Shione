@@ -74,36 +74,80 @@ interface CompareUiSnapshot {
   selectedRouteKey: string;
 }
 
-// In-memory session persistence keyed by compare pair (or "__last__" fallback)
-// so returning from other pages restores filters/search/unit without writing searches to storage.
+// In-memory session persistence scoped by `${accountId}|${activeGroup}|${pairKey}`
+// (with same-scope `__last__` fallback) so returning from other pages restores
+// filters/search/unit without leaking across accounts/spaces or writing searches to storage.
 const compareUiSession = new Map<string, CompareUiSnapshot>();
 
-function readInitialCompareUi(pairKey: string): CompareUiSnapshot {
-  const hashQuery = window.location.hash.split("?")[1] || "";
+function compareSessionScope(
+  accountId: string | undefined,
+  activeGroup: string
+): string {
+  return `${accountId || ""}|${activeGroup || ""}`;
+}
+
+function isCompareHash(hash: string): boolean {
+  return /^#\/?compare(?:[/?]|$)/i.test(hash);
+}
+
+function hashMatchesPair(
+  hash: string,
+  taskAId: string,
+  taskBId: string
+): boolean {
+  if (!isCompareHash(hash)) return false;
+  const hashQuery = hash.split("?")[1] || "";
+  const params = new URLSearchParams(hashQuery);
+  return (
+    (params.get("a") || "").trim() === taskAId &&
+    (params.get("b") || "").trim() === taskBId
+  );
+}
+
+function readInitialCompareUi(
+  scopeKey: string,
+  taskAId: string,
+  taskBId: string,
+  hash: string = window.location.hash
+): CompareUiSnapshot {
+  const pairKey = `${taskAId}:${taskBId}`;
+  const hashQuery = hashMatchesPair(hash, taskAId, taskBId)
+    ? hash.split("?")[1] || ""
+    : "";
   const params = new URLSearchParams(hashQuery);
   const cached =
-    compareUiSession.get(pairKey) || compareUiSession.get("__last__");
+    compareUiSession.get(`${scopeKey}|${pairKey}`) ||
+    compareUiSession.get(`${scopeKey}|__last__`);
+
+  const hasExplicitUrlViewParams =
+    params.has("diff") ||
+    params.has("sort") ||
+    params.has("dir") ||
+    params.has("unit");
+  const viewFallback = hasExplicitUrlViewParams ? undefined : cached;
 
   const rawDiff = params.get("diff");
   const onlyDiff =
-    rawDiff !== null ? rawDiff === "1" || rawDiff === "true" : cached?.onlyDiff ?? false;
+    rawDiff !== null
+      ? rawDiff === "1" || rawDiff === "true"
+      : viewFallback?.onlyDiff ?? false;
 
   const rawSort = params.get("sort") as TaskCompareSortKey | null;
   const sortBy: TaskCompareSortKey =
     rawSort && VALID_SORT_KEYS.includes(rawSort)
       ? rawSort
-      : cached?.sortBy ?? "original";
+      : viewFallback?.sortBy ?? "original";
 
   const rawDir = params.get("dir");
   const sortDir: "asc" | "desc" =
     rawDir === "desc" || rawDir === "asc"
       ? rawDir
-      : cached?.sortDir ?? "asc";
+      : viewFallback?.sortDir ?? "asc";
 
   const rawUnit = params.get("unit");
   const speedUnit: SpeedUnit = rawUnit
     ? normalizeSpeedUnit(rawUnit)
-    : cached?.speedUnit ?? DEFAULT_SPEED_UNIT;
+    : viewFallback?.speedUnit ?? DEFAULT_SPEED_UNIT;
 
   return {
     onlyDiff,
@@ -113,6 +157,10 @@ function readInitialCompareUi(pairKey: string): CompareUiSnapshot {
     speedUnit,
     selectedRouteKey: cached?.selectedRouteKey ?? "",
   };
+}
+
+interface CompareUiState extends CompareUiSnapshot {
+  hydrationKey: string;
 }
 
 function formatSigned(
@@ -309,9 +357,13 @@ export function ComparePage({
   taskAId: string;
   taskBId: string;
 }) {
-  const { activeGroup } = useApp();
+  const { activeGroup, account } = useApp();
+  const scopeKey = compareSessionScope(account?.id, activeGroup);
   const pairKey = `${taskAId}:${taskBId}`;
-  const initialUi = useMemo(() => readInitialCompareUi(pairKey), [pairKey]);
+  const sessionKey = `${scopeKey}|${pairKey}`;
+  const lastSessionKey = `${scopeKey}|__last__`;
+  const [navSeq, setNavSeq] = useState(0);
+  const hydrationKey = `${sessionKey}|${navSeq}`;
 
   const [historyTasks, setHistoryTasks] = useState<TaskStatus[]>([]);
   const [loading, setLoading] = useState(false);
@@ -323,18 +375,77 @@ export function ComparePage({
 
   const [backendA, setBackendA] = useState("");
   const [backendB, setBackendB] = useState("");
-  const [onlyDiff, setOnlyDiff] = useState(initialUi.onlyDiff);
-  const [search, setSearch] = useState(initialUi.search);
-  const [sortBy, setSortBy] = useState<TaskCompareSortKey>(initialUi.sortBy);
-  const [sortDir, setSortDir] = useState<"asc" | "desc">(initialUi.sortDir);
-  const [speedUnit, setSpeedUnit] = useState<SpeedUnit>(initialUi.speedUnit);
-  const [selectedRouteKey, setSelectedRouteKey] = useState(
-    initialUi.selectedRouteKey
-  );
+  const [uiState, setUiState] = useState<CompareUiState>(() => ({
+    hydrationKey,
+    ...readInitialCompareUi(scopeKey, taskAId, taskBId),
+  }));
+  const { onlyDiff, search, sortBy, sortDir, speedUnit, selectedRouteKey } =
+    uiState;
   const routeDiffRef = useRef<HTMLElement | null>(null);
 
-  // Persist compare filters/unit/sort in session cache and non-sensitive options in hash URL
+  const setOnlyDiff = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setUiState((prev) => ({
+        ...prev,
+        onlyDiff: typeof next === "function" ? next(prev.onlyDiff) : next,
+      }));
+    },
+    []
+  );
+  const setSearch = useCallback((next: string) => {
+    setUiState((prev) => ({ ...prev, search: next }));
+  }, []);
+  const setSortBy = useCallback((next: TaskCompareSortKey) => {
+    setUiState((prev) => ({ ...prev, sortBy: next }));
+  }, []);
+  const setSortDir = useCallback(
+    (next: "asc" | "desc" | ((prev: "asc" | "desc") => "asc" | "desc")) => {
+      setUiState((prev) => ({
+        ...prev,
+        sortDir: typeof next === "function" ? next(prev.sortDir) : next,
+      }));
+    },
+    []
+  );
+  const setSpeedUnit = useCallback((next: SpeedUnit) => {
+    setUiState((prev) => ({ ...prev, speedUnit: next }));
+  }, []);
+  const setSelectedRouteKey = useCallback((next: string) => {
+    setUiState((prev) => ({ ...prev, selectedRouteKey: next }));
+  }, []);
+
+  // Track external hashchange/popstate navigation so URL query params are re-hydrated
+  // even when ComparePage stays mounted across pair or back/forward transitions.
   useEffect(() => {
+    const onNav = () => {
+      if (!isCompareHash(window.location.hash)) return;
+      setNavSeq((n) => n + 1);
+    };
+    window.addEventListener("hashchange", onNav);
+    window.addEventListener("popstate", onNav);
+    return () => {
+      window.removeEventListener("hashchange", onNav);
+      window.removeEventListener("popstate", onNav);
+    };
+  }, []);
+
+  // Re-hydrate UI state first whenever pair, account/space scope, or URL navigation changes;
+  // persistence below is gated on `uiState.hydrationKey === hydrationKey` to skip stale write-backs.
+  useEffect(() => {
+    if (uiState.hydrationKey === hydrationKey) return;
+    if (
+      isCompareHash(window.location.hash) &&
+      !hashMatchesPair(window.location.hash, taskAId, taskBId)
+    ) {
+      return;
+    }
+    const next = readInitialCompareUi(scopeKey, taskAId, taskBId);
+    setUiState({ hydrationKey, ...next });
+  }, [hydrationKey, scopeKey, taskAId, taskBId, uiState.hydrationKey]);
+
+  // Persist compare filters/unit/sort in scoped session cache and non-sensitive options in hash URL
+  useEffect(() => {
+    if (uiState.hydrationKey !== hydrationKey) return;
     const snap: CompareUiSnapshot = {
       onlyDiff,
       search,
@@ -343,10 +454,11 @@ export function ComparePage({
       speedUnit,
       selectedRouteKey,
     };
-    compareUiSession.set(pairKey, snap);
-    compareUiSession.set("__last__", snap);
+    compareUiSession.set(sessionKey, snap);
+    compareUiSession.set(lastSessionKey, snap);
 
     if (!taskAId && !taskBId) return;
+    if (!hashMatchesPair(window.location.hash, taskAId, taskBId)) return;
     const params = new URLSearchParams();
     if (taskAId) params.set("a", taskAId);
     if (taskBId) params.set("b", taskBId);
@@ -360,7 +472,20 @@ export function ComparePage({
       url.hash = nextHash;
       window.history.replaceState(null, "", url);
     }
-  }, [pairKey, taskAId, taskBId, onlyDiff, search, sortBy, sortDir, speedUnit, selectedRouteKey]);
+  }, [
+    hydrationKey,
+    sessionKey,
+    lastSessionKey,
+    taskAId,
+    taskBId,
+    uiState.hydrationKey,
+    onlyDiff,
+    search,
+    sortBy,
+    sortDir,
+    speedUnit,
+    selectedRouteKey,
+  ]);
 
   // Load recent terminal tasks for task selector dropdowns
   useEffect(() => {
