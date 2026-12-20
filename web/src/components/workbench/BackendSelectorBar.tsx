@@ -12,6 +12,7 @@ export interface BackendSelectorBarProps {
   maxBackends: number;
   selectionMode: string;
   onToggleBackend: (id: string) => void;
+  onChangeSelectedBackends?: (next: string[]) => void;
 }
 
 export function BackendSelectorBar({
@@ -22,6 +23,7 @@ export function BackendSelectorBar({
   maxBackends,
   selectionMode,
   onToggleBackend,
+  onChangeSelectedBackends,
 }: BackendSelectorBarProps) {
   const needsSelection =
     selectedBackends.length === 0 &&
@@ -53,8 +55,8 @@ export function BackendSelectorBar({
   ) {
     const sole = backends[0];
     return (
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] px-4 py-3 sm:px-5">
-        <span className="text-sm font-semibold tracking-tight text-[var(--ink)]">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-5">
+        <span className="text-sm font-semibold tracking-tight text-[var(--ink)] sm:text-[15px]">
           {t("测速后端")}
         </span>
         <button
@@ -78,9 +80,9 @@ export function BackendSelectorBar({
   }
 
   return (
-    <div className="border-b border-[var(--line)] px-4 py-3.5 sm:px-5 sm:py-4">
-      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-        <span className="text-sm font-semibold tracking-tight text-[var(--ink)]">
+    <div className="p-4 sm:p-5">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <span className="text-sm font-semibold tracking-tight text-[var(--ink)] sm:text-[15px]">
           {t("测速后端")}
         </span>
 
@@ -103,7 +105,7 @@ export function BackendSelectorBar({
         <div
           role="status"
           data-testid="backend-selection-prompt"
-          className="mb-2.5 flex items-center gap-2 rounded-lg bg-[var(--warn-soft)]/70 px-3 py-2 text-xs font-medium text-[var(--ink)]"
+          className="mb-3 flex items-center gap-2 rounded-xl border border-[var(--warn-line)] bg-[var(--warn-soft)]/70 px-3 py-2 text-xs font-medium text-[var(--ink)]"
         >
           <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--warn)]" />
           <span>
@@ -117,7 +119,7 @@ export function BackendSelectorBar({
         <p
           role="status"
           data-testid="backend-selection-prompt"
-          className="mb-2 text-xs text-[var(--muted)]"
+          className="mb-2.5 text-xs text-[var(--muted)]"
         >
           {t("当前存在多个在线测速后端，请先点选本次要使用的测速后端。")}
         </p>
@@ -127,8 +129,9 @@ export function BackendSelectorBar({
         items={pickerItems}
         selectedIds={selectedBackends}
         onToggle={onToggleBackend}
+        onChangeSelected={maxBackends > 1 ? onChangeSelectedBackends : undefined}
         compactThreshold={8}
-        columns={3}
+        columns={2}
         maxHeightClass="max-h-72"
         highlightUnselected={needsSelection}
       />

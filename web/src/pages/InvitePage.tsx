@@ -1856,7 +1856,7 @@ function InviteSession({
 
   const bottomActionBar = (
     <div className="min-w-0">
-      <div className="mb-2 flex min-w-0 items-center justify-between gap-2 text-[11.5px] text-[var(--muted)]">
+      <div className="mb-2 flex min-w-0 items-center justify-between gap-2 text-xs text-[var(--muted)]">
         <span className="truncate">
           <span className="font-medium text-[var(--ink-2)]">
             {selectedBackendLabel}
@@ -1881,7 +1881,7 @@ function InviteSession({
           type="button"
           disabled={submitting || releasing}
           onClick={handleRelease}
-          className="btn-secondary inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--bad)] sm:px-3.5"
+          className="btn-secondary inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-2.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--bad)] sm:px-3.5"
         >
           {releasing ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1895,7 +1895,7 @@ function InviteSession({
           data-main="true"
           disabled={primaryDisabled}
           onClick={handleSubmit}
-          className="btn-primary flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-sm font-semibold sm:px-5"
+          className="btn-primary flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2.5 text-sm font-semibold sm:px-5"
         >
           {submitting ? (
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -1914,7 +1914,7 @@ function InviteSession({
 
   return (
     <InviteChrome footer={bottomActionBar}>
-      <div className="space-y-3.5">
+      <div className="space-y-4">
         {/* Compact Top Context Strip — keeps unified input on mobile first screen */}
         <InviteContextHero
           invite={invite}
@@ -1924,8 +1924,8 @@ function InviteSession({
         />
 
         {restored ? (
-          <section className="card-surface overflow-hidden rounded-2xl text-xs leading-relaxed">
-            <div className="space-y-3 p-4">
+          <Card noPadding className="overflow-hidden text-xs leading-relaxed">
+            <div className="space-y-3 p-4 sm:p-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h1 className="text-sm font-semibold">{t("继续上次的草稿")}</h1>
                 <Badge tone="brand">{t("命中 {0} / {1} 个节点", restored.filtered, restored.valid)}</Badge>
@@ -1971,7 +1971,7 @@ function InviteSession({
               )}
             </div>
             {effectiveMode && (
-              <div className="border-t border-[var(--line)] p-3.5">
+              <div className="border-t border-[var(--line)] p-4 sm:p-5">
                 <DiagnosticPicker
                   readOnly
                   compact
@@ -1987,9 +1987,9 @@ function InviteSession({
                 />
               </div>
             )}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] px-4 py-3 sm:px-5">
               <span className="text-[var(--muted)]">{t("重新预览新输入后，原草稿将被替换。")}</span>
-              <button type="button" className="btn-secondary rounded-lg px-3 py-2" disabled={submitting || releasing || refreshingInvite}
+              <button type="button" className="btn-secondary rounded-lg px-3 py-2 font-medium" disabled={submitting || releasing || refreshingInvite}
                 onClick={() => {
                   setReplaceDraft(true);
                   clearInput();
@@ -1998,14 +1998,14 @@ function InviteSession({
                   setDiagnosticConflictNotice("");
                 }}>{t("更换输入")}</button>
             </div>
-          </section>
+          </Card>
         ) : <>
         {/* First-Screen Unified Paste + File Upload Input Card */}
-        <section className="card-surface overflow-hidden rounded-2xl">
-          <div className="p-3.5 sm:p-4">
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <Card noPadding className="overflow-hidden">
+          <div className="p-4 sm:p-5">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                <h1 className="text-[13.5px] font-semibold tracking-tight text-[var(--ink)]">
+                <h1 className="text-sm font-semibold tracking-tight text-[var(--ink)] sm:text-[15px]">
                   {t("粘贴或上传代理节点")}
                 </h1>
                 {inputSummary.kindLabel && (
@@ -2078,7 +2078,7 @@ function InviteSession({
               className="relative"
             >
               {dragActive && (
-                <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--brand)] bg-[var(--surface)]/90 text-xs font-semibold text-[var(--brand-ink)] backdrop-blur-xs">
+                <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-[var(--brand)] bg-[var(--surface)]/90 text-xs font-semibold text-[var(--brand-ink)] backdrop-blur-xs">
                   <UploadCloud className="h-5 w-5 text-[var(--brand)]" />
                   <span>{t("释放文件以载入节点配置")}</span>
                 </div>
@@ -2107,10 +2107,10 @@ function InviteSession({
                 placeholder={t(
                   "粘贴订阅链接、节点分享链接（ss / vmess / vless / trojan / hy2）、Base64 或 Clash YAML，或直接拖入配置文件…"
                 )}
-                className="source-editor block min-h-[88px] w-full resize-y rounded-xl border border-[var(--line-strong)] bg-[var(--surface-2)]/40 px-3 py-2.5 font-mono text-[13px] leading-relaxed text-[var(--ink)] transition-colors placeholder:font-sans placeholder:text-[var(--muted)] focus:bg-[var(--surface)] sm:min-h-[104px] sm:px-3.5"
+                className="source-editor block min-h-[96px] w-full resize-y rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)]/40 px-3 py-2.5 font-mono text-[13px] leading-relaxed text-[var(--ink)] transition-colors placeholder:font-sans placeholder:text-[var(--muted)] focus:bg-[var(--surface)] sm:min-h-[112px] sm:px-3.5"
               />
 
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--muted)]">
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--muted)]">
                 <span className="inline-flex min-w-0 items-center gap-1.5">
                   <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
                   <span className="truncate">
@@ -2132,12 +2132,12 @@ function InviteSession({
                       customSelectionEmpty
                     }
                     onClick={() => runPreview()}
-                    className="btn-ghost inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
+                    className="btn-ghost inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
                   >
                     {previewing ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     ) : (
-                      <Eye className="h-3 w-3" />
+                      <Eye className="h-3.5 w-3.5" />
                     )}
                     {diagnostic ? t("预览诊断") : t("预览节点")}
                   </button>
@@ -2146,7 +2146,7 @@ function InviteSession({
             </div>
 
             {inputSummary.isHTTPURL && (
-              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--surface-2)]/50 px-3 py-2 text-xs">
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/45 px-3 py-2 text-xs">
                 <span className="text-[var(--ink-2)]">
                   {t("检测到 HTTP(S) 链接，解析方式：")}
                 </span>
@@ -2184,14 +2184,14 @@ function InviteSession({
           </div>
 
           {/* Backend Selection / Display Strip */}
-          <div className="border-t border-[var(--line)] bg-[var(--surface-2)]/20 px-3.5 py-3 sm:px-4">
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="border-t border-[var(--line)] bg-[var(--surface-2)]/20 px-4 py-3.5 sm:px-5">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
                 <Server className="h-3.5 w-3.5 text-[var(--brand)]" />
                 {t("测速后端")}
               </span>
               {canPickBackends && (
-                <span className="text-[11px] text-[var(--muted)] tabular-nums">
+                <span className="text-xs text-[var(--muted)] tabular-nums">
                   {t(
                     "已选 {0} / 最多 {1} 个",
                     selectedBackends.length,
@@ -2204,7 +2204,7 @@ function InviteSession({
             {needsBackendSelection && (
               <div
                 role="status"
-                className="mb-2 flex items-center gap-1.5 rounded-lg border border-[var(--warn-line)] bg-[var(--warn-soft)]/70 px-2.5 py-1.5 text-xs font-medium text-[var(--ink)]"
+                className="mb-2.5 flex items-center gap-1.5 rounded-xl border border-[var(--warn-line)] bg-[var(--warn-soft)]/70 px-3 py-2 text-xs font-medium text-[var(--ink)]"
               >
                 <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--warn)]" />
                 <span>{t("请先点选本次要使用的测速后端。")}</span>
@@ -2229,7 +2229,7 @@ function InviteSession({
                 selectedIds={selectedBackends}
                 onToggle={toggleInviteBackend}
                 compactThreshold={8}
-                columns={3}
+                columns={2}
                 maxHeightClass="max-h-64"
                 highlightUnselected={needsBackendSelection}
               />
@@ -2254,9 +2254,9 @@ function InviteSession({
           </div>
 
           {/* Preset & Test Item / Diagnostic Mode Selection */}
-          <div className="border-t border-[var(--line)] px-3.5 py-3 sm:px-4">
+          <div className="border-t border-[var(--line)] px-4 py-3.5 sm:px-5">
             {invite.allow_pick ? (
-              <div className="space-y-2.5">
+              <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-semibold text-[var(--ink)]">
@@ -2270,7 +2270,7 @@ function InviteSession({
                       ) : null
                     ) : (
                       <span
-                        className={`text-[11.5px] font-medium tabular-nums ${
+                        className={`text-xs font-medium tabular-nums ${
                           selectedItems.length > 0
                             ? "text-[var(--muted)]"
                             : "text-[var(--warn)]"
@@ -2312,7 +2312,7 @@ function InviteSession({
                         type="button"
                         aria-expanded={customItemsOpen}
                         onClick={() => setCustomItemsOpen((v) => !v)}
-                        className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition-colors ${
+                        className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
                           customItemsOpen
                             ? "border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
                             : "btn-secondary"
@@ -2379,6 +2379,42 @@ function InviteSession({
                 {showDiagnosticPane && hasDiagnosticCapability && (
                   <DiagnosticPicker
                     compact
+                    hideResetButton
+                    loadedDirectionControls={
+                      loadedDownloadItem || loadedUploadItem
+                        ? {
+                            download: loadedDownloadItem
+                              ? {
+                                  label:
+                                    loadedDownloadItem.label || t("下载测速"),
+                                  checked: hasDownloadItem,
+                                  disabled:
+                                    !loadedDownloadItem.enabled &&
+                                    !hasDownloadItem,
+                                  title: loadedDownloadItem.enabled
+                                    ? loadedDownloadItem.description || ""
+                                    : loadedDownloadItem.reason || "",
+                                  onToggle: () =>
+                                    toggleInviteItem(loadedDownloadItem),
+                                }
+                              : undefined,
+                            upload: loadedUploadItem
+                              ? {
+                                  label:
+                                    loadedUploadItem.label || t("上传测速"),
+                                  checked: hasUploadItem,
+                                  disabled:
+                                    !loadedUploadItem.enabled && !hasUploadItem,
+                                  title: loadedUploadItem.enabled
+                                    ? loadedUploadItem.description || ""
+                                    : loadedUploadItem.reason || "",
+                                  onToggle: () =>
+                                    toggleInviteItem(loadedUploadItem),
+                                }
+                              : undefined,
+                          }
+                        : undefined
+                    }
                     backends={diagnosticHosts}
                     items={selectedItems}
                     mode={diagnostic}
@@ -2390,53 +2426,11 @@ function InviteSession({
                   />
                 )}
 
-                {diagnostic === "loaded" && (loadedDownloadItem || loadedUploadItem) && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3 py-2 text-xs">
-                    <span className="font-medium text-[var(--ink-2)]">
-                      {t("负载方向")}
-                    </span>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {loadedDownloadItem && (
-                        <button
-                          type="button"
-                          aria-pressed={hasDownloadItem}
-                          disabled={!loadedDownloadItem.enabled && !hasDownloadItem}
-                          onClick={() => toggleInviteItem(loadedDownloadItem)}
-                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
-                            hasDownloadItem
-                              ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                              : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)]"
-                          }`}
-                        >
-                          {hasDownloadItem && <Check className="h-3 w-3" />}
-                          <span>{loadedDownloadItem.label || t("下载测速")}</span>
-                        </button>
-                      )}
-                      {loadedUploadItem && (
-                        <button
-                          type="button"
-                          aria-pressed={hasUploadItem}
-                          disabled={!loadedUploadItem.enabled && !hasUploadItem}
-                          onClick={() => toggleInviteItem(loadedUploadItem)}
-                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
-                            hasUploadItem
-                              ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                              : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)]"
-                          }`}
-                        >
-                          {hasUploadItem && <Check className="h-3 w-3" />}
-                          <span>{loadedUploadItem.label || t("上传测速")}</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
-
                 {showStandardPresets &&
                   invite.available_presets &&
                   invite.available_presets.length > 0 && (
                     <div
-                      className={`grid grid-cols-2 gap-1.5 ${
+                      className={`grid grid-cols-2 gap-2 ${
                         invite.available_presets.length >= 3
                           ? "sm:grid-cols-3"
                           : "sm:grid-cols-2"
@@ -2454,10 +2448,10 @@ function InviteSession({
                             aria-pressed={active}
                             title={p.description || ""}
                             onClick={() => selectInvitePreset(p)}
-                            className={`group flex min-w-0 items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-left transition-colors ${
+                            className={`group flex min-w-0 items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors ${
                               active
                                 ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                                : "border-[var(--line)] bg-[var(--surface-2)]/40 text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:bg-[var(--surface)] hover:text-[var(--ink)]"
+                                : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--ink)] active:bg-[var(--surface-2)]"
                             }`}
                           >
                             <span className="flex min-w-0 items-center gap-1.5">
@@ -2476,7 +2470,7 @@ function InviteSession({
                             </span>
                             <span className="flex shrink-0 items-center gap-1">
                               {p.items && p.items.length > 0 && (
-                                <span className="font-mono text-[10.5px] opacity-65 tabular-nums">
+                                <span className="font-mono text-[11px] opacity-65 tabular-nums">
                                   {p.items.length}
                                 </span>
                               )}
@@ -2915,7 +2909,7 @@ function InviteSession({
             </>
           )}
           </div>
-        </section>
+        </Card>
 
         </>}
 

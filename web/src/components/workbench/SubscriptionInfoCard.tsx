@@ -39,7 +39,7 @@ export function SubscriptionInfoCard({
 
   return (
     <div
-      className={`rounded-xl bg-[var(--surface-2)]/55 px-3.5 py-2.5 text-xs ${className}`}
+      className={`rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/55 px-3.5 py-3 text-xs ${className}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -48,7 +48,7 @@ export function SubscriptionInfoCard({
             {t("订阅流量与到期概览")}
           </span>
           {source && (
-            <span className="font-mono text-[11px] text-[var(--muted)]">
+            <span className="font-mono text-xs text-[var(--muted)]">
               {source}
             </span>
           )}
@@ -65,7 +65,7 @@ export function SubscriptionInfoCard({
         <div className="flex items-center gap-2">
           {expireDate ? (
             <span
-              className={`inline-flex items-center gap-1 text-[11px] font-medium tabular-nums ${
+              className={`inline-flex items-center gap-1 text-xs font-medium tabular-nums ${
                 isExpired
                   ? "text-[var(--bad)]"
                   : daysLeft !== null && daysLeft <= 7
@@ -73,7 +73,7 @@ export function SubscriptionInfoCard({
                     : "text-[var(--ink-2)]"
               }`}
             >
-              <Calendar className="h-3 w-3" />
+              <Calendar className="h-3.5 w-3.5" />
               {isExpired
                 ? t("已过期 ({0})", expireDate)
                 : daysLeft !== null
@@ -81,8 +81,8 @@ export function SubscriptionInfoCard({
                   : t("到期 {0}", expireDate)}
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1 text-[11px] text-[var(--muted)]">
-              <Calendar className="h-3 w-3" />
+            <span className="inline-flex items-center gap-1 text-xs text-[var(--muted)]">
+              <Calendar className="h-3.5 w-3.5" />
               {t("到期时间不限 / 未知")}
             </span>
           )}
@@ -93,14 +93,14 @@ export function SubscriptionInfoCard({
               aria-label={t("关闭")}
               className="btn-ghost rounded-lg p-1 text-[var(--muted)] hover:text-[var(--ink)]"
             >
-              <X className="h-3 w-3" />
+              <X className="h-3.5 w-3.5" />
             </button>
           )}
         </div>
       </div>
 
       {total > 0 && (
-        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-3)]">
+        <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-3)]">
           <div
             className={`h-full rounded-full transition-[width] duration-300 ${barColor}`}
             style={{ width: `${Math.max(used > 0 ? 2 : 0, pct)}%` }}
@@ -108,18 +108,26 @@ export function SubscriptionInfoCard({
         </div>
       )}
 
-      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[var(--muted)] tabular-nums">
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--muted)] tabular-nums">
         <span>
-          {t("已用")} <strong className="text-[var(--ink-2)]">{formatBytes(used)}</strong>
+          {t("已用")}{" "}
+          <strong className="font-semibold text-[var(--ink-2)]">
+            {formatBytes(used)}
+          </strong>
         </span>
         {total > 0 && (
           <>
             <span>
               {t("剩余")}{" "}
-              <strong className="text-[var(--ink-2)]">{formatBytes(remaining)}</strong>
+              <strong className="font-semibold text-[var(--ink-2)]">
+                {formatBytes(remaining)}
+              </strong>
             </span>
             <span>
-              {t("总量")} <strong className="text-[var(--ink-2)]">{formatBytes(total)}</strong>
+              {t("总量")}{" "}
+              <strong className="font-semibold text-[var(--ink-2)]">
+                {formatBytes(total)}
+              </strong>
             </span>
           </>
         )}

@@ -161,11 +161,11 @@ export function TestItemsBar({
     selectedItems.length === 0;
 
   return (
-    <div className="px-4 py-3.5 sm:px-5 sm:py-4">
+    <div className="p-4 sm:p-5">
       {/* Row 1: Header + Space Default & Picker Toggle */}
-      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-sm font-semibold tracking-tight text-[var(--ink)]">
+          <h2 className="text-sm font-semibold tracking-tight text-[var(--ink)] sm:text-[15px]">
             {t("测试项目")}
           </h2>
           <span
@@ -188,7 +188,7 @@ export function TestItemsBar({
               type="button"
               disabled={savingSpaceDefault}
               onClick={onOpenSaveSpaceDefault}
-              className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--brand-ink)]"
+              className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--brand-ink)]"
             >
               {savingSpaceDefault ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -203,7 +203,7 @@ export function TestItemsBar({
             type="button"
             aria-expanded={pickerOpen}
             onClick={() => setPickerOpen((v) => !v)}
-            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
               pickerOpen
                 ? "border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
                 : "btn-secondary"
@@ -236,10 +236,10 @@ export function TestItemsBar({
                 aria-pressed={active}
                 title={preset.description}
                 onClick={() => onSelectPreset(preset.id)}
-                className={`group flex min-w-0 items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-colors ${
+                className={`group flex min-w-0 items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors ${
                   active
                     ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                    : "border-[var(--line)] bg-[var(--surface-2)]/40 text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:bg-[var(--surface)] hover:text-[var(--ink)]"
+                    : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--ink)] active:bg-[var(--surface-2)]"
                 }`}
               >
                 <span className="flex min-w-0 items-center gap-2">
@@ -270,7 +270,7 @@ export function TestItemsBar({
 
       {/* Row 2B: Saved Custom Presets Strip */}
       {rules.length > 0 && (
-        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+        <div className="mt-3 flex flex-wrap items-center gap-1.5">
           <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--muted)]">
             <Bookmark className="h-3 w-3" />
             {t("常用预设")}
@@ -295,7 +295,7 @@ export function TestItemsBar({
                     className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                       active
                         ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                        : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
+                        : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--ink)]"
                     }`}
                   >
                     <span>{rule.name}</span>
@@ -312,7 +312,7 @@ export function TestItemsBar({
 
       {/* Row 3: Selected Test Item Chips (only shown for custom selections, rules, empty, or unavailable warnings) */}
       {showSelectedChips && (
-        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+        <div className="mt-3 flex flex-wrap items-center gap-1.5">
           {selectedItems.length === 0 ? (
             <span className="text-xs font-medium text-[var(--warn)]">
               {t("尚未选择检测项，请点击上方预设或「自选检测项」勾选。")}
@@ -326,10 +326,10 @@ export function TestItemsBar({
                 return (
                   <span
                     key={id}
-                    className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-medium ${
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium ${
                       isUnavailable
-                        ? "bg-[var(--warn-soft)] text-[var(--warn)]"
-                        : "bg-[var(--surface-2)] text-[var(--ink-2)]"
+                        ? "border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]"
+                        : "border-[var(--line)] bg-[var(--surface-2)] text-[var(--ink-2)]"
                     }`}
                   >
                     {isUnavailable && (
@@ -341,7 +341,7 @@ export function TestItemsBar({
                         type="button"
                         aria-label={t("移除 {0}", label)}
                         onClick={() => onToggleItem(item, true)}
-                        className="ml-0.5 rounded-full p-0.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-3)] hover:text-[var(--ink)]"
+                        className="ml-0.5 rounded p-0.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-3)] hover:text-[var(--ink)]"
                       >
                         <X className="h-3 w-3" />
                       </button>
@@ -353,7 +353,7 @@ export function TestItemsBar({
                 <button
                   type="button"
                   onClick={() => setTagsExpanded(true)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--surface-2)]/70 px-2 py-0.5 text-xs font-medium text-[var(--brand-ink)] transition-colors hover:bg-[var(--brand-soft)]"
+                  className="inline-flex items-center gap-1 rounded-md bg-[var(--surface-2)] px-2 py-0.5 text-xs font-medium text-[var(--brand-ink)] transition-colors hover:bg-[var(--brand-soft)]"
                 >
                   +{hiddenTagCount} {t("展开全部")}
                 </button>
@@ -362,7 +362,7 @@ export function TestItemsBar({
                 <button
                   type="button"
                   onClick={() => setTagsExpanded(false)}
-                  className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-medium text-[var(--muted)] transition-colors hover:text-[var(--ink)]"
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-[var(--muted)] transition-colors hover:text-[var(--ink)]"
                 >
                   {t("收起")}
                 </button>
@@ -385,7 +385,7 @@ export function TestItemsBar({
 
       {/* Expandable Categorized Item Picker Panel */}
       {pickerOpen && (
-        <div className="mt-3 rounded-xl bg-[var(--surface-2)]/45 p-3.5">
+        <div className="mt-3.5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-3.5 sm:p-4">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-[var(--ink)]">
               {t("全部可用检测项")}
@@ -411,13 +411,13 @@ export function TestItemsBar({
               return (
                 <div key={cat}>
                   <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold text-[var(--muted)]">
+                    <span className="text-xs font-semibold text-[var(--muted)]">
                       {t(CATEGORY_LABELS[cat] || cat)}{" "}
                       <span className="font-mono font-normal tabular-nums">
                         ({pickedCount}/{availableList.length})
                       </span>
                     </span>
-                    <div className="flex items-center gap-2.5 text-[11px]">
+                    <div className="flex items-center gap-2.5 text-xs">
                       {availableList.length > 0 &&
                         pickedCount < availableList.length && (
                           <button
@@ -462,13 +462,13 @@ export function TestItemsBar({
                               ? item.description || ""
                               : avail.reason || ""
                           }
-                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
                             checked && !avail.available
                               ? "border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)]"
                               : checked
                                 ? "border-[var(--brand)] bg-[var(--brand-soft)] font-semibold text-[var(--brand-ink)]"
                                 : avail.available
-                                  ? "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
+                                  ? "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--ink)]"
                                   : "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)] opacity-55"
                           }`}
                         >

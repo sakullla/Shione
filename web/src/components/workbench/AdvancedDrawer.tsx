@@ -35,6 +35,8 @@ const SORT_OPTIONS = [
 
 export interface AdvancedDrawerProps {
   onClose: () => void;
+  activeTab?: "filter" | "params";
+  onTabChange?: (tab: "filter" | "params") => void;
   hasActiveFilters: boolean;
   includeText: string;
   onChangeIncludeText: (v: string) => void;
@@ -84,6 +86,8 @@ export interface AdvancedDrawerProps {
 
 export function AdvancedDrawer({
   onClose,
+  activeTab,
+  onTabChange,
   hasActiveFilters,
   includeText,
   onChangeIncludeText,
@@ -129,12 +133,17 @@ export function AdvancedDrawer({
   ephemeral,
   onChangeEphemeral,
 }: AdvancedDrawerProps) {
-  const [tab, setTab] = useState<"filter" | "params">("filter");
+  const [internalTab, setInternalTab] = useState<"filter" | "params">("filter");
+  const tab = activeTab ?? internalTab;
+  const setTab = (next: "filter" | "params") => {
+    setInternalTab(next);
+    onTabChange?.(next);
+  };
   const showBandwidthParams = hasDownloadItem || hasUploadItem;
 
   return (
-    <div className="rounded-xl bg-[var(--surface-2)]/40 p-4 sm:p-5">
-      <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-3">
+    <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-4">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-3">
         <SegmentedControl<"filter" | "params">
           size="sm"
           ariaLabel={t("高级设置分组")}
@@ -210,7 +219,7 @@ export function AdvancedDrawer({
                 className="field-input font-mono text-xs"
               />
               {includeRegexErr && (
-                <p className="text-[11px] text-[var(--bad)]">
+                <p className="text-xs text-[var(--bad)]">
                   {includeRegexErr}
                 </p>
               )}
@@ -228,7 +237,7 @@ export function AdvancedDrawer({
                 className="field-input font-mono text-xs"
               />
               {excludeRegexErr && (
-                <p className="text-[11px] text-[var(--bad)]">
+                <p className="text-xs text-[var(--bad)]">
                   {excludeRegexErr}
                 </p>
               )}
@@ -248,10 +257,10 @@ export function AdvancedDrawer({
                     type="button"
                     aria-pressed={active}
                     onClick={() => onToggleProtocol(proto)}
-                    className={`rounded-full border px-2.5 py-1 font-mono text-[11px] font-medium uppercase transition-colors ${
+                    className={`rounded-lg border px-2.5 py-1 font-mono text-xs font-medium uppercase transition-colors ${
                       active
                         ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                        : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--ink)]"
+                        : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--brand-line)] hover:text-[var(--ink)]"
                     }`}
                   >
                     {proto}
@@ -266,25 +275,25 @@ export function AdvancedDrawer({
       {tab === "params" && (
         <div className="space-y-4">
           {showBandwidthParams && (
-            <div className="space-y-3 rounded-xl border border-[var(--brand-line)] bg-[var(--brand-soft)]/35 p-3.5">
+            <div className="space-y-3 rounded-xl border border-[var(--brand-line)] bg-[var(--brand-soft)]/30 p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--brand-ink)]">
                   <Gauge className="h-3.5 w-3.5" />
                   {t("带宽测速参数")}
                 </div>
-                <span className="text-[11px] text-[var(--muted)] tabular-nums">
+                <span className="text-xs text-[var(--muted)] tabular-nums">
                   {selectedBackendsCount > 1
                     ? t("多后端取各测速后端最小生效默认与上限")
                     : t("留空按所选测速后端生效默认执行")}
                 </span>
               </div>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 {hasDownloadItem && (
                   <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                     <span className="flex items-center justify-between gap-1">
                       <span>{t("下载测速时长（秒）")}</span>
                       {effectiveSpeed.max_download_seconds > 0 && (
-                        <span className="text-[10px] font-normal text-[var(--muted)] tabular-nums">
+                        <span className="text-[11px] font-normal text-[var(--muted)] tabular-nums">
                           {t("上限 {0}s", effectiveSpeed.max_download_seconds)}
                         </span>
                       )}
@@ -308,7 +317,7 @@ export function AdvancedDrawer({
                     <span className="flex items-center justify-between gap-1">
                       <span>{t("上传测速时长（秒）")}</span>
                       {effectiveSpeed.max_upload_seconds > 0 && (
-                        <span className="text-[10px] font-normal text-[var(--muted)] tabular-nums">
+                        <span className="text-[11px] font-normal text-[var(--muted)] tabular-nums">
                           {t("上限 {0}s", effectiveSpeed.max_upload_seconds)}
                         </span>
                       )}
@@ -332,7 +341,7 @@ export function AdvancedDrawer({
                     <div className="flex items-center justify-between gap-1">
                       <span>{t("下载线程数")}</span>
                       {effectiveSpeed.max_download_threads > 0 && (
-                        <span className="text-[10px] font-normal text-[var(--muted)] tabular-nums">
+                        <span className="text-[11px] font-normal text-[var(--muted)] tabular-nums">
                           {t(
                             "上限 {0} 线程",
                             effectiveSpeed.max_download_threads
@@ -359,10 +368,10 @@ export function AdvancedDrawer({
                       <button
                         type="button"
                         onClick={() => onChangeDownloadThreads("")}
-                        className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums ${
+                        className={`rounded-md border px-2 py-0.5 text-[11px] font-medium tabular-nums transition-colors ${
                           !downloadThreads
                             ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
-                            : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)]"
+                            : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--ink)]"
                         }`}
                       >
                         {t("默认")}
@@ -374,10 +383,10 @@ export function AdvancedDrawer({
                           key={n}
                           type="button"
                           onClick={() => onChangeDownloadThreads(String(n))}
-                          className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums ${
+                          className={`rounded-md border px-2 py-0.5 text-[11px] font-medium tabular-nums transition-colors ${
                             downloadThreads === String(n)
                               ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
-                              : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)]"
+                              : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--ink)]"
                           }`}
                         >
                           {n}T
@@ -391,7 +400,7 @@ export function AdvancedDrawer({
                     <div className="flex items-center justify-between gap-1">
                       <span>{t("上传线程数")}</span>
                       {effectiveSpeed.max_upload_threads > 0 && (
-                        <span className="text-[10px] font-normal text-[var(--muted)] tabular-nums">
+                        <span className="text-[11px] font-normal text-[var(--muted)] tabular-nums">
                           {t("上限 {0} 线程", effectiveSpeed.max_upload_threads)}
                         </span>
                       )}
@@ -414,10 +423,10 @@ export function AdvancedDrawer({
                       <button
                         type="button"
                         onClick={() => onChangeUploadThreads("")}
-                        className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums ${
+                        className={`rounded-md border px-2 py-0.5 text-[11px] font-medium tabular-nums transition-colors ${
                           !uploadThreads
                             ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
-                            : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)]"
+                            : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--ink)]"
                         }`}
                       >
                         {t("默认")}
@@ -429,10 +438,10 @@ export function AdvancedDrawer({
                           key={n}
                           type="button"
                           onClick={() => onChangeUploadThreads(String(n))}
-                          className={`rounded-md border px-2 py-0.5 text-[10px] font-medium tabular-nums ${
+                          className={`rounded-md border px-2 py-0.5 text-[11px] font-medium tabular-nums transition-colors ${
                             uploadThreads === String(n)
                               ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
-                              : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)]"
+                              : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--ink)]"
                           }`}
                         >
                           {n}T
@@ -471,7 +480,7 @@ export function AdvancedDrawer({
             </div>
           )}
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
               <span>{t("节点并发数")}</span>
               <input
@@ -523,12 +532,12 @@ export function AdvancedDrawer({
           </div>
 
           {selectedBackendsCount >= 2 && onChangeBackendMode && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/45 px-3.5 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3.5 py-3">
               <div className="space-y-0.5">
                 <div className="text-xs font-semibold text-[var(--ink)]">
                   {t("多后端调度模式")}
                 </div>
-                <p className="text-[11px] text-[var(--muted)]">
+                <p className="text-xs text-[var(--muted)]">
                   {backendMode === "serial"
                     ? t("按所选顺序逐一执行各测速后端，避免节点同时被多端压测互相干扰。")
                     : backendMode === "pipeline"

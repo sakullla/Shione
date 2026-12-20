@@ -41,7 +41,6 @@ export function RecentTasksBar({
   actorId?: string;
   onRetest?: (taskId: string) => void;
   retestingTaskId?: string | null;
-  compact?: boolean;
 }) {
   const activeCount = tasks.filter((item) => !isTerminalState(item.state)).length;
   // Collapsed by default unless tasks are actively running
@@ -56,9 +55,9 @@ export function RecentTasksBar({
 
   return (
     <div className="card-surface overflow-hidden rounded-xl">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
         {/* Left: calm live backend status */}
-        <div className="flex min-w-0 flex-wrap items-center gap-2.5 text-xs">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
           <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ink-2)]">
             <span
               aria-hidden="true"
@@ -80,7 +79,7 @@ export function RecentTasksBar({
         </div>
 
         {/* Right: toggle & history link */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1">
           {tasks.length > 0 && (
             <button
               type="button"
@@ -89,7 +88,7 @@ export function RecentTasksBar({
                 userToggledRef.current = true;
                 setExpanded((v) => !v);
               }}
-              className="btn-ghost inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-[var(--ink-2)]"
+              className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--ink-2)]"
             >
               <Clock className="h-3.5 w-3.5 text-[var(--muted)]" />
               <span>{t("近期任务")}</span>
@@ -107,13 +106,13 @@ export function RecentTasksBar({
             href="#history"
             className="btn-ghost inline-flex items-center gap-0.5 rounded-lg px-2 py-1 text-xs font-medium text-[var(--brand-ink)]"
           >
-            {t("查看全部记录")}
+            <span>{t("查看全部记录")}</span>
             <ChevronRight className="h-3.5 w-3.5" />
           </a>
         </div>
       </div>
 
-      {/* Collapsible scannable 1-line recent tasks list */}
+      {/* Collapsible scannable recent tasks list */}
       {expanded && tasks.length > 0 && (
         <div className="divide-y divide-[var(--line)] border-t border-[var(--line)]">
           {tasks.map((task) => {
@@ -128,14 +127,14 @@ export function RecentTasksBar({
             return (
               <div
                 key={task.task_id}
-                className="flex items-center justify-between gap-2 px-4 py-2 transition-colors hover:bg-[var(--surface-2)]/45"
+                className="flex items-center justify-between gap-2 px-4 py-2.5 transition-colors hover:bg-[var(--surface-2)]/45"
               >
                 <a
                   href={`#task/${encodeURIComponent(task.task_id)}`}
-                  className="flex min-w-0 flex-1 items-center gap-2.5"
+                  className="flex min-w-0 flex-1 items-start gap-2"
                 >
                   <span
-                    className={`h-2 w-2 shrink-0 rounded-full ${
+                    className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
                       !terminal
                         ? "bg-[var(--info)] animate-pulse"
                         : task.state === "completed"
@@ -145,54 +144,57 @@ export function RecentTasksBar({
                             : "bg-[var(--bad)]"
                     }`}
                   />
-                  <span className="min-w-0 truncate text-xs font-medium text-[var(--ink)]">
-                    {task.title ||
-                      task.source_label ||
-                      (task.report_number
-                        ? `${t("检测报告")} #${task.report_number}`
-                        : task.task_id)}
-                  </span>
-                  {diagMode && (
-                    <Badge tone="brand" className="hidden sm:inline-flex">
-                      {isRouteDiag ? (
-                        <Route className="h-2.5 w-2.5 shrink-0" />
-                      ) : (
-                        <Gauge className="h-2.5 w-2.5 shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-xs font-medium text-[var(--ink)]">
+                      {task.title ||
+                        task.source_label ||
+                        (task.report_number
+                          ? `${t("检测报告")} #${task.report_number}`
+                          : task.task_id)}
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--muted)] tabular-nums">
+                      <span>{formatRelativeTime(task.created_at)}</span>
+                      {task.progress?.nodes_total ? (
+                        <span>
+                          · {task.progress.nodes_total} {t("节点")}
+                        </span>
+                      ) : null}
+                      {diagMode && (
+                        <Badge tone="brand">
+                          {isRouteDiag ? (
+                            <Route className="h-2.5 w-2.5 shrink-0" />
+                          ) : (
+                            <Gauge className="h-2.5 w-2.5 shrink-0" />
+                          )}
+                          <span className="truncate">
+                            {t(diagnosticLabels[diagMode])}
+                          </span>
+                        </Badge>
                       )}
-                      <span className="truncate">
-                        {t(diagnosticLabels[diagMode])}
-                      </span>
-                    </Badge>
-                  )}
-                  {showStateBadge && (
-                    <Badge tone={statusTone(task.state)}>
-                      {statusLabel(task.state)}
-                    </Badge>
-                  )}
-                  {task.ephemeral && !showStateBadge && (
-                    <Badge tone="warn">
-                      <Shield className="h-2.5 w-2.5" />
-                      {t("零存留")}
-                    </Badge>
-                  )}
-                  <span className="ml-auto hidden shrink-0 text-[11px] text-[var(--muted)] tabular-nums sm:inline">
-                    {formatRelativeTime(task.created_at)}
-                    {task.progress?.nodes_total
-                      ? ` · ${task.progress.nodes_total} ${t("节点")}`
-                      : ""}
-                  </span>
+                      {showStateBadge && (
+                        <Badge tone={statusTone(task.state)}>
+                          {statusLabel(task.state)}
+                        </Badge>
+                      )}
+                      {task.ephemeral && !showStateBadge && (
+                        <Badge tone="warn">
+                          <Shield className="h-2.5 w-2.5" />
+                          {t("零存留")}
+                        </Badge>
+                      )}
+                    </div>
+                  </div>
                 </a>
 
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="flex shrink-0 items-center gap-0.5">
                   {terminal && reviewLink && (
                     <a
                       href={reviewLink}
                       aria-label={t("重新诊断")}
                       title={t("重新诊断")}
-                      className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--brand-ink)]"
+                      className="btn-ghost inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--brand-ink)]"
                     >
-                      <RotateCcw className="h-3 w-3 shrink-0" />
-                      <span className="hidden sm:inline">{t("重新诊断")}</span>
+                      <RotateCcw className="h-3.5 w-3.5 shrink-0" />
                     </a>
                   )}
                   {terminal && !task.diagnostic_mode && !task.ephemeral && onRetest && (

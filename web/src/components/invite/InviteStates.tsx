@@ -203,7 +203,7 @@ export function InviteChrome({
 }) {
   const { theme, toggleTheme, lang, toggleLang } = useApp();
   const mini = isMiniApp();
-  const widthClass = wide ? "max-w-[1320px]" : "max-w-2xl";
+  const widthClass = wide ? "max-w-[1360px]" : "max-w-[760px]";
 
   // Keep Telegram Mini App BackButton hidden by default in InviteChrome so
   // the native Close button stays visible unless an overlay claims BackButton.
@@ -222,7 +222,7 @@ export function InviteChrome({
     <div className="relative flex min-h-[100dvh] flex-col bg-[var(--bg)] text-[var(--ink)]">
       <header className="nav-glass sticky top-0 z-30 border-b border-[var(--line)]">
         <div
-          className={`mx-auto flex h-12 ${widthClass} items-center justify-between gap-3 px-4 transition-[max-width] duration-200`}
+          className={`mx-auto flex h-[52px] ${widthClass} items-center justify-between gap-3 px-4 transition-[max-width] duration-200 sm:px-6`}
         >
           <div className="flex min-w-0 items-center gap-2">
             <img
@@ -230,13 +230,13 @@ export function InviteChrome({
               alt=""
               width={24}
               height={24}
-              className="h-6 w-6 shrink-0 rounded-lg"
+              className="h-6 w-6 shrink-0 rounded-md"
             />
             <div className="flex min-w-0 items-baseline gap-2">
               <span className="truncate text-sm font-bold tracking-tight text-[var(--ink)]">
                 Shione
               </span>
-              <span className="hidden truncate text-[11px] text-[var(--muted)] min-[360px]:inline">
+              <span className="hidden truncate text-xs text-[var(--muted)] min-[360px]:inline">
                 {t("群聊受邀测速")}
               </span>
             </div>
@@ -246,7 +246,7 @@ export function InviteChrome({
             <button
               type="button"
               onClick={toggleLang}
-              className="btn-ghost inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-xs font-medium"
+              className="btn-ghost inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-medium"
             >
               <Globe className="h-3.5 w-3.5" />
               {lang === "en" ? "中文" : "EN"}
@@ -255,7 +255,7 @@ export function InviteChrome({
               type="button"
               onClick={toggleTheme}
               aria-label={theme === "dark" ? t("切换到浅色") : t("切换到深色")}
-              className="btn-ghost inline-flex h-8 w-8 items-center justify-center rounded-full"
+              className="btn-ghost inline-flex h-8 w-8 items-center justify-center rounded-lg"
             >
               {theme === "dark" ? (
                 <Sun className="h-4 w-4" />
@@ -268,7 +268,7 @@ export function InviteChrome({
                 type="button"
                 onClick={closeMini}
                 aria-label={t("返回群聊")}
-                className="btn-ghost inline-flex h-8 w-8 items-center justify-center rounded-full"
+                className="btn-ghost inline-flex h-8 w-8 items-center justify-center rounded-lg"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -278,10 +278,10 @@ export function InviteChrome({
       </header>
 
       <main
-        className={`relative z-10 mx-auto w-full ${widthClass} flex-1 px-4 pt-3.5 transition-[max-width] duration-200 sm:pt-5 ${
+        className={`relative z-10 mx-auto w-full ${widthClass} flex-1 px-4 pt-4 transition-[max-width] duration-200 sm:px-6 sm:pt-5 ${
           footer
-            ? "pb-[calc(9rem+env(safe-area-inset-bottom))] sm:pb-[calc(7rem+env(safe-area-inset-bottom))]"
-            : "pb-[calc(2.25rem+env(safe-area-inset-bottom))]"
+            ? "pb-[calc(9rem+max(env(safe-area-inset-bottom,0px),var(--tg-safe-area-inset-bottom,0px)))] sm:pb-[calc(7rem+max(env(safe-area-inset-bottom,0px),var(--tg-safe-area-inset-bottom,0px)))]"
+            : "pb-[calc(2.25rem+max(env(safe-area-inset-bottom,0px),var(--tg-safe-area-inset-bottom,0px)))]"
         }`}
       >
         {children}
@@ -290,7 +290,7 @@ export function InviteChrome({
       {footer && (
         <div className="nav-glass fixed inset-x-0 bottom-0 z-30 border-t border-[var(--line)]">
           <div
-            className={`mx-auto ${widthClass} px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))]`}
+            className={`mx-auto ${widthClass} px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom,0px),var(--tg-safe-area-inset-bottom,0px))] sm:px-6`}
           >
             {footer}
           </div>
@@ -319,12 +319,12 @@ export function InviteContextHero({
 
   if (compact) {
     return (
-      <section className="card-surface overflow-hidden rounded-2xl">
-        <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 sm:px-4">
+      <Card noPadding className="overflow-hidden">
+        <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-5">
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 items-center gap-1.5">
               <Users className="h-3.5 w-3.5 shrink-0 text-[var(--brand)]" />
-              <span className="truncate text-[13.5px] font-semibold tracking-tight text-[var(--ink)]">
+              <span className="truncate text-sm font-semibold tracking-tight text-[var(--ink)]">
                 {invite.group_title || invite.group_id}
               </span>
               {invite.require_confirm && (
@@ -333,7 +333,7 @@ export function InviteContextHero({
                 </Badge>
               )}
             </div>
-            <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] text-[var(--muted)]">
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-[var(--muted)]">
               <span className="truncate">
                 {t("由 {0} 邀请", invite.sponsor_name || t("群成员"))}
               </span>
@@ -354,7 +354,7 @@ export function InviteContextHero({
 
           {showExpiryCountdown && (
             <span
-              className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold tabular-nums ${
+              className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-semibold tabular-nums ${
                 expiryWarn
                   ? "bg-[var(--warn-soft)] text-[var(--warn)]"
                   : "bg-[var(--surface-2)] text-[var(--ink-2)]"
@@ -365,13 +365,13 @@ export function InviteContextHero({
             </span>
           )}
         </div>
-      </section>
+      </Card>
     );
   }
 
   return (
-    <section className="card-surface overflow-hidden rounded-2xl">
-      <div className="px-4 py-3 sm:px-5">
+    <Card noPadding className="overflow-hidden">
+      <div className="px-4 py-3.5 sm:px-5">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -408,7 +408,7 @@ export function InviteContextHero({
           {showExpiryCountdown && (
             <div className="flex flex-wrap items-center gap-2 sm:shrink-0 sm:flex-col sm:items-end sm:gap-0.5">
               <span
-                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums ${
+                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2.5 py-0.5 text-xs font-semibold tabular-nums ${
                   expiryWarn
                     ? "bg-[var(--warn-soft)] text-[var(--warn)]"
                     : "bg-[var(--surface-2)] text-[var(--ink)]"
@@ -429,13 +429,13 @@ export function InviteContextHero({
         </div>
       </div>
 
-      <div className="flex items-center gap-2 border-t border-[var(--line)] bg-[var(--surface-2)]/30 px-4 py-2 text-[11px] text-[var(--muted)] sm:px-5">
+      <div className="flex items-center gap-2 border-t border-[var(--line)] bg-[var(--surface-2)]/30 px-4 py-2 text-xs text-[var(--muted)] sm:px-5">
         <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
         <span>
           {t("原始订阅仅用于本次解析，绝不发往群聊或泄露给无关成员。")}
         </span>
       </div>
-    </section>
+    </Card>
   );
 }
 
@@ -489,10 +489,10 @@ export function InviteUnauthenticatedState({
 }) {
   return (
     <InviteChrome>
-      <div className="pt-4 space-y-4">
-        <div className="card-surface overflow-hidden rounded-2xl">
+      <div className="space-y-4 pt-4">
+        <Card noPadding className="overflow-hidden">
           <div className="border-b border-[var(--line)] px-5 py-7 text-center sm:px-6">
-            <div className="mx-auto mb-3.5 flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]">
+            <div className="mx-auto mb-3.5 flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]">
               <Send className="h-5 w-5" />
             </div>
             <h1 className="text-base font-bold tracking-tight text-[var(--ink)] sm:text-lg">
@@ -559,7 +559,7 @@ export function InviteUnauthenticatedState({
               </span>
             </div>
           </div>
-        </div>
+        </Card>
       </div>
     </InviteChrome>
   );
@@ -607,21 +607,21 @@ export function InviteErrorState({
   return (
     <InviteChrome>
       <div className="pt-6">
-        <div className="card-surface mx-auto max-w-lg rounded-2xl p-6 text-center sm:p-8">
+        <Card className="mx-auto max-w-lg p-6 text-center sm:p-8">
           <div
-            className={`mx-auto mb-4 flex h-13 w-13 items-center justify-center rounded-2xl border ${toneBox[desc.tone]}`}
+            className={`mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl border ${toneBox[desc.tone]}`}
           >
             {desc.icon}
           </div>
           <h1 className="text-base font-bold tracking-tight text-[var(--ink)] sm:text-lg">
             {desc.title}
           </h1>
-          <p className="mx-auto mt-2 max-w-sm text-xs leading-relaxed text-[var(--muted)] sm:text-[13px]">
+          <p className="mx-auto mt-2 max-w-sm text-xs leading-relaxed text-[var(--muted)] sm:text-sm">
             {desc.description}
           </p>
 
           {error.code === "claimed_by_other" && claimRemainingMs > 0 && (
-            <div className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-[var(--warn-line)] bg-[var(--warn-soft)] px-3 py-1 text-xs font-semibold text-[var(--warn)] tabular-nums">
+            <div className="mt-4 inline-flex items-center gap-1.5 rounded-md border border-[var(--warn-line)] bg-[var(--warn-soft)] px-3 py-1 text-xs font-semibold text-[var(--warn)] tabular-nums">
               <Clock className="h-3.5 w-3.5" />
               {t("预计最迟释放倒计时：{0}", formatCountdown(claimRemainingMs))}
             </div>
@@ -632,7 +632,7 @@ export function InviteErrorState({
               <button
                 type="button"
                 onClick={onRetry}
-                className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+                className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 {t("重新检查")}
@@ -642,7 +642,7 @@ export function InviteErrorState({
               <button
                 type="button"
                 onClick={() => navigateTo("account")}
-                className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+                className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
               >
                 <ExternalLink className="h-3.5 w-3.5" />
                 {t("前往绑定 Telegram")}
@@ -654,8 +654,8 @@ export function InviteErrorState({
                 onClick={onCloseToGroup}
                 className={
                   desc.retryable
-                    ? "btn-secondary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium"
-                    : "btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+                    ? "btn-secondary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium"
+                    : "btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
                 }
               >
                 {t("返回群聊")}
@@ -665,13 +665,13 @@ export function InviteErrorState({
               <button
                 type="button"
                 onClick={() => navigateTo("home")}
-                className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium"
+                className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium"
               >
                 {t("前往工作台")}
               </button>
             )}
           </div>
-        </div>
+        </Card>
       </div>
     </InviteChrome>
   );
@@ -691,8 +691,8 @@ export function InviteReleasedState({
   return (
     <InviteChrome>
       <div className="pt-6">
-        <div className="card-surface mx-auto max-w-lg rounded-2xl p-6 text-center sm:p-8">
-          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)]">
+        <Card className="mx-auto max-w-lg p-6 text-center sm:p-8">
+          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)]">
             <CheckCircle2 className="h-5 w-5" />
           </div>
           <h1 className="text-base font-bold text-[var(--ink)] sm:text-lg">
@@ -708,7 +708,7 @@ export function InviteReleasedState({
               <button
                 type="button"
                 onClick={onCloseToGroup}
-                className="btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
+                className="btn-primary rounded-lg px-4 py-2 text-xs font-semibold"
               >
                 {t("返回群聊")}
               </button>
@@ -716,13 +716,13 @@ export function InviteReleasedState({
             <button
               type="button"
               onClick={onReopen}
-              className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium"
+              className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               {t("重新打开邀请")}
             </button>
           </div>
-        </div>
+        </Card>
       </div>
     </InviteChrome>
   );
@@ -753,7 +753,7 @@ export function InviteSponsorClaimedState({
         />
         <Card>
           <div className="flex flex-col items-center py-6 text-center">
-            <div className="mb-3.5 flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--info-line)] bg-[var(--info-soft)] text-[var(--info)]">
+            <div className="mb-3.5 flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--info-line)] bg-[var(--info-soft)] text-[var(--info)]">
               <Users className="h-5 w-5 animate-pulse" />
             </div>
             <h2 className="text-base font-bold text-[var(--ink)]">
@@ -765,7 +765,7 @@ export function InviteSponsorClaimedState({
               )}
             </p>
             {claimRemainingMs > 0 && (
-              <div className="mt-3.5 inline-flex items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--surface-2)] px-3 py-1 text-xs font-medium text-[var(--ink-2)] tabular-nums">
+              <div className="mt-3.5 inline-flex items-center gap-1.5 rounded-md border border-[var(--line)] bg-[var(--surface-2)] px-3 py-1 text-xs font-medium text-[var(--ink-2)] tabular-nums">
                 <Clock className="h-3.5 w-3.5" />
                 {t("当前租约剩余 {0}", formatCountdown(claimRemainingMs))}
               </div>
@@ -774,7 +774,7 @@ export function InviteSponsorClaimedState({
               <button
                 type="button"
                 onClick={onRefresh}
-                className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium"
+                className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 {t("刷新状态")}
@@ -783,7 +783,7 @@ export function InviteSponsorClaimedState({
                 <button
                   type="button"
                   onClick={onCloseToGroup}
-                  className="btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
+                  className="btn-primary rounded-lg px-4 py-2 text-xs font-semibold"
                 >
                   {t("返回群聊")}
                 </button>
@@ -825,7 +825,7 @@ export function InvitePendingConfirmState({
         />
         <Card>
           <div className="flex flex-col items-center py-6 text-center">
-            <div className="mb-3.5 flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]">
+            <div className="mb-3.5 flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]">
               <Hourglass className="h-5 w-5 animate-pulse" />
             </div>
             <Badge tone="warn" dot>{t("等待发起人确认")}</Badge>
@@ -839,7 +839,7 @@ export function InvitePendingConfirmState({
               )}
             </p>
 
-            <div className="mt-4 grid w-full max-w-sm grid-cols-2 gap-2.5 rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/60 p-3.5 text-left text-xs">
+            <div className="mt-4 grid w-full max-w-sm grid-cols-2 gap-2.5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/60 p-3.5 text-left text-xs">
               <div>
                 <div className="text-[11px] text-[var(--muted)]">
                   {t("测试方案")}
@@ -863,7 +863,7 @@ export function InvitePendingConfirmState({
               <button
                 type="button"
                 onClick={onRefresh}
-                className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium"
+                className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 {t("刷新状态")}
@@ -873,7 +873,7 @@ export function InvitePendingConfirmState({
                   type="button"
                   disabled={openingWorkspace}
                   onClick={onOpenSponsorWorkspace}
-                  className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
                 >
                   {openingWorkspace ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -889,8 +889,8 @@ export function InvitePendingConfirmState({
                   onClick={onCloseToGroup}
                   className={
                     invite.role === "sponsor" && invite.draft_id
-                      ? "btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
-                      : "btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
+                      ? "btn-secondary rounded-lg px-4 py-2 text-xs font-medium"
+                      : "btn-primary rounded-lg px-4 py-2 text-xs font-semibold"
                   }
                 >
                   {t("返回群聊")}

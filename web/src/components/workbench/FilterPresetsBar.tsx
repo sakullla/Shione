@@ -100,7 +100,7 @@ export function FilterPresetsBar({
           <button
             type="button"
             onClick={onResetFilters}
-            className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--bad)]"
+            className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--bad)]"
           >
             <RotateCcw className="h-3 w-3" />
             {t("清空筛选")}
@@ -125,12 +125,12 @@ export function FilterPresetsBar({
                   onChangeExclude(toggleTokens(excludeText, preset.keywords));
                 }
               }}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
                 active
                   ? preset.mode === "exclude"
                     ? "border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]"
                     : "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                  : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
+                  : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--ink)]"
               }`}
             >
               {active && <Check className="h-3 w-3 shrink-0" />}
