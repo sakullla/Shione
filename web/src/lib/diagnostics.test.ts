@@ -95,19 +95,87 @@ it("marks missing segments and never exports addresses or conditions", () => {
 });
 
 it("drops unreadable Telegram overrides at startup and on a later host change", () => {
-  const styles = new Map<string,string>();
-  const root = {dataset:{mini:"true"}, classList:{toggle(){}}, style:{
-    setProperty:(k:string,v:string)=>styles.set(k,v), removeProperty:(k:string)=>styles.delete(k),
-  }};
-  const tg = { colorScheme:"light",themeParams:{bg_color:"#fff",text_color:"#111",hint_color:"#eee",button_color:"#fefefe"} };
-  const win = {Telegram:{WebApp:tg}} as {Telegram:unknown; __applyTelegramTheme?:(b:boolean)=>unknown};
-  const src = readFileSync(new URL("../../public/assets/theme-boot.js",import.meta.url),"utf8");
-  runInNewContext(src,{window:win,document:{documentElement:root,querySelector:()=>null},navigator:{language:"zh"}});
-  assert.equal(styles.get("--muted"),"#111");
-  assert.equal(styles.get("--brand"),"#03639b");
-  tg.themeParams.text_color="#fff";
+  const styles = new Map<string, string>();
+  const root = {
+    dataset: { mini: "true" } as Record<string, string | undefined>,
+    classList: { toggle() {} },
+    style: {
+      setProperty: (k: string, v: string) => styles.set(k, v),
+      removeProperty: (k: string) => styles.delete(k),
+    },
+  };
+  const meta = { content: "" };
+  const tg = {
+    colorScheme: "light",
+    themeParams: {
+      bg_color: "#fff",
+      text_color: "#111",
+      hint_color: "#eee",
+      button_color: "#fefefe",
+    },
+  };
+  const win = { Telegram: { WebApp: tg } } as {
+    Telegram: unknown;
+    __applyTelegramTheme?: (b: boolean) => unknown;
+  };
+  const src = readFileSync(
+    new URL("../../public/assets/theme-boot.js", import.meta.url),
+    "utf8"
+  );
+  runInNewContext(src, {
+    window: win,
+    document: { documentElement: root, querySelector: () => meta },
+    navigator: { language: "zh" },
+  });
+  assert.equal(root.dataset.tgTheme, "1");
+  assert.equal(styles.get("--muted"), "#111");
+  assert.equal(styles.get("--brand"), "#0f628b");
+  assert.equal(styles.get("--brand-on"), "#ffffff");
+  for (const derivedKey of [
+    "--surface-2",
+    "--surface-3",
+    "--line",
+    "--line-strong",
+    "--brand-soft",
+    "--brand-line",
+    "--ring",
+    "--ink-2",
+  ]) {
+    assert.ok(styles.get(derivedKey), `expected derived token ${derivedKey}`);
+  }
+  assert.notEqual(styles.get("--ink-2"), styles.get("--ink"));
+  assert.notEqual(styles.get("--surface-2"), styles.get("--surface"));
+  assert.notEqual(styles.get("--surface-3"), styles.get("--surface-2"));
+  assert.equal(meta.content, "#fff");
+
+  // Dark host theme derives dark neutral surfaces and falls back brand safely
+  root.dataset.theme = "dark";
+  tg.colorScheme = "dark";
+  tg.themeParams = {
+    bg_color: "#111827",
+    text_color: "#f1f5f9",
+    hint_color: "#94a3b8",
+    button_color: "#4f46e5",
+  };
+  assert.ok(win.__applyTelegramTheme!(true));
+  assert.equal(root.dataset.tgTheme, "1");
+  assert.equal(styles.get("--brand"), "#38bdf8");
+  assert.equal(styles.get("--brand-on"), "#08111a");
+  assert.ok(styles.get("--surface-2"));
+  assert.ok(styles.get("--ring"));
+
+  // Low-contrast host update cleanly rolls back all Telegram CSS overrides
+  root.dataset.theme = "light";
+  tg.colorScheme = "light";
+  tg.themeParams = {
+    bg_color: "#fff",
+    text_color: "#fff",
+    hint_color: "#eee",
+    button_color: "#fefefe",
+  };
   assert.equal(win.__applyTelegramTheme!(true), null);
-  assert.equal(styles.size,0);
+  assert.equal(root.dataset.tgTheme, undefined);
+  assert.equal(styles.size, 0);
 });
 
 it("separates partial route observations from destination non-response and app availability", () => {

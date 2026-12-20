@@ -20,24 +20,75 @@
   root.classList.toggle("dark", dark);
 
   var hex = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
-  // Host colors may change at runtime. Check every text/background pairing
-  // before overriding the offline palette, including the button hover state.
-  function luminance(color) {
+  function parseHex(color) {
     var digits = color.slice(1);
     if (digits.length === 3) digits = digits.replace(/./g, "$&$&");
-    var channels = digits.match(/../g).map(function (byte) {
-      var value = parseInt(byte, 16) / 255;
+    return [
+      parseInt(digits.slice(0, 2), 16),
+      parseInt(digits.slice(2, 4), 16),
+      parseInt(digits.slice(4, 6), 16),
+    ];
+  }
+  function toHex(rgb) {
+    return (
+      "#" +
+      rgb
+        .map(function (c) {
+          var v = Math.max(0, Math.min(255, Math.round(c)));
+          return (v < 16 ? "0" : "") + v.toString(16);
+        })
+        .join("")
+    );
+  }
+  function mixHex(fg, bg, weight) {
+    var a = parseHex(fg),
+      b = parseHex(bg),
+      w = Math.max(0, Math.min(1, weight));
+    return toHex([
+      a[0] * w + b[0] * (1 - w),
+      a[1] * w + b[1] * (1 - w),
+      a[2] * w + b[2] * (1 - w),
+    ]);
+  }
+  function rgba(color, alpha) {
+    var rgb = parseHex(color);
+    return "rgba(" + rgb[0] + ", " + rgb[1] + ", " + rgb[2] + ", " + alpha + ")";
+  }
+  // Host colors may change at runtime. Check every text/background pairing
+  // before overriding the offline palette, including derived neutral surfaces.
+  function luminance(color) {
+    var channels = parseHex(color).map(function (byte) {
+      var value = byte / 255;
       return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
     });
     return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
   }
   function readable(ink, bg) {
     if (!ink || !bg) return false;
-    var a = luminance(ink), b = luminance(bg);
-    return (Math.max(a,b) + 0.05) / (Math.min(a,b) + 0.05) >= 4.5;
+    var a = luminance(ink),
+      b = luminance(bg);
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= 4.5;
   }
-  var tgKeys = ["--bg", "--surface", "--glass", "--ink", "--ink-2", "--muted",
-    "--brand", "--brand-hover", "--brand-ink", "--brand-on"];
+
+  var tgKeys = [
+    "--bg",
+    "--surface",
+    "--surface-2",
+    "--surface-3",
+    "--glass",
+    "--line",
+    "--line-strong",
+    "--ink",
+    "--ink-2",
+    "--muted",
+    "--brand",
+    "--brand-hover",
+    "--brand-soft",
+    "--brand-line",
+    "--brand-ink",
+    "--brand-on",
+    "--ring",
+  ];
   window.__applyTelegramTheme = function (useNative) {
     for (var i = 0; i < tgKeys.length; i++) root.style.removeProperty(tgKeys[i]);
     delete root.dataset.tgTheme;
@@ -58,32 +109,69 @@
     var accentText = pick(tp.accent_text_color, tp.link_color, brand);
     var btnText = pick(tp.button_text_color) || "#ffffff";
     var isDark = root.dataset.theme === "dark";
-    var backgrounds = [bg, surface, isDark ? "#151f36" : "#e9effa", isDark ? "#1e2c4a" : "#dce5f5"];
+
+    if (!bg || !surface || !ink) return null;
+
+    var surface2 = mixHex(ink, surface, isDark ? 0.06 : 0.05);
+    var surface3 = mixHex(ink, surface, isDark ? 0.12 : 0.10);
+    var backgrounds = [bg, surface, surface2, surface3];
     var across = function (color) {
-      return backgrounds.every(function (base) { return readable(color, base); });
+      return backgrounds.every(function (base) {
+        return readable(color, base);
+      });
     };
     // Preserve contrast for status colors and floating surfaces in the same scheme.
-    var statusColors = isDark ? ["#34d399", "#fbbf24", "#ff91a5", "#80b8ff"] : ["#107256", "#985607", "#bf2044", "#2563eb"];
-    if (!across(ink) || !statusColors.every(function (color) {
-      return readable(color, bg) && readable(color, surface);
-    })) return null;
+    var statusColors = isDark
+      ? ["#34d399", "#fbbf24", "#fb7185", "#60a5fa"]
+      : ["#0f7657", "#9a5508", "#be1f42", "#1d5fd6"];
+    if (
+      !across(ink) ||
+      !statusColors.every(function (color) {
+        return readable(color, bg) && readable(color, surface);
+      })
+    ) {
+      return null;
+    }
+
     if (!across(muted)) muted = ink;
+    var ink2Candidate = mixHex(surface, ink, 0.18);
+    var ink2 = across(ink2Candidate) ? ink2Candidate : ink;
+
     if (!across(brand) || !readable(btnText, brand)) {
-      brand = isDark ? "#38d6ff" : "#03639b";
-      btnText = isDark ? "#041224" : "#ffffff";
+      brand = isDark ? "#38bdf8" : "#0f628b";
+      btnText = isDark ? "#08111a" : "#ffffff";
     }
     if (!across(brand)) return null;
+
+    var brandHoverCandidate = mixHex(isDark ? "#ffffff" : "#000000", brand, 0.14);
+    var brandHover = readable(btnText, brandHoverCandidate)
+      ? brandHoverCandidate
+      : brand;
+    var line = rgba(ink, isDark ? 0.1 : 0.09);
+    var lineStrong = rgba(ink, isDark ? 0.18 : 0.16);
+    var brandSoft = rgba(brand, isDark ? 0.14 : 0.1);
+    var brandLine = rgba(brand, isDark ? 0.3 : 0.26);
+    var ring = rgba(brand, isDark ? 0.28 : 0.22);
+
     root.dataset.tgTheme = "1";
     root.style.setProperty("--bg", bg);
     root.style.setProperty("--surface", surface);
+    root.style.setProperty("--surface-2", surface2);
+    root.style.setProperty("--surface-3", surface3);
     root.style.setProperty("--glass", surface);
+    root.style.setProperty("--line", line);
+    root.style.setProperty("--line-strong", lineStrong);
     root.style.setProperty("--ink", ink);
-    root.style.setProperty("--ink-2", ink);
+    root.style.setProperty("--ink-2", ink2);
     root.style.setProperty("--muted", muted);
     root.style.setProperty("--brand", brand);
-    root.style.setProperty("--brand-hover", brand);
+    root.style.setProperty("--brand-hover", brandHover);
+    root.style.setProperty("--brand-soft", brandSoft);
+    root.style.setProperty("--brand-line", brandLine);
     root.style.setProperty("--brand-ink", across(accentText) ? accentText : brand);
     root.style.setProperty("--brand-on", btnText);
+    root.style.setProperty("--ring", ring);
+
     return {
       bg: bg || surface,
       header: pick(tp.header_bg_color, surface, bg),
@@ -97,7 +185,7 @@
   var meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
     meta.content =
-      (applied && applied.bg) || (dark ? "#070b16" : "#f1f5fc");
+      (applied && applied.bg) || (dark ? "#0b0c0e" : "#f7f8fa");
   }
 
   var user = tg && tg.initDataUnsafe && tg.initDataUnsafe.user,

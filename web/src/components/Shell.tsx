@@ -174,16 +174,17 @@ export function Shell({
     [activeGroup, groups]
   );
 
-  const mainMaxWidth = isAdminMode
-    ? "max-w-[1320px]"
-    : route.page === "history" &&
-        (route.rawPage === "task" || route.rawPage === "compare")
+  // Standardised two Shell widths (1200px daily workspace/lists, 1360px reports/admin);
+  // focused standalone pages (Login/Setup/Invite) own the third tier.
+  const mainMaxWidth =
+    isAdminMode ||
+    (route.page === "history" &&
+      (route.rawPage === "task" || route.rawPage === "compare"))
       ? "max-w-[1360px]"
-      : route.page === "test"
-        ? "max-w-[1200px]"
-        : "max-w-[1120px]";
+      : "max-w-[1200px]";
 
-  const paletteTooltip = `${t("命令面板")} (${isMac ? "⌘K" : "Ctrl+K"})`;
+  const shortcutLabel = isMac ? "⌘K" : "Ctrl+K";
+  const paletteTooltip = `${t("命令面板")} (${shortcutLabel})`;
 
   return (
     <div className="flex min-h-screen flex-col bg-[var(--bg)] text-[var(--ink)]">
@@ -194,7 +195,7 @@ export function Shell({
         {t("跳到主要内容")}
       </a>
 
-      {/* Clean Minimal Top Navigation Bar */}
+      {/* Restrained 52px Sticky Top Navigation Bar */}
       <header className="nav-glass sticky top-0 z-30 border-b border-[var(--line)]">
         <div className="mx-auto flex h-[52px] w-full max-w-[1360px] items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
           {isAdminMode ? (
@@ -228,18 +229,18 @@ export function Shell({
                   height={22}
                   className="h-5.5 w-5.5 shrink-0 rounded-md"
                 />
-                <span className="truncate text-[13.5px] font-semibold tracking-tight text-[var(--ink)]">
+                <span className="truncate text-sm font-semibold tracking-tight text-[var(--ink)]">
                   {activeGroup ? t("群空间管理") : t("管理控制台")}
                 </span>
                 {activeGroupObj && (
-                  <span className="hidden max-w-[180px] truncate rounded-md bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--brand-ink)] md:inline-block">
+                  <span className="hidden max-w-[180px] truncate rounded-md bg-[var(--brand-soft)] px-2 py-0.5 text-xs font-medium text-[var(--brand-ink)] md:inline-block">
                     {activeGroupObj.name}
                   </span>
                 )}
               </div>
             </div>
           ) : (
-            /* Daily Header Left: Simple Brand Lockup */
+            /* Daily Header Left: Crisp Brand Lockup */
             <div className="flex min-w-0 items-center">
               <a
                 href="#home"
@@ -248,12 +249,12 @@ export function Shell({
                 <img
                   src="/assets/mark.svg"
                   alt=""
-                  width={26}
-                  height={26}
-                  className="h-6.5 w-6.5 shrink-0 rounded-lg"
+                  width={24}
+                  height={24}
+                  className="h-6 w-6 shrink-0 rounded-md"
                 />
                 <span
-                  className={`text-[15px] font-bold tracking-tight text-[var(--ink)] ${
+                  className={`text-sm font-semibold tracking-tight text-[var(--ink)] ${
                     groups.length > 0 ? "hidden min-[400px]:inline" : "inline"
                   }`}
                 >
@@ -276,10 +277,10 @@ export function Shell({
                     key={item.id}
                     href={item.href}
                     aria-current={active ? "page" : undefined}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors ${
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
                       active
                         ? "bg-[var(--brand-soft)] font-semibold text-[var(--brand-ink)]"
-                        : "text-[var(--muted)] hover:bg-[var(--surface-2)]/70 hover:text-[var(--ink)]"
+                        : "text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
                     }`}
                   >
                     {item.icon}
@@ -290,10 +291,10 @@ export function Shell({
             </nav>
           )}
 
-          {/* Right Utilities: Workspace Switcher (when groups exist) + Compact Icon Actions */}
-          <div className="flex min-w-0 items-center gap-0.5 sm:gap-1">
+          {/* Right Utilities: Workspace Switcher + Command Palette Search + Icon Actions */}
+          <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
             {groups.length > 0 && (
-              <div className="mr-1 min-w-0">
+              <div className="mr-0.5 min-w-0">
                 <Select
                   ariaLabel={t("资源空间")}
                   value={activeGroup}
@@ -301,10 +302,10 @@ export function Shell({
                   options={workspaceOptions}
                   align="right"
                   minMenuWidth={216}
-                  className={`min-w-[76px] max-w-[144px] rounded-lg px-2.5 py-1 text-xs font-medium min-[420px]:max-w-[168px] sm:max-w-[196px] ${
+                  className={`min-w-[76px] max-w-[136px] rounded-lg px-2.5 py-1 text-xs font-medium min-[420px]:max-w-[164px] sm:max-w-[196px] ${
                     activeGroup
                       ? "border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                      : "border-transparent bg-[var(--surface-2)]/70"
+                      : "border-[var(--line)] bg-[var(--surface-2)]/70"
                   }`}
                 />
               </div>
@@ -315,9 +316,15 @@ export function Shell({
               onClick={() => setPaletteOpen(true)}
               title={paletteTooltip}
               aria-label={t("命令面板")}
-              className="btn-ghost inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--ink)]"
+              className="inline-flex h-8 shrink-0 items-center justify-center gap-2 rounded-lg border border-transparent text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)] active:bg-[var(--surface-3)] max-sm:w-8 sm:border-[var(--line-strong)] sm:bg-[var(--surface)] sm:px-2.5 sm:shadow-[var(--shadow-xs)] sm:hover:border-[var(--brand-line)] sm:hover:bg-[var(--surface)]"
             >
-              <Search aria-hidden="true" className="h-4 w-4" />
+              <Search aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden text-xs font-normal text-[var(--muted)] lg:inline">
+                {t("搜索命令")}
+              </span>
+              <kbd className="kbd-chip hidden sm:inline-flex">
+                {shortcutLabel}
+              </kbd>
             </button>
 
             <button
@@ -363,7 +370,7 @@ export function Shell({
           role="status"
           className="flex items-center justify-center gap-2 border-b border-[var(--warn-line)] bg-[var(--warn-soft)] px-4 py-2 text-xs font-medium text-[var(--warn)]"
         >
-          <WifiOff aria-hidden="true" className="h-3.5 w-3.5" />
+          <WifiOff aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
           <span>{t("网络已断开，恢复后将自动重试。")}</span>
         </div>
       )}
@@ -396,7 +403,7 @@ export function Shell({
               }`}
             >
               <span
-                className={`flex h-6.5 w-10 items-center justify-center rounded-full transition-colors ${
+                className={`flex h-6 w-10 items-center justify-center rounded-full transition-colors ${
                   active ? "bg-[var(--brand-soft)] text-[var(--brand-ink)]" : ""
                 }`}
               >

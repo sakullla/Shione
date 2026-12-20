@@ -54,7 +54,7 @@ export function Badge({
 }) {
   return (
     <span
-      className={`inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium leading-tight ${BADGE_CLASSES[tone]} ${className}`}
+      className={`inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-medium leading-tight ${BADGE_CLASSES[tone]} ${className}`}
     >
       {dot && (
         <span
@@ -96,7 +96,7 @@ export function Card({
         >
           <div className="min-w-0 max-w-full">
             {title && (
-              <h2 className="break-words text-[14.5px] font-semibold tracking-tight text-[var(--ink)] sm:text-[15px]">
+              <h2 className="break-words text-sm font-semibold tracking-tight text-[var(--ink)] sm:text-[15px]">
                 {title}
               </h2>
             )}
@@ -143,11 +143,11 @@ export function PageHeader({
             {backLabel}
           </a>
         )}
-        <h1 className="break-words text-xl font-bold tracking-tight text-[var(--ink)] sm:text-[22px]">
+        <h1 className="break-words text-xl font-semibold tracking-tight text-[var(--ink)] sm:text-2xl">
           {title}
         </h1>
         {subtitle && (
-          <p className="mt-1 break-words text-[13px] leading-relaxed text-[var(--muted)]">
+          <p className="mt-1 break-words text-sm leading-relaxed text-[var(--muted)]">
             {subtitle}
           </p>
         )}
@@ -194,15 +194,13 @@ export function AlertBanner({
   return (
     <div
       role={tone === "bad" ? "alert" : "status"}
-      className={`flex flex-col gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm sm:flex-row sm:items-start sm:justify-between ${styles[tone]} ${className}`}
+      className={`flex flex-col gap-2.5 rounded-xl border px-3.5 py-3 text-sm sm:flex-row sm:items-start sm:justify-between ${styles[tone]} ${className}`}
     >
       <div className="flex min-w-0 flex-1 items-start gap-2.5">
         <span className="mt-0.5 shrink-0">{icon}</span>
         <div className="min-w-0 flex-1 space-y-0.5">
           {title && (
-            <div className="break-words text-[13px] font-semibold">
-              {title}
-            </div>
+            <div className="break-words text-sm font-semibold">{title}</div>
           )}
           {children && (
             <div className="break-words text-xs leading-relaxed text-[var(--ink-2)]">
@@ -260,7 +258,7 @@ export function Toggle({
       {(label || description) && (
         <span className="min-w-0">
           {label && (
-            <span className="block text-[13px] font-medium text-[var(--ink)]">
+            <span className="block text-sm font-medium text-[var(--ink)]">
               {label}
             </span>
           )}
@@ -437,7 +435,7 @@ export function Modal({
 
   return createPortal(
     <div
-      className="backdrop-enter fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/45 p-3 backdrop-blur-sm sm:p-5"
+      className="overlay-backdrop backdrop-enter fixed inset-0 z-[70] flex items-center justify-center p-3 backdrop-blur-sm sm:p-5"
       onClick={onClose}
     >
       <div
@@ -464,7 +462,7 @@ export function Modal({
             type="button"
             aria-label={t("关闭窗口")}
             onClick={onClose}
-            className="shrink-0 rounded-full p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+            className="shrink-0 rounded-lg p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -475,7 +473,7 @@ export function Modal({
         </div>
 
         {footer && (
-          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[var(--line)] bg-[var(--surface-2)]/45 px-5 py-3.5 sm:px-6">
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[var(--line)] bg-[var(--surface-2)]/50 px-5 py-3.5 sm:px-6">
             {footer}
           </div>
         )}
@@ -533,7 +531,7 @@ export function Drawer({
 
   return createPortal(
     <div
-      className={`backdrop-enter fixed inset-0 z-[72] flex bg-slate-950/45 backdrop-blur-[3px] ${
+      className={`overlay-backdrop backdrop-enter fixed inset-0 z-[72] flex backdrop-blur-[3px] ${
         side === "left" ? "justify-start" : "justify-end"
       }`}
       onClick={onClose}
@@ -546,8 +544,8 @@ export function Drawer({
         tabIndex={-1}
         className={`panel-elevated flex h-full w-full flex-col overflow-hidden focus:outline-none ${
           side === "left"
-            ? "drawer-enter-left border-r border-l-0 sm:rounded-r-2xl"
-            : "drawer-enter-right border-l border-r-0 sm:rounded-l-2xl"
+            ? "drawer-enter-left border-r border-l-0 sm:rounded-r-xl"
+            : "drawer-enter-right border-l border-r-0 sm:rounded-l-xl"
         } border-y-0 ${widthClass} ${className}`}
         onClick={(e) => e.stopPropagation()}
       >
@@ -568,7 +566,7 @@ export function Drawer({
               type="button"
               aria-label={t("关闭窗口")}
               onClick={onClose}
-              className="rounded-full p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+              className="rounded-lg p-1.5 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
             >
               <X className="h-4 w-4" />
             </button>
@@ -580,7 +578,7 @@ export function Drawer({
         </div>
 
         {footer && (
-          <div className="safe-bottom flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[var(--line)] bg-[var(--surface-2)]/45 px-5 py-3.5 sm:px-6">
+          <div className="safe-bottom flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[var(--line)] bg-[var(--surface-2)]/50 px-5 py-3.5 sm:px-6">
             {footer}
           </div>
         )}
@@ -900,7 +898,7 @@ export function DropdownMenu({
             {items.map((item, idx) => {
               const isDanger = item.tone === "danger";
               const isActive = idx === activeIndex;
-              const itemClasses = `flex min-h-[36px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs transition-colors sm:text-[13px] ${
+              const itemClasses = `flex min-h-[36px] w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors sm:text-sm ${
                 item.disabled
                   ? "cursor-not-allowed text-[var(--muted)] opacity-45"
                   : isDanger
@@ -1051,7 +1049,7 @@ export function SegmentedControl<T extends string = string>({
       aria-label={ariaLabel}
       className={`${
         fullWidth ? "flex w-full" : "inline-flex w-max"
-      } items-center gap-0.5 rounded-lg bg-[var(--surface-2)] p-0.5 ${className}`}
+      } items-center gap-0.5 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-0.5 ${className}`}
     >
       {options.map((opt, idx) => {
         const active = opt.value === value;
@@ -1076,7 +1074,7 @@ export function SegmentedControl<T extends string = string>({
             } ${
               size === "sm"
                 ? "px-2.5 py-1 text-xs"
-                : "px-3 py-1.5 text-[12.5px] sm:text-[13px]"
+                : "px-3 py-1.5 text-xs sm:text-sm"
             } ${
               opt.disabled
                 ? "cursor-not-allowed text-[var(--muted)] opacity-45"
@@ -1097,10 +1095,10 @@ export function SegmentedControl<T extends string = string>({
             <span className={fullWidth ? "truncate" : ""}>{opt.label}</span>
             {opt.badge !== undefined && opt.badge !== null && (
               <span
-                className={`shrink-0 rounded-full px-1.5 py-px text-[10px] tabular-nums ${
+                className={`shrink-0 rounded-md px-1.5 py-px text-[11px] tabular-nums ${
                   active
                     ? "bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                    : "bg-[var(--surface-3)]/70 text-[var(--muted)]"
+                    : "bg-[var(--surface-3)]/80 text-[var(--muted)]"
                 }`}
               >
                 {opt.badge}
@@ -1190,7 +1188,7 @@ export const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
             type="button"
             aria-label={t("清空搜索")}
             onClick={handleClear}
-            className="absolute right-2 rounded-full p-1 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+            className="absolute right-2 rounded-md p-1 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -1276,14 +1274,14 @@ export function MetricStat({
           <span className="truncate">{label}</span>
         </span>
         {delta && (
-          <div className="shrink-0 text-[11px] font-medium tabular-nums text-[var(--muted)]">
+          <div className="shrink-0 text-xs font-medium tabular-nums text-[var(--muted)]">
             {delta}
           </div>
         )}
       </div>
 
       <div
-        className={`mt-1.5 min-w-0 truncate font-bold tracking-tight tabular-nums ${
+        className={`mt-1.5 min-w-0 truncate font-semibold tracking-tight tabular-nums ${
           compact ? "text-lg" : "text-xl sm:text-2xl"
         } ${valueColor}`}
       >
@@ -1302,7 +1300,7 @@ export function MetricStat({
       )}
 
       {hint && (
-        <div className="mt-1 truncate text-[11.5px] text-[var(--muted)]">
+        <div className="mt-1 truncate text-xs text-[var(--muted)]">
           {hint}
         </div>
       )}
@@ -1324,7 +1322,7 @@ export function EmptyState({
   return (
     <div className="card-surface flex flex-col items-center justify-center rounded-xl border-dashed border-[var(--line-strong)] px-6 py-10 text-center shadow-none">
       {icon && (
-        <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--surface-2)] text-[var(--muted)]">
+        <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-lg bg-[var(--surface-2)] text-[var(--muted)]">
           {icon}
         </div>
       )}
@@ -1825,7 +1823,7 @@ export function Select<T extends string | number = string>({
                         setActiveIndex(0);
                         searchInputRef.current?.focus();
                       }}
-                      className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
                     >
                       <X className="h-3 w-3" />
                     </button>
@@ -1866,7 +1864,7 @@ export function Select<T extends string | number = string>({
                           e.stopPropagation();
                           if (!opt.disabled) commitValue(opt.value);
                         }}
-                        className={`flex min-h-[36px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs transition-colors sm:text-[13px] ${
+                        className={`flex min-h-[36px] w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors sm:text-sm ${
                           opt.disabled
                             ? "cursor-not-allowed text-[var(--muted)] opacity-45"
                             : isSelected
