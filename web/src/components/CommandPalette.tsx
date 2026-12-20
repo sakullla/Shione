@@ -360,7 +360,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
     item.run();
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (flatItems.length === 0) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
@@ -370,7 +370,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
       setActiveIndex(
         (prev) => (prev - 1 + flatItems.length) % flatItems.length
       );
-    } else if (e.key === "Enter") {
+    } else if (e.key === "Enter" && !e.nativeEvent.isComposing) {
       e.preventDefault();
       const target = flatItems[activeIndex];
       if (target) execute(target);
@@ -390,7 +390,6 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
         tabIndex={-1}
         className="panel-elevated palette-enter flex max-h-[72vh] w-full max-w-lg flex-col overflow-hidden rounded-xl focus:outline-none"
         onClick={(e) => e.stopPropagation()}
-        onKeyDown={handleKeyDown}
       >
         <div className="flex items-center gap-2.5 border-b border-[var(--line)] px-4 py-3">
           <Search
@@ -410,6 +409,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
               setQuery(e.target.value);
               setActiveIndex(0);
             }}
+            onKeyDown={handleInputKeyDown}
             placeholder={t("跳转页面、切换空间或执行操作…")}
             aria-label={t("搜索命令")}
             className="min-w-0 flex-1 bg-transparent text-sm text-[var(--ink)] placeholder:text-[var(--muted)] focus:outline-none focus-visible:outline-none focus:shadow-none"

@@ -137,7 +137,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         <div
           id="notice"
           aria-live="polite"
-          className="toast-stack fixed bottom-20 right-4 z-[80] flex max-w-sm flex-col gap-2 sm:bottom-5"
+          className="toast-stack fixed bottom-20 right-4 z-[80] flex max-w-[calc(100vw-2rem)] flex-col gap-2 sm:bottom-5 sm:max-w-sm"
         >
           {toasts.map((item) => {
             const barTone =
@@ -159,7 +159,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                   className={`absolute inset-y-0 left-0 w-1 ${barTone}`}
                 />
                 <span className="mt-0.5">{toneIcon(item.tone)}</span>
-                <span className="flex-1 leading-snug font-medium">
+                <span className="min-w-0 flex-1 break-words leading-snug font-medium">
                   {item.message}
                 </span>
                 <button

@@ -955,12 +955,10 @@
   #content:has(.launch-actions) :where(button, input, textarea, select, a) {
     scroll-margin-bottom: 9rem;
   }
-  /* Hide bottom dock while soft keyboard is active and dock launch-actions cleanly above safe area */
-  html:has(input:focus, textarea:focus) nav.safe-bottom {
+  /* Only hide bottom dock on pages without fixed launch-actions; shifting .launch-actions
+     on input focus causes mousedown-blur jumps that swallow clicks on its action buttons. */
+  html:not(:has(.launch-actions)):has(input:focus, textarea:focus) nav.safe-bottom {
     display: none;
-  }
-  html:has(input:focus, textarea:focus) .launch-actions {
-    bottom: max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px));
   }
 }
 
