@@ -1,12 +1,15 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  bandwidthStopNote,
   buildCSV,
   buildTextSummary,
   detectInputSummary,
   formatMetricCell,
   formatMaxSamples,
   isPacketLossMeasurement,
+  isRawBandwidthTelemetry,
+  readableReason,
   SUPPORTED_SHARE_SCHEME_RE,
 } from "./format.ts";
 import { normalizeSpeedSeries } from "./speedChart.ts";
@@ -276,4 +279,43 @@ it("reports the largest successful sample count separately from elapsed time", (
   assert.equal(formatMaxSamples([failed, row([])], id), "—");
   assert.equal(formatMaxSamples([single], id), t("最多 1 个样本"));
   assert.equal(formatMaxSamples([failed, row(samples), single], id), t("最多 {0} 个样本", 3));
+});
+
+describe("bandwidth telemetry reason filtering", () => {
+  it("suppresses raw direction=... engine telemetry on successful speed measurements while preserving stop notes", () => {
+    const raw =
+      "direction=download unit=Mbps total_bytes=485612609 elapsed=15.001s; stopped at the duration cap";
+    assert.equal(isRawBandwidthTelemetry(raw), true);
+    assert.equal(bandwidthStopNote(raw), t("已达时长上限"));
+    assert.equal(
+      readableReason({
+        task_id: "t1",
+        node_id: "n1",
+        backend_id: "b1",
+        item_id: "bandwidth.download",
+        kind: "download",
+        unit: "Mbps",
+        status: "success",
+        has_value: true,
+        value: 258,
+        message: raw,
+      }),
+      ""
+    );
+    assert.equal(
+      readableReason({
+        task_id: "t1",
+        node_id: "n1",
+        backend_id: "b1",
+        item_id: "bandwidth.download",
+        kind: "download",
+        unit: "Mbps",
+        status: "failed",
+        has_value: false,
+        value: 0,
+        message: "dial tcp timeout",
+      }),
+      "dial tcp timeout"
+    );
+  });
 });

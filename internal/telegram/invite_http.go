@@ -234,12 +234,18 @@ func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord
 			inv.DraftID, inv.DraftRev, inv.DraftNodes = "", 0, 0
 		}
 	}
-	cat, _ := b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
+	needDiagnostics := canSubmit && inv.AllowPick
+	var cat control.CatalogView
+	if needDiagnostics {
+		cat, _ = b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
+	} else {
+		cat, _ = b.ctrl.LightCatalogBasic(ctx, ln.Actor, ln.GroupID, inv.Backends)
+	}
 	backends := make([]inviteBackendSummary, 0, len(inv.Backends))
 	availableBackends := make([]inviteBackendSummary, 0, len(cat.Backends))
 	byID := make(map[string]control.BackendView, len(cat.Backends))
 	for _, bk := range cat.Backends {
-		if !canSubmit || !inv.AllowPick {
+		if !needDiagnostics {
 			bk.Diagnostics = nil
 		}
 		byID[bk.ID] = bk
@@ -252,8 +258,8 @@ func buildInviteContext(ctx context.Context, b *Bot, ln launch, inv inviteRecord
 	targetIDs := inv.Backends
 	if len(targetIDs) == 0 {
 		targetIDs = resolvedSpaceBackends(cat)
-		if len(targetIDs) > 0 && len(cat.Backends) > 1 {
-			if resolvedCat, cErr := b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, targetIDs); cErr == nil {
+		if len(targetIDs) > 0 && len(cat.Backends) > 1 && !equalStringSets(targetIDs, cat.DefaultBackends) {
+			if resolvedCat, cErr := b.ctrl.LightCatalogBasic(ctx, ln.Actor, ln.GroupID, targetIDs); cErr == nil {
 				cat = resolvedCat
 			}
 		}

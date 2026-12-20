@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tideecho/tideecho/internal/diagnostics"
@@ -753,17 +754,24 @@ func (c *Controller) buildQuickPresets(items []model.TestItem) []QuickPreset {
 // limits, quick presets, saved rules, user preferences, report defaults and
 // quota usage.
 func (c *Controller) Catalog(ctx context.Context, actor, groupID string, backendIDs []string) (CatalogView, error) {
-	return c.buildCatalog(ctx, actor, groupID, backendIDs, true)
+	return c.buildCatalog(ctx, actor, groupID, backendIDs, true, true)
 }
 
 // LightCatalog returns the same initialization state as Catalog while skipping
 // the monthly Usage() ledger scan and reusing a single scopeActor check and
 // cached item availability. Intended for high-frequency Telegram interactions.
 func (c *Controller) LightCatalog(ctx context.Context, actor, groupID string, backendIDs []string) (CatalogView, error) {
-	return c.buildCatalog(ctx, actor, groupID, backendIDs, false)
+	return c.buildCatalog(ctx, actor, groupID, backendIDs, false, true)
 }
 
-func (c *Controller) buildCatalog(ctx context.Context, actor, groupID string, backendIDs []string, includeUsage bool) (CatalogView, error) {
+// LightCatalogBasic returns the same initialization state as LightCatalog
+// while also skipping per-backend diagnostic capability RPCs. Ideal for
+// Telegram card creation and validation paths that do not render diagnostics.
+func (c *Controller) LightCatalogBasic(ctx context.Context, actor, groupID string, backendIDs []string) (CatalogView, error) {
+	return c.buildCatalog(ctx, actor, groupID, backendIDs, false, false)
+}
+
+func (c *Controller) buildCatalog(ctx context.Context, actor, groupID string, backendIDs []string, includeUsage, includeDiagnostics bool) (CatalogView, error) {
 	canonicalActor, g, groupAdmin, err := c.scopeActorWithRole(ctx, actor, groupID, false)
 	if err != nil {
 		return CatalogView{}, err
@@ -827,6 +835,13 @@ func (c *Controller) buildCatalog(ctx context.Context, actor, groupID string, ba
 	}
 	selection = publicItems(selection)
 
+	storedByID := make(map[string]Backend, len(visibleBackends))
+	if allStored, listErr := c.store.listBackends(); listErr == nil {
+		for _, sb := range allStored {
+			storedByID[sb.ID] = sb
+		}
+	}
+
 	backendItems := make(map[string]map[string]string, len(visibleBackends))
 	maxConcurrency := make(map[string]int, len(visibleBackends))
 	groupConcCap := effectiveGroupMaxConcurrency(g)
@@ -856,7 +871,7 @@ func (c *Controller) buildCatalog(ctx context.Context, actor, groupID string, ba
 		}
 		backendItems[b.ID] = itemMap
 
-		if stored, loadErr := c.store.loadBackend(b.ID); loadErr == nil {
+		if stored, ok := storedByID[b.ID]; ok {
 			capConc := max(1, stored.MaxConcurrentNodes)
 			if groupConcCap > 0 && groupConcCap < capConc {
 				capConc = groupConcCap
@@ -919,11 +934,18 @@ func (c *Controller) buildCatalog(ctx context.Context, actor, groupID string, ba
 	defaultItems, defaultItemsSource := resolveDefaultItems(groupID, g, prefs, rules, items, quickPresets)
 	backendState := catalogBackendState(groupID, g, selectionMode != BackendSelectionNone)
 
-	for i, b := range visibleBackends {
-		if policy, present := c.diagnosticPolicy(ctx, b.ID); present {
-			caps, err := c.diagnosticCaps(ctx, b.ID)
-			if err != nil {
-				caps = diagnostics.Capability{Reason: "worker_unreachable"}
+	if includeDiagnostics {
+		type diagTask struct {
+			idx    int
+			view   BackendView
+			policy diagnostics.Policy
+			speed  SpeedEffective
+		}
+		var tasks []diagTask
+		for i, b := range visibleBackends {
+			policy, present := c.diagnosticPolicy(ctx, b.ID)
+			if !present {
+				continue
 			}
 			speed, found := speedSummary.Backends[b.ID]
 			if !found && speedConfigurable(b.Kind) {
@@ -933,8 +955,27 @@ func (c *Controller) buildCatalog(ctx context.Context, actor, groupID string, ba
 				}
 				speed = single.Backends[b.ID]
 			}
-			o := c.diagnosticOffer(ctx, b.ID, policy, caps, speed, backendItems[b.ID])
-			visibleBackends[i].Diagnostics = &o
+			tasks = append(tasks, diagTask{idx: i, view: b, policy: policy, speed: speed})
+		}
+		if len(tasks) > 0 {
+			offers := make([]diagnostics.Offer, len(tasks))
+			var wg sync.WaitGroup
+			for tIdx, dt := range tasks {
+				wg.Add(1)
+				go func(pos int, item diagTask) {
+					defer wg.Done()
+					caps, capErr := c.diagnosticCaps(ctx, item.view.ID)
+					if capErr != nil {
+						caps = diagnostics.Capability{Reason: "worker_unreachable"}
+					}
+					offers[pos] = c.diagnosticOffer(ctx, item.view.ID, item.policy, caps, item.speed, backendItems[item.view.ID])
+				}(tIdx, dt)
+			}
+			wg.Wait()
+			for tIdx, dt := range tasks {
+				o := offers[tIdx]
+				visibleBackends[dt.idx].Diagnostics = &o
+			}
 		}
 	}
 	return CatalogView{

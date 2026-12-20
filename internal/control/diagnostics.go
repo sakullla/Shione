@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tideecho/tideecho/internal/diagnostics"
@@ -41,6 +42,9 @@ func (c *Controller) diagnosticCaps(ctx context.Context, id string) (diagnostics
 	b, e := c.store.loadBackend(id)
 	if e != nil {
 		return diagnostics.Capability{}, e
+	}
+	if b.State == model.BackendOffline {
+		return diagnostics.Capability{Reason: "worker_unreachable"}, requestError(CodeInvalid, "backend offline")
 	}
 	exec, release, e := c.acquire(b)
 	if e != nil {
@@ -303,21 +307,80 @@ func freezeDiagnostic(ctx context.Context, p diagnostics.Policy, mode string, no
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	for _, n := range nodes {
-		host := n.Server
-		var candidates []string
-		if resolver != nil {
-			pinned, entry, err := worker.PinNodeServer(ctx, resolver, profile.FakeIPRanges, n, 3*time.Second)
-			if err != nil {
-				return nil, requestError(CodeForbidden, "entry could not be confirmed")
+
+	// Resolve unique hosts concurrently (bounded to 8 goroutines) to avoid
+	// serial DNS timeouts across multi-node subscriptions, while checking
+	// outcomes in original node order for deterministic errors.
+	type entryOutcome struct {
+		addr string
+		err  error
+	}
+	if resolver == nil {
+		uniqueHosts := make([]string, 0, len(nodes))
+		hostIndex := make(map[string]int, len(nodes))
+		for _, n := range nodes {
+			if _, exists := hostIndex[n.Server]; !exists {
+				hostIndex[n.Server] = len(uniqueHosts)
+				uniqueHosts = append(uniqueHosts, n.Server)
 			}
-			host, candidates = entry.BatchServer(pinned.Server)
 		}
-		addr, ok := diagnostics.ResolveEntry(ctx, p, host, candidates)
-		if !ok {
-			return nil, requestError(CodeForbidden, "entry not authorized for diagnostics")
+		outcomes := make([]entryOutcome, len(uniqueHosts))
+		sem := make(chan struct{}, min(8, max(1, len(uniqueHosts))))
+		var wg sync.WaitGroup
+		for idx, host := range uniqueHosts {
+			wg.Add(1)
+			go func(i int, h string) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				addr, ok := diagnostics.ResolveEntry(ctx, p, h, nil)
+				if !ok {
+					outcomes[i] = entryOutcome{err: requestError(CodeForbidden, "entry not authorized for diagnostics")}
+					return
+				}
+				outcomes[i] = entryOutcome{addr: addr}
+			}(idx, host)
 		}
-		s.Entries[n.InstanceID] = addr
+		wg.Wait()
+		for _, n := range nodes {
+			out := outcomes[hostIndex[n.Server]]
+			if out.err != nil {
+				return nil, out.err
+			}
+			s.Entries[n.InstanceID] = out.addr
+		}
+		return s, nil
+	}
+
+	outcomes := make([]entryOutcome, len(nodes))
+	sem := make(chan struct{}, min(8, max(1, len(nodes))))
+	var wg sync.WaitGroup
+	for idx, n := range nodes {
+		wg.Add(1)
+		go func(i int, node model.ProxyNode) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			pinned, entry, err := worker.PinNodeServer(ctx, resolver, profile.FakeIPRanges, node, 3*time.Second)
+			if err != nil {
+				outcomes[i] = entryOutcome{err: requestError(CodeForbidden, "entry could not be confirmed")}
+				return
+			}
+			host, candidates := entry.BatchServer(pinned.Server)
+			addr, ok := diagnostics.ResolveEntry(ctx, p, host, candidates)
+			if !ok {
+				outcomes[i] = entryOutcome{err: requestError(CodeForbidden, "entry not authorized for diagnostics")}
+				return
+			}
+			outcomes[i] = entryOutcome{addr: addr}
+		}(idx, n)
+	}
+	wg.Wait()
+	for i, n := range nodes {
+		if outcomes[i].err != nil {
+			return nil, outcomes[i].err
+		}
+		s.Entries[n.InstanceID] = outcomes[i].addr
 	}
 	return s, nil
 }

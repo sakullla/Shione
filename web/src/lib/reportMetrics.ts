@@ -622,6 +622,35 @@ export function filterAndSortReportRows<
   return list;
 }
 
+let regionDisplayZh: Intl.DisplayNames | null | undefined;
+let regionDisplayEn: Intl.DisplayNames | null | undefined;
+
+function localizeIsoRegion(code: string, lang: string): string {
+  const trimmed = code.trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(trimmed)) return code;
+  const iso = trimmed === "UK" ? "GB" : trimmed;
+  try {
+    if (lang === "en") {
+      if (regionDisplayEn === undefined) {
+        regionDisplayEn =
+          typeof Intl !== "undefined" && typeof Intl.DisplayNames === "function"
+            ? new Intl.DisplayNames(["en"], { type: "region" })
+            : null;
+      }
+      return regionDisplayEn?.of(iso) || trimmed;
+    }
+    if (regionDisplayZh === undefined) {
+      regionDisplayZh =
+        typeof Intl !== "undefined" && typeof Intl.DisplayNames === "function"
+          ? new Intl.DisplayNames(["zh-Hans"], { type: "region" })
+          : null;
+    }
+    return regionDisplayZh?.of(iso) || trimmed;
+  } catch {
+    return trimmed;
+  }
+}
+
 export function formatNetworkSummary(
   net: ReportNetworkLike | null | undefined,
   lang: "zh" | "en" | string = "zh",
@@ -645,11 +674,14 @@ export function formatNetworkSummary(
     };
   }
   const flag = (net.flag || "").trim();
-  const region = (
+  const rawRegion = (
     lang === "en"
       ? net.region_en || net.region || net.country || ""
       : net.region || net.country || ""
   ).trim();
+  const region = /^[A-Za-z]{2}$/.test(rawRegion)
+    ? localizeIsoRegion(rawRegion, lang)
+    : rawRegion;
   const asn = typeof net.asn === "number" && net.asn > 0 ? net.asn : null;
   const organization = (net.organization || "").trim();
   const ip = (net.ip || "").trim();

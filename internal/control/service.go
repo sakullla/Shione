@@ -100,8 +100,10 @@ type Controller struct {
 	availCacheVer uint64
 	availCache    map[string]cachedAvailability
 
-	capsCacheMu sync.RWMutex
-	capsCache   map[string]cachedCapabilities
+	capsCacheMu    sync.RWMutex
+	capsCache      map[string]cachedCapabilities
+	capsInflightMu sync.Mutex
+	capsInflight   map[string]*capsCall
 
 	// agents holds the live reverse tunnels of agent backends.
 	agents        *agentHub
@@ -152,6 +154,7 @@ func New(cfg Config) (*Controller, error) {
 		executors:            map[string]*executorLease{},
 		availCache:           map[string]cachedAvailability{},
 		capsCache:            map[string]cachedCapabilities{},
+		capsInflight:         map[string]*capsCall{},
 		taskLocks:            map[string]*taskLockEntry{},
 		pipelineSignals:      map[string]map[string]chan struct{}{},
 		ephemeral:            map[string]*ephemeralEntry{},
@@ -1122,6 +1125,12 @@ type cachedCapabilities struct {
 	expiresAt time.Time
 }
 
+type capsCall struct {
+	done chan struct{}
+	caps worker.Capabilities
+	err  error
+}
+
 const capabilitiesCacheTTL = 30 * time.Second
 
 func (c *Controller) invalidateCapabilities(backendID string) {
@@ -1151,9 +1160,10 @@ func (c *Controller) setCachedCapabilities(b Backend, caps worker.Capabilities) 
 }
 
 // backendCapabilities returns the managed executor's capabilities using a 30s
-// in-process cache to avoid repeating 3s RPCs on every preview/paste. Only
-// successful responses are cached; config updates, heartbeats and agent
-// connect/disconnect events invalidate the entry immediately.
+// in-process cache and singleflight-style deduplication to avoid repeating
+// concurrent 3s RPCs on every invite/preview/paste. Only successful responses
+// are cached; config updates, heartbeats and agent connect/disconnect events
+// invalidate the entry immediately.
 func (c *Controller) backendCapabilities(ctx context.Context, b Backend, m worker.ManagedExecutor) (worker.Capabilities, error) {
 	now := c.now()
 	c.capsCacheMu.RLock()
@@ -1162,14 +1172,47 @@ func (c *Controller) backendCapabilities(ctx context.Context, b Backend, m worke
 	if ok && entry.kind == b.Kind && entry.address == b.Address && now.Before(entry.expiresAt) {
 		return entry.caps, nil
 	}
-	timeout, cancel := context.WithTimeout(ctx, 3*time.Second)
-	caps, err := m.Capabilities(timeout)
-	cancel()
-	if err != nil {
-		return worker.Capabilities{}, err
+
+	callKey := b.ID + "\x00" + string(b.Kind) + "\x00" + b.Address
+	c.capsInflightMu.Lock()
+	if c.capsInflight == nil {
+		c.capsInflight = map[string]*capsCall{}
 	}
-	c.setCachedCapabilities(b, caps)
-	return caps, nil
+	if call, waiting := c.capsInflight[callKey]; waiting {
+		c.capsInflightMu.Unlock()
+		select {
+		case <-call.done:
+			return call.caps, call.err
+		case <-ctx.Done():
+			return worker.Capabilities{}, ctx.Err()
+		}
+	}
+	call := &capsCall{done: make(chan struct{})}
+	c.capsInflight[callKey] = call
+	c.capsInflightMu.Unlock()
+
+	go func() {
+		defer func() {
+			c.capsInflightMu.Lock()
+			delete(c.capsInflight, callKey)
+			c.capsInflightMu.Unlock()
+			close(call.done)
+		}()
+		timeout, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		caps, err := m.Capabilities(timeout)
+		cancel()
+		call.caps, call.err = caps, err
+		if err == nil {
+			c.setCachedCapabilities(b, caps)
+		}
+	}()
+
+	select {
+	case <-call.done:
+		return call.caps, call.err
+	case <-ctx.Done():
+		return worker.Capabilities{}, ctx.Err()
+	}
 }
 
 func availabilityCacheKey(backendIDs []string) string {

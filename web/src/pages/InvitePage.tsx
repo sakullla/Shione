@@ -9,6 +9,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  ClipboardPaste,
   Eye,
   FileUp,
   Filter,
@@ -18,12 +19,15 @@ import {
   Loader2,
   Lock,
   Play,
+  Plus,
   Radio,
   RefreshCw,
   Send,
   Server,
+  ShieldCheck,
   Sparkles,
   Trash2,
+  UploadCloud,
   X,
   Zap,
 } from "lucide-react";
@@ -44,7 +48,11 @@ import {
   buildInviteSubmitBody,
   canSelectInviteBackends,
   describeDiagnosticOfferDiff,
+  exitOnlyFallbackMode,
   extractPreviewFromSubmitError,
+  inviteShowsBandwidthThreads,
+  inviteShowsStandardPresets,
+  matchInvitePresetKey,
   reconcileInviteSelection,
   canRetryRestoredDraft,
   isDiagnosticEntryForbiddenError,
@@ -209,6 +217,7 @@ function InviteSession({
   const [includeText, setIncludeText] = useState("");
   const [excludeText, setExcludeText] = useState("");
   const [selectedProtocols, setSelectedProtocols] = useState<string[]>([]);
+  const includeInputRef = useRef<HTMLInputElement>(null);
 
   // Preview & submit state
   const [diagnostic, setDiagnostic] = useState<DiagnosticMode>("");
@@ -223,6 +232,7 @@ function InviteSession({
   const refreshingRef = useRef(false);
   const inviteRequest = useRef(0);
   const [previewError, setPreviewError] = useState("");
+  const [previewErrorKind, setPreviewErrorKind] = useState<"general" | "diagnostic_entry">("general");
   const [submitting, setSubmitting] = useState(false);
   const previewSeqRef = useRef(0);
   const previewLock = useRef<string | null>(null);
@@ -389,6 +399,7 @@ function InviteSession({
     setPreview(null);
     setPreviewConfigKey("");
     setPreviewError("");
+    setPreviewErrorKind("general");
     setTaskStatus(null);
     setTaskLoading(false);
     setTaskError(null);
@@ -785,6 +796,16 @@ function InviteSession({
     });
   }
 
+  const effectiveSelectedPresetKey = useMemo(
+    () =>
+      matchInvitePresetKey(
+        invite?.available_presets,
+        selectedPresetKey,
+        selectedItems
+      ),
+    [invite?.available_presets, selectedPresetKey, selectedItems]
+  );
+
   const selectedPreset = useMemo<InvitePresetOption | null>(() => {
     if (!invite) return null;
     if (invite.allow_pick && invite.available_presets?.length) {
@@ -913,6 +934,7 @@ function InviteSession({
     setPreview(null);
     setPreviewConfigKey("");
     setPreviewError("");
+    setPreviewErrorKind("general");
     try {
       const fresh = await loadInvite({ silent: true });
       if (fresh) {
@@ -1062,6 +1084,7 @@ function InviteSession({
       const seq = ++previewSeqRef.current;
       setPreviewing(true);
       setPreviewError("");
+      setPreviewErrorKind("general");
       setDiagnosticConflictNotice("");
 
       const summary = detectInputSummary(raw);
@@ -1158,9 +1181,11 @@ function InviteSession({
         if (err instanceof ApiError && err.code === "forbidden") {
           setPreview(null);
           setPreviewConfigKey("");
-          if (!isDiagnosticEntryForbiddenError(err.data)) {
+          const isEntryForbidden = isDiagnosticEntryForbiddenError(err.data);
+          if (!isEntryForbidden) {
             void loadInvite({ silent: true });
           }
+          setPreviewErrorKind(isEntryForbidden ? "diagnostic_entry" : "general");
           setPreviewError(err.message);
           return null;
         }
@@ -1246,9 +1271,31 @@ function InviteSession({
       setInputText(content);
       setFileName(file.name);
       setPreviewError("");
+      setPreviewErrorKind("general");
       haptic("light");
     };
     reader.readAsText(file);
+  }
+
+  async function pasteFromClipboard() {
+    try {
+      if (!navigator.clipboard?.readText) {
+        toast(t("当前环境不支持一键读取剪贴板，请长按输入框手动粘贴。"), "info");
+        return;
+      }
+      const clip = await navigator.clipboard.readText();
+      if (!clip.trim()) {
+        toast(t("剪贴板为空。"), "info");
+        return;
+      }
+      setInputText(clip);
+      setFileName("");
+      setPreviewError("");
+      setPreviewErrorKind("general");
+      haptic("light");
+    } catch {
+      toast(t("无法读取剪贴板权限，请长按输入框手动粘贴。"), "info");
+    }
   }
 
   function clearInput() {
@@ -1260,6 +1307,7 @@ function InviteSession({
     setPreview(null);
     setPreviewConfigKey("");
     setPreviewError("");
+    setPreviewErrorKind("general");
     if (fileInputRef.current) fileInputRef.current.value = "";
   }
 
@@ -1375,6 +1423,7 @@ function InviteSession({
     submittingRef.current = true;
     setSubmitting(true);
     setPreviewError("");
+    setPreviewErrorKind("general");
     try {
       const res = await apiPost<InviteSubmitResponse>(
         `/v1/telegram/invites/${encodeURIComponent(cleanId)}/submit`,
@@ -1427,9 +1476,11 @@ function InviteSession({
       } else if (err instanceof ApiError && err.code === "forbidden") {
         setPreview(null);
         setPreviewConfigKey("");
-        if (!isDiagnosticEntryForbiddenError(err.data)) {
+        const isEntryForbidden = isDiagnosticEntryForbiddenError(err.data);
+        if (!isEntryForbidden) {
           void loadInvite({ silent: true });
         }
+        setPreviewErrorKind(isEntryForbidden ? "diagnostic_entry" : "general");
         setPreviewError(err.message);
       } else if (restored) {
         const uncertain = err instanceof ApiError && (err.status === 0 || err.status >= 500 || err.status === 429);
@@ -1728,44 +1779,136 @@ function InviteSession({
       ? invite.items
       : invite.preset?.items || [];
 
+  const hasDiagnosticCapability = Boolean(
+    diagnostic || diagnosticHosts.some((b) => b.diagnostics)
+  );
+  const showDiagnosticPane = Boolean(diagnostic || diagnosticOpen);
+  const showStandardPresets =
+    inviteShowsStandardPresets(diagnostic) && !diagnosticOpen;
+  const showBandwidthThreads =
+    inviteShowsBandwidthThreads(diagnostic, hasDownloadItem, hasUploadItem) &&
+    (!diagnosticOpen || diagnostic === "loaded");
+  const exitFallback = exitOnlyFallbackMode(
+    diagnostic,
+    diagnosticHosts,
+    selectedItems
+  );
+  const loadedDownloadItem = offeredItems.find(
+    (it) => it.id === "bandwidth.download"
+  );
+  const loadedUploadItem = offeredItems.find(
+    (it) => it.id === "bandwidth.upload"
+  );
+
+  const selectedBackendLabel = (() => {
+    const pool = canPickBackends
+      ? invite.available_backends || []
+      : invite.backends || [];
+    const activeIds = canPickBackends
+      ? selectedBackends
+      : (invite.backends || []).map((b) => b.id);
+    const names = activeIds
+      .map((id) => pool.find((b) => b.id === id)?.name || id)
+      .filter(Boolean);
+    if (names.length === 0) return t("未选后端");
+    if (names.length === 1) return names[0];
+    return `${names[0]} +${names.length - 1}`;
+  })();
+
+  const activePresetMeta =
+    effectiveSelectedPresetKey && invite.available_presets
+      ? invite.available_presets.find(
+          (p) => `${p.kind}:${p.id}` === effectiveSelectedPresetKey
+        ) || null
+      : null;
+
+  const summaryModeLabel = effectiveMode
+    ? t(diagnosticLabels[effectiveMode])
+    : !invite.allow_pick
+      ? invite.preset?.name || t("{0} 项检测", lockedItems.length)
+      : activePresetMeta
+        ? `${activePresetMeta.name} (${selectedItems.length})`
+        : t("已选 {0} 项", selectedItems.length);
+
+  function switchDiagnosticMode(next: DiagnosticMode) {
+    previewSeqRef.current++;
+    previewLock.current = null;
+    setPreviewing(false);
+    setDiagnostic(next);
+    setDiagnosticConflictNotice("");
+    setDiagnosticOpen(Boolean(next));
+    setPreview(null);
+    setPreviewConfigKey("");
+    setPreviewError("");
+    setPreviewErrorKind("general");
+  }
+
+  function openFilterForAuthorizedNodes() {
+    setFilterOpen(true);
+    window.setTimeout(() => {
+      includeInputRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+      includeInputRef.current?.focus();
+    }, 60);
+  }
+
   const bottomActionBar = (
     <div className="min-w-0">
-      <p className="mb-2 break-words text-xs text-[var(--muted)]">
-        {invite.group_title || t("群共享空间")} · {inviteQuotaLabel(invite.quota_scope)}
-        {effectiveMode && <> · {t(diagnosticLabels[effectiveMode])}</>}
-        {invite.require_confirm && <> · {t("等待发起人确认后开测")}</>}
-      </p>
-    <div className="flex items-center gap-2.5">
-      <button
-        type="button"
-        disabled={submitting || releasing}
-        onClick={handleRelease}
-        className="btn-secondary inline-flex shrink-0 items-center gap-1.5 rounded-xl px-2 py-2.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--bad)] sm:px-3.5"
-      >
-        {releasing ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-        ) : (
-          <X className="h-3.5 w-3.5" />
+      <div className="mb-2 flex min-w-0 items-center justify-between gap-2 text-[11.5px] text-[var(--muted)]">
+        <span className="truncate">
+          <span className="font-medium text-[var(--ink-2)]">
+            {selectedBackendLabel}
+          </span>
+          <span className="mx-1.5" aria-hidden="true">·</span>
+          <span>{summaryModeLabel}</span>
+          {invite.require_confirm && (
+            <>
+              <span className="mx-1.5" aria-hidden="true">·</span>
+              <span className="text-[var(--warn)]">{t("需发起人确认")}</span>
+            </>
+          )}
+        </span>
+        {matchedPreview && (
+          <span className="shrink-0 font-medium text-[var(--brand-ink)] tabular-nums">
+            {t("{0} 节点", matchedPreview.filtered)}
+          </span>
         )}
-        <span>{t("放弃邀请")}</span>
-      </button>
-      <button
-        type="button"
-        data-main="true"
-        disabled={primaryDisabled}
-        onClick={handleSubmit}
-        className="btn-primary flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-2 py-2.5 text-sm font-semibold sm:px-5"
-      >
-        {submitting ? (
-          <Loader2 className="h-4 w-4 animate-spin" />
-        ) : invite.require_confirm ? (
-          <Send className="h-4 w-4" />
-        ) : (
-          <Play className="h-4 w-4 fill-current" />
-        )}
-        <span className="min-w-0 whitespace-normal text-balance leading-tight">{primaryLabel}</span>
-      </button>
-    </div>
+      </div>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          disabled={submitting || releasing}
+          onClick={handleRelease}
+          className="btn-secondary inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--bad)] sm:px-3.5"
+        >
+          {releasing ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <X className="h-3.5 w-3.5" />
+          )}
+          <span>{t("放弃邀请")}</span>
+        </button>
+        <button
+          type="button"
+          data-main="true"
+          disabled={primaryDisabled}
+          onClick={handleSubmit}
+          className="btn-primary flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-sm font-semibold sm:px-5"
+        >
+          {submitting ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : invite.require_confirm ? (
+            <Send className="h-4 w-4" />
+          ) : (
+            <Play className="h-4 w-4 fill-current" />
+          )}
+          <span className="min-w-0 whitespace-normal text-balance leading-tight">
+            {primaryLabel}
+          </span>
+        </button>
+      </div>
     </div>
   );
 
@@ -1859,10 +2002,10 @@ function InviteSession({
         ) : <>
         {/* First-Screen Unified Paste + File Upload Input Card */}
         <section className="card-surface overflow-hidden rounded-2xl">
-          <div className="p-4 sm:p-5">
-            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="p-3.5 sm:p-4">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                <h1 className="text-[14.5px] font-semibold tracking-tight text-[var(--ink)]">
+                <h1 className="text-[13.5px] font-semibold tracking-tight text-[var(--ink)]">
                   {t("粘贴或上传代理节点")}
                 </h1>
                 {inputSummary.kindLabel && (
@@ -1893,20 +2036,28 @@ function InviteSession({
                 />
                 <button
                   type="button"
+                  onClick={() => void pasteFromClipboard()}
+                  className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--ink-2)] hover:text-[var(--ink)]"
+                >
+                  <ClipboardPaste className="h-3.5 w-3.5 text-[var(--brand)]" />
+                  <span>{t("粘贴")}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
+                  className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--ink-2)] hover:text-[var(--ink)]"
                 >
                   <FileUp className="h-3.5 w-3.5" />
-                  {t("上传文件")}
+                  <span>{t("上传文件")}</span>
                 </button>
                 {inputText.trim() && (
                   <button
                     type="button"
                     onClick={clearInput}
-                    className="btn-ghost inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs text-[var(--muted)] hover:text-[var(--bad)]"
+                    className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-[var(--muted)] hover:text-[var(--bad)]"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                    {t("清空")}
+                    <span>{t("清空")}</span>
                   </button>
                 )}
               </div>
@@ -1924,27 +2075,49 @@ function InviteSession({
                 const f = e.dataTransfer.files?.[0];
                 if (f) handleFile(f);
               }}
-              className={dragActive ? "relative rounded-xl ring-2 ring-[var(--brand)]" : "relative"}
+              className="relative"
             >
+              {dragActive && (
+                <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--brand)] bg-[var(--surface)]/90 text-xs font-semibold text-[var(--brand-ink)] backdrop-blur-xs">
+                  <UploadCloud className="h-5 w-5 text-[var(--brand)]" />
+                  <span>{t("释放文件以载入节点配置")}</span>
+                </div>
+              )}
+
               <textarea
-                aria-invalid={inputTooLarge} aria-label={t("粘贴订阅链接或代理节点配置")}
-                rows={4}
+                aria-invalid={inputTooLarge}
+                aria-label={t("粘贴订阅链接或代理节点配置")}
+                rows={3}
                 value={inputText}
                 onChange={(e) => {
                   setInputText(e.target.value);
                   setFileName("");
                   setPreviewError("");
+                  setPreviewErrorKind("general");
                 }}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !primaryDisabled) {
+                    e.preventDefault();
+                    void handleSubmit();
+                  }
+                }}
+                autoCapitalize="off"
+                autoCorrect="off"
                 spellCheck={false}
                 placeholder={t(
                   "粘贴订阅链接、节点分享链接（ss / vmess / vless / trojan / hy2）、Base64 或 Clash YAML，或直接拖入配置文件…"
                 )}
-                className="source-editor block w-full min-h-[112px] resize-y rounded-xl border border-[var(--line-strong)] bg-[var(--surface)] px-3.5 py-3 font-mono text-[13px] leading-relaxed text-[var(--ink)] placeholder:font-sans placeholder:text-[var(--muted)] focus:outline-none"
+                className="source-editor block min-h-[88px] w-full resize-y rounded-xl border border-[var(--line-strong)] bg-[var(--surface-2)]/40 px-3 py-2.5 font-mono text-[13px] leading-relaxed text-[var(--ink)] transition-colors placeholder:font-sans placeholder:text-[var(--muted)] focus:bg-[var(--surface)] sm:min-h-[104px] sm:px-3.5"
               />
 
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 text-[11px] text-[var(--muted)]">
-                <span className="tabular-nums">
-                  {(fileName || inputBytes >= 1024 * 1024) && `${formatBytes(inputBytes)} / 16 MiB`}
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--muted)]">
+                <span className="inline-flex min-w-0 items-center gap-1.5">
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
+                  <span className="truncate">
+                    {fileName || inputBytes >= 1024 * 1024
+                      ? `${formatBytes(inputBytes)} / 16 MiB`
+                      : t("原始订阅仅用于本次解析，绝不发往群聊")}
+                  </span>
                 </span>
 
                 {inputText.trim() && (
@@ -1959,14 +2132,14 @@ function InviteSession({
                       customSelectionEmpty
                     }
                     onClick={() => runPreview()}
-                    className="btn-ghost inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
+                    className="btn-ghost inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
                   >
                     {previewing ? (
                       <Loader2 className="h-3 w-3 animate-spin" />
                     ) : (
                       <Eye className="h-3 w-3" />
                     )}
-                    {t("预览节点")}
+                    {diagnostic ? t("预览诊断") : t("预览节点")}
                   </button>
                 )}
               </div>
@@ -2080,58 +2253,77 @@ function InviteSession({
             )}
           </div>
 
-          {/* Preset & Test Item Selection */}
+          {/* Preset & Test Item / Diagnostic Mode Selection */}
           <div className="border-t border-[var(--line)] px-3.5 py-3 sm:px-4">
             {invite.allow_pick ? (
               <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-2">
                     <span className="text-xs font-semibold text-[var(--ink)]">
-                      {t("测试项目")}
+                      {showDiagnosticPane ? t("诊断模式") : t("测试项目")}
                     </span>
-                    <Badge tone={selectedItems.length > 0 ? "neutral" : "warn"}>
-                      {t("已选 {0} 项", selectedItems.length)}
-                    </Badge>
+                    {showDiagnosticPane ? (
+                      diagnostic ? (
+                        <Badge tone="brand">
+                          {t(diagnosticLabels[diagnostic])}
+                        </Badge>
+                      ) : null
+                    ) : (
+                      <span
+                        className={`text-[11.5px] font-medium tabular-nums ${
+                          selectedItems.length > 0
+                            ? "text-[var(--muted)]"
+                            : "text-[var(--warn)]"
+                        }`}
+                      >
+                        {t("已选 {0} 项", selectedItems.length)}
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {(diagnostic || diagnosticHosts.some((b) => b.diagnostics)) && (
-                      <button
-                        type="button"
-                        aria-expanded={diagnosticOpen}
-                        onClick={() => setDiagnosticOpen((v) => !v)}
-                        className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold transition-colors ${
-                          diagnosticOpen || diagnostic
-                            ? "border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                            : "btn-ghost text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
-                        }`}
-                      >
-                        <Radio className="h-3.5 w-3.5" />
-                        <span>
-                          {diagnostic
-                            ? t(diagnosticLabels[diagnostic])
-                            : t("高级诊断")}
-                        </span>
-                        {diagnosticOpen ? (
-                          <ChevronUp className="h-3.5 w-3.5" />
-                        ) : (
-                          <ChevronDown className="h-3.5 w-3.5" />
-                        )}
-                      </button>
+                    {hasDiagnosticCapability && (
+                      <SegmentedControl<"standard" | "diagnostic">
+                        ariaLabel={t("测试类型")}
+                        size="sm"
+                        value={showDiagnosticPane ? "diagnostic" : "standard"}
+                        onChange={(modeTab) => {
+                          haptic("light");
+                          if (modeTab === "standard") {
+                            switchDiagnosticMode("");
+                          } else {
+                            setDiagnosticOpen(true);
+                            setCustomItemsOpen(false);
+                          }
+                        }}
+                        options={[
+                          { value: "standard", label: t("常规测速") },
+                          {
+                            value: "diagnostic",
+                            label: t("高级诊断"),
+                            icon: <Radio className="h-3 w-3" />,
+                          },
+                        ]}
+                      />
                     )}
 
-                    {offeredItems.length > 0 && (
+                    {showStandardPresets && offeredItems.length > 0 && (
                       <button
                         type="button"
                         aria-expanded={customItemsOpen}
                         onClick={() => setCustomItemsOpen((v) => !v)}
-                        className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--brand-ink)] hover:bg-[var(--brand-soft)]"
+                        className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition-colors ${
+                          customItemsOpen
+                            ? "border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                            : "btn-secondary"
+                        }`}
                       >
-                        <span>{t("自选检测项")}</span>
+                        <Plus className="h-3 w-3" />
+                        <span>{t("自选")}</span>
                         {customItemsOpen ? (
-                          <ChevronUp className="h-3.5 w-3.5" />
+                          <ChevronUp className="h-3 w-3 text-[var(--brand)]" />
                         ) : (
-                          <ChevronDown className="h-3.5 w-3.5" />
+                          <ChevronDown className="h-3 w-3 text-[var(--muted)]" />
                         )}
                       </button>
                     )}
@@ -2154,19 +2346,10 @@ function InviteSession({
                         <button
                           type="button"
                           disabled={submitting || releasing}
-                          onClick={() => {
-                            previewSeqRef.current++;
-                            previewLock.current = null;
-                            setPreviewing(false);
-                            setDiagnostic("");
-                            setDiagnosticConflictNotice("");
-                            setPreview(null);
-                            setPreviewConfigKey("");
-                            setPreviewError("");
-                          }}
+                          onClick={() => switchDiagnosticMode("")}
                           className="btn-ghost rounded-lg px-2 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
                         >
-                          {t("切回普通测试")}
+                          {t("切回常规测速")}
                         </button>
                       </div>
                     }
@@ -2193,7 +2376,7 @@ function InviteSession({
                   </AlertBanner>
                 )}
 
-                {diagnosticOpen && (diagnostic || diagnosticHosts.some((b) => b.diagnostics)) && (
+                {showDiagnosticPane && hasDiagnosticCapability && (
                   <DiagnosticPicker
                     compact
                     backends={diagnosticHosts}
@@ -2203,28 +2386,67 @@ function InviteSession({
                     count={matchedPreview?.filtered}
                     disabled={submitting || releasing}
                     configChangedNotice={diagnosticConflictNotice}
-                    onChange={(next) => {
-                      previewSeqRef.current++;
-                      previewLock.current = null;
-                      setPreviewing(false);
-                      setDiagnostic(next);
-                      setDiagnosticConflictNotice("");
-                      if (next) setDiagnosticOpen(true);
-                      setPreview(null);
-                      setPreviewConfigKey("");
-                      setPreviewError("");
-                    }}
+                    onChange={(next) => switchDiagnosticMode(next)}
                   />
                 )}
 
-                {invite.available_presets &&
+                {diagnostic === "loaded" && (loadedDownloadItem || loadedUploadItem) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3 py-2 text-xs">
+                    <span className="font-medium text-[var(--ink-2)]">
+                      {t("负载方向")}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {loadedDownloadItem && (
+                        <button
+                          type="button"
+                          aria-pressed={hasDownloadItem}
+                          disabled={!loadedDownloadItem.enabled && !hasDownloadItem}
+                          onClick={() => toggleInviteItem(loadedDownloadItem)}
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                            hasDownloadItem
+                              ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                              : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)]"
+                          }`}
+                        >
+                          {hasDownloadItem && <Check className="h-3 w-3" />}
+                          <span>{loadedDownloadItem.label || t("下载测速")}</span>
+                        </button>
+                      )}
+                      {loadedUploadItem && (
+                        <button
+                          type="button"
+                          aria-pressed={hasUploadItem}
+                          disabled={!loadedUploadItem.enabled && !hasUploadItem}
+                          onClick={() => toggleInviteItem(loadedUploadItem)}
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                            hasUploadItem
+                              ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                              : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)]"
+                          }`}
+                        >
+                          {hasUploadItem && <Check className="h-3 w-3" />}
+                          <span>{loadedUploadItem.label || t("上传测速")}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {showStandardPresets &&
+                  invite.available_presets &&
                   invite.available_presets.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
+                    <div
+                      className={`grid grid-cols-2 gap-1.5 ${
+                        invite.available_presets.length >= 3
+                          ? "sm:grid-cols-3"
+                          : "sm:grid-cols-2"
+                      }`}
+                    >
                       {invite.available_presets.map((p) => {
                         const key = `${p.kind}:${p.id}`;
                         const active =
-                          Boolean(selectedPresetKey) &&
-                          selectedPresetKey === key;
+                          Boolean(effectiveSelectedPresetKey) &&
+                          effectiveSelectedPresetKey === key;
                         return (
                           <button
                             key={key}
@@ -2232,34 +2454,43 @@ function InviteSession({
                             aria-pressed={active}
                             title={p.description || ""}
                             onClick={() => selectInvitePreset(p)}
-                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-all ${
+                            className={`group flex min-w-0 items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-left transition-colors ${
                               active
                                 ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                                : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:bg-[var(--surface-2)]/60"
+                                : "border-[var(--line)] bg-[var(--surface-2)]/40 text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:bg-[var(--surface)] hover:text-[var(--ink)]"
                             }`}
                           >
-                            <span
-                              className={
-                                active
-                                  ? "text-[var(--brand)]"
-                                  : "text-[var(--muted)]"
-                              }
-                            >
-                              {presetIcon(p)}
-                            </span>
-                            <span>{p.name}</span>
-                            {p.items && p.items.length > 0 && (
-                              <span className="text-[10.5px] opacity-65 tabular-nums">
-                                {p.items.length}
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <span
+                                className={`shrink-0 ${
+                                  active
+                                    ? "text-[var(--brand)]"
+                                    : "text-[var(--muted)] group-hover:text-[var(--ink)]"
+                                }`}
+                              >
+                                {presetIcon(p)}
                               </span>
-                            )}
+                              <span className="truncate text-xs font-semibold">
+                                {p.name}
+                              </span>
+                            </span>
+                            <span className="flex shrink-0 items-center gap-1">
+                              {p.items && p.items.length > 0 && (
+                                <span className="font-mono text-[10.5px] opacity-65 tabular-nums">
+                                  {p.items.length}
+                                </span>
+                              )}
+                              {active && (
+                                <Check className="h-3 w-3 text-[var(--brand)]" />
+                              )}
+                            </span>
                           </button>
                         );
                       })}
                     </div>
                   )}
 
-                {customItemsOpen && offeredItems.length > 0 && (
+                {showStandardPresets && customItemsOpen && offeredItems.length > 0 && (
                   <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/30 p-3">
                     <SearchInput
                       size="sm"
@@ -2361,37 +2592,37 @@ function InviteSession({
                   </div>
                 )}
 
-                {(hasDownloadItem || hasUploadItem) && (
-                  <div className="space-y-2 rounded-xl border border-[var(--brand-line)] bg-[var(--brand-soft)]/30 p-3 text-xs">
-                    <div className="flex items-center gap-1.5 font-semibold text-[var(--brand-ink)]">
-                      <Gauge className="h-3.5 w-3.5" />
-                      <span>{t("带宽测速线程设置")}</span>
-                    </div>
+                {showBandwidthThreads && (
+                  <div className="space-y-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 px-3 py-2.5 text-xs">
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                       {hasDownloadItem && (
-                        <div className="space-y-1">
+                        <div className="space-y-1.5">
                           <div className="flex items-center justify-between text-[11px] text-[var(--ink-2)]">
-                            <span>{t("下载线程数")}</span>
+                            <span className="inline-flex items-center gap-1 font-medium">
+                              <Gauge className="h-3 w-3 text-[var(--brand)]" />
+                              {t("下载线程")}
+                            </span>
                             {invite.speed?.max_download_threads ? (
                               <span className="text-[var(--muted)] tabular-nums">
                                 {t(
-                                  "上限 {0} 线程",
+                                  "上限 {0}T",
                                   invite.speed.max_download_threads
                                 )}
                               </span>
                             ) : null}
                           </div>
-                          <div className="flex flex-wrap gap-1.5">
+                          <div className="flex flex-wrap gap-1">
                             <button
                               type="button"
                               onClick={() => {
                                 setDownloadThreads(0);
                                 setPreviewError("");
+                                setPreviewErrorKind("general");
                               }}
-                              className={`rounded-lg border px-2 py-1 text-[11px] font-medium tabular-nums ${
+                              className={`rounded-lg border px-2 py-1 text-[11px] font-medium tabular-nums transition-colors ${
                                 downloadThreads === 0
-                                  ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
-                                  : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)]"
+                                  ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                                  : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)]"
                               }`}
                             >
                               {t(
@@ -2408,11 +2639,12 @@ function InviteSession({
                                 onClick={() => {
                                   setDownloadThreads(n);
                                   setPreviewError("");
+                                  setPreviewErrorKind("general");
                                 }}
-                                className={`rounded-lg border px-2 py-1 text-[11px] font-medium tabular-nums ${
+                                className={`rounded-lg border px-2 py-1 text-[11px] font-medium tabular-nums transition-colors ${
                                   downloadThreads === n
-                                    ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
-                                    : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)]"
+                                    ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                                    : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)]"
                                 }`}
                               >
                                 {n}T
@@ -2422,29 +2654,33 @@ function InviteSession({
                         </div>
                       )}
                       {hasUploadItem && (
-                        <div className="space-y-1">
+                        <div className="space-y-1.5">
                           <div className="flex items-center justify-between text-[11px] text-[var(--ink-2)]">
-                            <span>{t("上传线程数")}</span>
+                            <span className="inline-flex items-center gap-1 font-medium">
+                              <Gauge className="h-3 w-3 text-[var(--brand)]" />
+                              {t("上传线程")}
+                            </span>
                             {invite.speed?.max_upload_threads ? (
                               <span className="text-[var(--muted)] tabular-nums">
                                 {t(
-                                  "上限 {0} 线程",
+                                  "上限 {0}T",
                                   invite.speed.max_upload_threads
                                 )}
                               </span>
                             ) : null}
                           </div>
-                          <div className="flex flex-wrap gap-1.5">
+                          <div className="flex flex-wrap gap-1">
                             <button
                               type="button"
                               onClick={() => {
                                 setUploadThreads(0);
                                 setPreviewError("");
+                                setPreviewErrorKind("general");
                               }}
-                              className={`rounded-lg border px-2 py-1 text-[11px] font-medium tabular-nums ${
+                              className={`rounded-lg border px-2 py-1 text-[11px] font-medium tabular-nums transition-colors ${
                                 uploadThreads === 0
-                                  ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
-                                  : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)]"
+                                  ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                                  : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)]"
                               }`}
                             >
                               {t(
@@ -2461,11 +2697,12 @@ function InviteSession({
                                 onClick={() => {
                                   setUploadThreads(n);
                                   setPreviewError("");
+                                  setPreviewErrorKind("general");
                                 }}
-                                className={`rounded-lg border px-2 py-1 text-[11px] font-medium tabular-nums ${
+                                className={`rounded-lg border px-2 py-1 text-[11px] font-medium tabular-nums transition-colors ${
                                   uploadThreads === n
-                                    ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
-                                    : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)]"
+                                    ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                                    : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)]"
                                 }`}
                               >
                                 {n}T
@@ -2601,6 +2838,7 @@ function InviteSession({
                         {t("包含关键词（逗号分隔）")}
                       </label>
                       <input
+                        ref={includeInputRef}
                         id="invite-filter-include"
                         type="text"
                         value={includeText}
@@ -2685,29 +2923,68 @@ function InviteSession({
         {(previewError || restoredError) && (
           <AlertBanner
             tone="bad"
-            title={t("无法完成解析或提交")}
+            title={
+              previewErrorKind === "diagnostic_entry" && !restoredError
+                ? t("节点入口未命中授权白名单")
+                : t("无法完成解析或提交")
+            }
             actions={
-              <button
-                type="button"
-                disabled={refreshingInvite || submitting || releasing}
-                onClick={refreshInviteConfig}
-                className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
-              >
-                {refreshingInvite ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <RefreshCw className="h-3.5 w-3.5" />
+              <div className="flex flex-wrap items-center gap-1.5">
+                {previewErrorKind === "diagnostic_entry" && !restoredError && (
+                  <>
+                    {!invite.filter_locked && (
+                      <button
+                        type="button"
+                        onClick={openFilterForAuthorizedNodes}
+                        className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium"
+                      >
+                        <Filter className="h-3 w-3" />
+                        {t("筛选已授权节点")}
+                      </button>
+                    )}
+                    {exitFallback && (
+                      <button
+                        type="button"
+                        disabled={submitting || releasing}
+                        onClick={() => switchDiagnosticMode(exitFallback)}
+                        className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--brand-ink)]"
+                      >
+                        <Globe className="h-3 w-3" />
+                        {t("改用出口线路")}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={submitting || releasing}
+                      onClick={() => switchDiagnosticMode("")}
+                      className="btn-ghost rounded-lg px-2 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                    >
+                      {t("切回常规测速")}
+                    </button>
+                  </>
                 )}
-                {t("刷新邀请配置")}
-              </button>
+                <button
+                  type="button"
+                  disabled={refreshingInvite || submitting || releasing}
+                  onClick={refreshInviteConfig}
+                  className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                >
+                  {refreshingInvite ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3 w-3" />
+                  )}
+                  {t("刷新配置")}
+                </button>
+              </div>
             }
           >
-            <p>{previewError || restoredError}</p>
-            {!restored && <p className="mt-1 text-[11px] text-[var(--muted)]">
-              {t(
-                "本次邀请名额尚未消耗，若发起人调整了锁定状态或测速后端，已自动同步最新配置，确认后即可继续提交。"
-              )}
-            </p>}
+            <p className="text-xs leading-relaxed">{previewError || restoredError}</p>
+            {!restored && previewErrorKind !== "diagnostic_entry" && (
+              <p className="mt-1 text-[11px] text-[var(--muted)]">
+                {t("本次邀请名额尚未消耗，调整配置后可继续提交。")}
+              </p>
+            )}
           </AlertBanner>
         )}
 

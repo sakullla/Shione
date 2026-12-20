@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -871,5 +873,103 @@ func TestDiagnosticAgentNativeExitProbe(t *testing.T) {
 	// Entry executor was NOT called for exit-only MTR.
 	if entryExec.calls() != 0 {
 		t.Fatalf("entry executor called %d times for exit-only MTR", entryExec.calls())
+	}
+}
+
+type countingSlowDiagExecutor struct {
+	diagExecutor
+	delay time.Duration
+	count atomic.Int32
+}
+
+func (e *countingSlowDiagExecutor) Capabilities(ctx context.Context) (worker.Capabilities, error) {
+	e.count.Add(1)
+	if e.delay > 0 {
+		select {
+		case <-time.After(e.delay):
+		case <-ctx.Done():
+			return worker.Capabilities{}, ctx.Err()
+		}
+	}
+	return e.diagExecutor.Capabilities(ctx)
+}
+
+func TestCatalogPerformanceAndSingleflight(t *testing.T) {
+	env := newTestEnv(t, false)
+	env.setupUsers("alice")
+	ctx := context.Background()
+
+	exec1 := &countingSlowDiagExecutor{delay: 40 * time.Millisecond}
+	exec2 := &countingSlowDiagExecutor{delay: 40 * time.Millisecond}
+	execOffline := &countingSlowDiagExecutor{delay: 500 * time.Millisecond}
+	env.executors["b1"] = exec1
+	env.executors["b2"] = exec2
+	env.executors["b3"] = execOffline
+	env.registerBackend("b1", model.BackendOnline)
+	env.registerBackend("b2", model.BackendOnline)
+	env.registerBackend("b3", model.BackendOffline)
+
+	policy := diagnostics.Policy{
+		Enabled: true, Entries: []string{"192.0.2.7"}, Family: 4, Protocol: "icmp",
+		Rounds: 4, Hops: 8, MaxNodes: 5, Parallel: 1, Timeout: 6,
+	}
+	for _, id := range []string{"b1", "b2", "b3"} {
+		if err := env.ctrl.saveSettingJSON(ctx, "root", "diagnostic:"+id, "settings.diagnostics", policy); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. LightCatalogBasic skips diagnostic capability RPCs completely.
+	basic, err := env.ctrl.LightCatalogBasic(ctx, "alice", "", nil)
+	if err != nil {
+		t.Fatalf("LightCatalogBasic: %v", err)
+	}
+	if len(basic.Backends) != 3 {
+		t.Fatalf("basic backends = %d, want 3", len(basic.Backends))
+	}
+	if exec1.count.Load() != 0 || exec2.count.Load() != 0 || execOffline.count.Load() != 0 {
+		t.Fatalf("LightCatalogBasic dialed capabilities: b1=%d b2=%d b3=%d",
+			exec1.count.Load(), exec2.count.Load(), execOffline.count.Load())
+	}
+
+	// 2. Concurrent LightCatalog calls coalesce in-flight RPCs per backend and
+	//    skip offline backends without waiting on their executor.
+	var wg sync.WaitGroup
+	errs := make([]error, 3)
+	for i := range errs {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, errs[idx] = env.ctrl.LightCatalog(ctx, "alice", "", nil)
+		}(i)
+	}
+	wg.Wait()
+	for i, e := range errs {
+		if e != nil {
+			t.Fatalf("LightCatalog[%d]: %v", i, e)
+		}
+	}
+	if execOffline.count.Load() != 0 {
+		t.Fatalf("offline backend Capabilities called %d times, want 0", execOffline.count.Load())
+	}
+	if exec1.count.Load() != 1 || exec2.count.Load() != 1 {
+		t.Fatalf("expected singleflight coalescing to 1 call per online backend, got b1=%d b2=%d",
+			exec1.count.Load(), exec2.count.Load())
+	}
+
+	// 3. freezeDiagnostic handles duplicate and distinct authorized entry IPs cleanly.
+	nodes := []model.ProxyNode{
+		{InstanceID: "n1", Server: "192.0.2.7"},
+		{InstanceID: "n2", Server: "192.0.2.7"},
+		{InstanceID: "n3", Server: "192.0.2.7"},
+	}
+	snap, err := freezeDiagnostic(ctx, policy, diagnostics.Entry, nodes, nil)
+	if err != nil {
+		t.Fatalf("freezeDiagnostic: %v", err)
+	}
+	for _, n := range nodes {
+		if snap.Entries[n.InstanceID] != "192.0.2.7" {
+			t.Fatalf("frozen entry[%s] = %q, want 192.0.2.7", n.InstanceID, snap.Entries[n.InstanceID])
+		}
 	}
 }

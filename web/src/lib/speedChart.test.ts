@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   buildSvgPath,
   computeChartBounds,
+  computeSeriesBarGeometry,
+  formatSpeedAxisTick,
   normalizeSpeedSeries,
 } from "./speedChart.ts";
 
@@ -194,4 +196,79 @@ it("leaves a gap across missing samples for both line and fill", () => {
   for (const path of [paths.linePath, paths.splinePath, paths.areaPath, paths.splineAreaPath]) {
     assert.equal(path.match(/M/g)?.length, 2);
   }
+});
+
+describe("non-overlapping bar geometry, monotone spline, and axis ticks", () => {
+  it("prevents adjacent bars from overlapping on trailing partial-second intervals (e.g. 11s -> 11.4s)", () => {
+    const pts = [
+      { sec: 1, mbps: 80 },
+      { sec: 2, mbps: 120 },
+      { sec: 10, mbps: 600 },
+      { sec: 11, mbps: 620 },
+      { sec: 11.4, mbps: 814 },
+    ];
+    const plot = { x: 46, width: 360 };
+    const xForSec = (sec: number) => plot.x + ((sec - 1) / 14) * plot.width;
+    for (const slot of ["full", "left", "right"] as const) {
+      const bars = computeSeriesBarGeometry(pts, xForSec, plot, slot);
+      assert.equal(bars.length, pts.length);
+      for (let i = 1; i < bars.length; i++) {
+        const prevRight = bars[i - 1].x + bars[i - 1].width;
+        assert.ok(
+          prevRight <= bars[i].x + 0.01,
+          `slot=${slot}: bar ${i - 1} right (${prevRight}) overlapped bar ${i} x (${bars[i].x})`
+        );
+      }
+    }
+  });
+
+  it("keeps monotone spline control points bounded without vertical overshoot or backward loops", () => {
+    const pts = [
+      { sec: 8, mbps: 0 },
+      { sec: 9, mbps: 550 },
+      { sec: 10, mbps: 700 },
+      { sec: 11, mbps: 620 },
+      { sec: 11.4, mbps: 814 },
+    ];
+    const bounds = computeChartBounds(
+      [
+        {
+          points: pts,
+          avgMbps: 380,
+          peakMbps: 814,
+          minMbps: 0,
+          stddevMbps: null,
+          durationSec: 11.4,
+          threads: 1,
+          payloadBytes: 0,
+        },
+      ],
+      "MB/s"
+    );
+    const built = buildSvgPath(pts, bounds, { x: 46, y: 14, width: 360, height: 116 });
+    const segments = Array.from(built.splinePath.matchAll(/C([\d.]+),([\d.]+) ([\d.]+),([\d.]+) ([\d.]+),([\d.]+)/g));
+    assert.ok(segments.length >= 2);
+    for (let i = 0; i < segments.length; i++) {
+      const [, cp1xS, cp1yS, cp2xS, cp2yS, x2S, y2S] = segments[i];
+      const p1 = built.coords[i];
+      const p2 = built.coords[i + 1];
+      const cp1x = Number(cp1xS), cp1y = Number(cp1yS);
+      const cp2x = Number(cp2xS), cp2y = Number(cp2yS);
+      assert.ok(cp1x >= p1.x - 0.01 && cp1x <= p2.x + 0.01);
+      assert.ok(cp2x >= p1.x - 0.01 && cp2x <= p2.x + 0.01);
+      const loY = Math.min(p1.y, p2.y) - 0.02;
+      const hiY = Math.max(p1.y, p2.y) + 0.02;
+      assert.ok(cp1y >= loY && cp1y <= hiY, `cp1y ${cp1y} outside [${loY}, ${hiY}]`);
+      assert.ok(cp2y >= loY && cp2y <= hiY, `cp2y ${cp2y} outside [${loY}, ${hiY}]`);
+      assert.equal(Number(x2S), p2.x);
+      assert.equal(Number(y2S), p2.y);
+    }
+  });
+
+  it("formats speed chart Y-axis ticks uniformly without mixed decimal precision", () => {
+    assert.equal(formatSpeedAxisTick(0, "MB/s"), "0");
+    assert.equal(formatSpeedAxisTick(480, "MB/s"), "60");
+    assert.equal(formatSpeedAxisTick(960, "MB/s"), "120");
+    assert.equal(formatSpeedAxisTick(12, "MB/s"), "1.5");
+  });
 });

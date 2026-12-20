@@ -147,12 +147,27 @@ export function failureOwnerLabel(owner?: string): string {
   }
 }
 
+export function isRawBandwidthTelemetry(msg?: string | null): boolean {
+  if (!msg) return false;
+  return /^direction=(?:download|upload)\b/i.test(msg.trim());
+}
+
+export function bandwidthStopNote(msg?: string | null): string {
+  if (!msg) return "";
+  if (/stopped at the duration cap/i.test(msg)) {
+    return t("已达时长上限");
+  }
+  return "";
+}
+
 export function readableReason(m?: Measurement | null): string {
   if (!m) return "";
-  if (getLang() === "en") {
-    return m.reason_en || m.reason || m.message || "";
+  const explicit = getLang() === "en" ? m.reason_en || m.reason : m.reason;
+  if (explicit) return explicit;
+  if (m.status === "success" && isRawBandwidthTelemetry(m.message)) {
+    return "";
   }
-  return m.reason || m.message || "";
+  return m.message || "";
 }
 
 export function formatIPType(ipType?: string): string {

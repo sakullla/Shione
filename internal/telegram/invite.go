@@ -514,7 +514,7 @@ func (b *Bot) startGroupInviteWithSeed(ctx context.Context, m *Message, actor st
 	groupID := strconv.FormatInt(m.Chat.ID, 10)
 	quotaGroupID := groupID
 	var fallbackNotes []string
-	cat, err := b.ctrl.LightCatalog(ctx, actor, groupID, nil)
+	cat, err := b.ctrl.LightCatalogBasic(ctx, actor, groupID, nil)
 	if err != nil {
 		msg := groupLaunchError(l, err)
 		_, e := b.client.replyCard(ctx, m.Chat.ID, m.ThreadID, msg, nil, m.MessageID)
@@ -525,7 +525,7 @@ func (b *Bot) startGroupInviteWithSeed(ctx context.Context, m *Message, actor st
 		// Group has no usable backend: automatically fall back to personal
 		// quota when the initiator has an online personal backend.
 		if b.hasPersonalAccess(ctx, actor) {
-			if pCat, pErr := b.ctrl.LightCatalog(ctx, actor, "", nil); pErr == nil && hasOnlineBackend(pCat) {
+			if pCat, pErr := b.ctrl.LightCatalogBasic(ctx, actor, "", nil); pErr == nil && hasOnlineBackend(pCat) {
 				quotaGroupID = ""
 				cat = pCat
 				backends = resolvedSpaceBackends(pCat)
@@ -596,7 +596,7 @@ func (b *Bot) startGroupInviteWithSeed(ctx context.Context, m *Message, actor st
 	} else if presetToken != "" {
 		resolved := resolvePresetToken(cat, presetToken)
 		if !resolved.Found && quotaGroupID != "" && b.hasPersonalOnlineBackend(ctx, actor) {
-			if pCat, pErr := b.ctrl.LightCatalog(ctx, actor, "", nil); pErr == nil {
+			if pCat, pErr := b.ctrl.LightCatalogBasic(ctx, actor, "", nil); pErr == nil {
 				if pRes := resolvePresetToken(pCat, presetToken); pRes.Found {
 					quotaGroupID = ""
 					ln.GroupID = ""
@@ -687,7 +687,7 @@ func (b *Bot) startGroupInviteFromCallback(ctx context.Context, q *CallbackQuery
 	groupID := strconv.FormatInt(a.Chat, 10)
 	quotaGroupID := groupID
 	var fallbackNotes []string
-	cat, err := b.ctrl.LightCatalog(ctx, actor, groupID, nil)
+	cat, err := b.ctrl.LightCatalogBasic(ctx, actor, groupID, nil)
 	if err != nil {
 		msg := groupLaunchError(l, err)
 		_, e := b.client.sendCard(ctx, a.Chat, a.Thread, msg, nil)
@@ -696,7 +696,7 @@ func (b *Bot) startGroupInviteFromCallback(ctx context.Context, q *CallbackQuery
 	backends := resolvedSpaceBackends(cat)
 	if !hasOnlineBackend(cat) {
 		if b.hasPersonalAccess(ctx, actor) {
-			if pCat, pErr := b.ctrl.LightCatalog(ctx, actor, "", nil); pErr == nil && hasOnlineBackend(pCat) {
+			if pCat, pErr := b.ctrl.LightCatalogBasic(ctx, actor, "", nil); pErr == nil && hasOnlineBackend(pCat) {
 				quotaGroupID = ""
 				cat = pCat
 				backends = resolvedSpaceBackends(pCat)
@@ -767,7 +767,7 @@ func (b *Bot) startGroupInviteFromCallback(ctx context.Context, q *CallbackQuery
 
 // inviteCard keeps chooseGroup fallback compatible with the redesigned invitation flow.
 func (b *Bot) inviteCard(ctx context.Context, l launch, lg lang, recipient int64, origin ...int64) error {
-	cat, err := b.ctrl.LightCatalog(ctx, l.Actor, l.GroupID, nil)
+	cat, err := b.ctrl.LightCatalogBasic(ctx, l.Actor, l.GroupID, nil)
 	if err != nil {
 		return err
 	}
@@ -1058,7 +1058,7 @@ func (b *Bot) syncGroupInviteCard(ctx context.Context, ln launch, inv inviteReco
 		_, _ = b.db.ExecContext(ctx, "UPDATE tg_invites SET card_synced_state=? WHERE id=? AND state=?", curInv.State, curInv.ID, curInv.State)
 		return nil
 	}
-	cat, _ := b.ctrl.LightCatalog(ctx, curLn.Actor, curLn.GroupID, curInv.Backends)
+	cat, _ := b.ctrl.LightCatalogBasic(ctx, curLn.Actor, curLn.GroupID, curInv.Backends)
 
 	unlock := b.lockInviteCard(curLn.Chat, curLn.Card, curInv.ID)
 	defer unlock()
@@ -1082,7 +1082,7 @@ func (b *Bot) syncGroupInviteCard(ctx context.Context, ln launch, inv inviteReco
 		return nil
 	}
 	if freshLn.GroupID != curLn.GroupID || !slices.Equal(freshInv.Backends, curInv.Backends) {
-		cat, _ = b.ctrl.LightCatalog(ctx, freshLn.Actor, freshLn.GroupID, freshInv.Backends)
+		cat, _ = b.ctrl.LightCatalogBasic(ctx, freshLn.Actor, freshLn.GroupID, freshInv.Backends)
 	}
 	text, keys, err := b.renderGroupInviteCard(ctx, freshLn, freshInv, lg, cat)
 	if err != nil || text == "" {
@@ -1131,7 +1131,7 @@ func (b *Bot) syncGroupInviteCardAsync(ctx context.Context, ln launch, inv invit
 // --- Sponsor Direct Sub-Pickers (9-button adjust panel retired per R5) ---
 
 func (b *Bot) renderInvitePresetsAdjust(ctx context.Context, ln launch, inv inviteRecord, lg lang) (string, keyboard, error) {
-	cat, err := b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
+	cat, err := b.ctrl.LightCatalogBasic(ctx, ln.Actor, ln.GroupID, inv.Backends)
 	if err != nil {
 		return "", nil, err
 	}
@@ -1169,7 +1169,7 @@ func (b *Bot) renderInvitePresetsAdjust(ctx context.Context, ln launch, inv invi
 }
 
 func (b *Bot) renderInviteBackendsAdjust(ctx context.Context, ln launch, inv inviteRecord, lg lang, page ...int) (string, keyboard, error) {
-	cat, err := b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, nil)
+	cat, err := b.ctrl.LightCatalogBasic(ctx, ln.Actor, ln.GroupID, nil)
 	if err != nil {
 		return "", nil, err
 	}
@@ -1369,7 +1369,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 				ln.GroupID = groupID
 			}
 		}
-		cat, err := b.ctrl.LightCatalog(ctx, actor, ln.GroupID, nil)
+		cat, err := b.ctrl.LightCatalogBasic(ctx, actor, ln.GroupID, nil)
 		if err != nil || !hasOnlineBackend(cat) {
 			return toast("⛔ 当前空间没有在线可执行后端")
 		}
@@ -1480,7 +1480,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		return b.syncGroupInviteCard(ctx, ln, inv, lg)
 
 	case "inv-pick-backend":
-		cat, err := b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, nil)
+		cat, err := b.ctrl.LightCatalogBasic(ctx, ln.Actor, ln.GroupID, nil)
 		if err != nil {
 			return toast("❌ 暂时无法加载后端")
 		}
@@ -1503,7 +1503,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		return b.syncGroupInviteCard(ctx, ln, inv, lg)
 
 	case "inv-pick-page":
-		cat, err := b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, nil)
+		cat, err := b.ctrl.LightCatalogBasic(ctx, ln.Actor, ln.GroupID, nil)
 		if err != nil {
 			return toast("❌ 暂时无法加载后端")
 		}
@@ -1588,7 +1588,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		return b.edit(ctx, ln.Chat, q.Message.MessageID, text, keys)
 
 	case "inv-set-quick":
-		cat, err := b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
+		cat, err := b.ctrl.LightCatalogBasic(ctx, ln.Actor, ln.GroupID, inv.Backends)
 		if err != nil {
 			return toast("❌ 暂时无法加载方案")
 		}
@@ -1612,7 +1612,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		return b.syncGroupInviteCard(ctx, ln, inv, lg)
 
 	case "inv-set-rule":
-		cat, err := b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, nil)
+		cat, err := b.ctrl.LightCatalogBasic(ctx, ln.Actor, ln.GroupID, nil)
 		if err != nil {
 			return toast("❌ 暂时无法加载规则")
 		}
@@ -1648,7 +1648,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 
 	case "inv-toggle-backend":
 		backendID, pageStr, _ := strings.Cut(extra, "|")
-		cat, err := b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, nil)
+		cat, err := b.ctrl.LightCatalogBasic(ctx, ln.Actor, ln.GroupID, nil)
 		if err != nil {
 			return toast("❌ 暂时无法加载后端")
 		}
@@ -1745,7 +1745,7 @@ func (b *Bot) handleSponsorInviteAction(ctx context.Context, q *CallbackQuery, a
 		} else if _, err := b.ctrl.RequireGroup(ctx, ln.Actor, target, false); err != nil {
 			return toast("🚫 群权限不可用")
 		}
-		cat, err := b.ctrl.LightCatalog(ctx, ln.Actor, target, nil)
+		cat, err := b.ctrl.LightCatalogBasic(ctx, ln.Actor, target, nil)
 		if err != nil || !hasOnlineBackend(cat) {
 			if target == "" {
 				return toast("⛔ 个人空间暂无在线后端，保持使用本群额度")
@@ -2062,7 +2062,7 @@ func (b *Bot) resetInviteDraft(ctx context.Context, ln launch, inv inviteRecord,
 }
 
 func (b *Bot) resolveInviteExecution(ctx context.Context, ln launch, inv inviteRecord, overrideKind, overrideID string, overrideBackends ...[]string) (cat control.CatalogView, items []string, backends []string, params *control.Params, presetKind, presetID, presetName string, err error) {
-	cat, err = b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, nil)
+	cat, err = b.ctrl.LightCatalogBasic(ctx, ln.Actor, ln.GroupID, nil)
 	if err != nil {
 		return
 	}
@@ -2091,7 +2091,7 @@ func (b *Bot) resolveInviteExecution(ctx context.Context, ln launch, inv inviteR
 	// Only re-query LightCatalog for a narrower backend subset when multiple
 	// backends exist and the selected subset differs from DefaultBackends.
 	if len(cat.Backends) > 1 && !slices.Equal(backends, cat.DefaultBackends) {
-		cat, err = b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, backends)
+		cat, err = b.ctrl.LightCatalogBasic(ctx, ln.Actor, ln.GroupID, backends)
 		if err != nil {
 			return
 		}
@@ -2207,7 +2207,7 @@ func (b *Bot) previewClaimedInviteInput(ctx context.Context, inv inviteRecord, l
 	}
 	var overrideBackends []string
 	if opts.BackendsSet && len(opts.Backends) > 0 {
-		catCheck, cErr := b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, nil)
+		catCheck, cErr := b.ctrl.LightCatalogBasic(ctx, ln.Actor, ln.GroupID, nil)
 		if cErr != nil {
 			return control.Preview{}, inv, ln, cErr
 		}
@@ -2686,7 +2686,12 @@ func (b *Bot) selfInvite(ctx context.Context, s *session, _ string) error {
 // --- Bot Private Chat Invitee Flow (R4) ---
 
 func (b *Bot) inviteGuidanceCard(ctx context.Context, actor string, tg int64, ln launch, inv inviteRecord, lg lang) (string, keyboard, error) {
-	cat, _ := b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
+	var cat control.CatalogView
+	if inv.AllowPick {
+		cat, _ = b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
+	} else {
+		cat, _ = b.ctrl.LightCatalogBasic(ctx, ln.Actor, ln.GroupID, inv.Backends)
+	}
 	remainMin := max(1, int(time.Until(time.Unix(inv.Expires, 0)).Minutes()+0.5))
 	if !b.now().IsZero() {
 		remainMin = max(1, int(time.Unix(inv.Expires, 0).Sub(b.now()).Minutes()+0.5))
@@ -2739,7 +2744,7 @@ func (b *Bot) inviteGuidanceCard(ctx context.Context, actor string, tg int64, ln
 
 func (b *Bot) invitePreviewConfirmCard(ctx context.Context, actor string, tg int64, ln launch, inv inviteRecord, p control.Preview, filter model.Filter, lg lang) (string, keyboard, error) {
 	applyInvitePreview(&inv, p)
-	cat, _ := b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
+	cat, _ := b.ctrl.LightCatalogBasic(ctx, ln.Actor, ln.GroupID, inv.Backends)
 	nodeText := trf(lg, "%d 个有效节点", p.Filtered)
 	if p.Valid != p.Filtered {
 		nodeText = trf(lg, "共 %d 个，筛选后 %d 个", p.Valid, p.Filtered)
@@ -3418,7 +3423,7 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 		if !inv.AllowPick {
 			return toast("🔒 发起人已锁定本次测试方案")
 		}
-		cat, err := b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
+		cat, err := b.ctrl.LightCatalogBasic(ctx, ln.Actor, ln.GroupID, inv.Backends)
 		if err != nil {
 			return toast("❌ 暂时无法加载方案")
 		}
@@ -3461,7 +3466,7 @@ func (b *Bot) handleInviteeDMAction(ctx context.Context, q *CallbackQuery, a act
 			return toast("🔒 发起人已锁定本次测试方案")
 		}
 		kind, pid, _ := strings.Cut(extra, ":")
-		cat, err := b.ctrl.LightCatalog(ctx, ln.Actor, ln.GroupID, inv.Backends)
+		cat, err := b.ctrl.LightCatalogBasic(ctx, ln.Actor, ln.GroupID, inv.Backends)
 		if err != nil {
 			return toast("❌ 暂时无法加载方案")
 		}

@@ -4,6 +4,7 @@ import {
   diagnosticLabels,
   diagnosticBackends,
   type DiagnosticBackend,
+  type DiagnosticMode,
   type Offer,
 } from "./diagnostics.ts";
 import { t } from "../i18n/index.ts";
@@ -615,4 +616,77 @@ export function resolvePreviewSubsetSelection(
       useCandidateSubset && isSubsetSelected ? [...selectedIds] : undefined,
     shouldReplaceCandidates: !useCandidateSubset || !isSubsetSelected,
   };
+}
+
+/**
+ * matchInvitePresetKey resolves the active preset key (`kind:id`) for the
+ * invite composer. When no preset was explicitly clicked (e.g. initial default
+ * items), it matches any preset whose item set is identical to `selectedItems`
+ * so the active preset tile is visually highlighted immediately.
+ */
+export function matchInvitePresetKey(
+  availablePresets: readonly InviteSyncPresetLike[] | undefined,
+  selectedPresetKey: string,
+  selectedItems: readonly string[]
+): string {
+  if (!availablePresets?.length) return "";
+  if (selectedPresetKey) {
+    if (availablePresets.some((p) => `${p.kind}:${p.id}` === selectedPresetKey)) {
+      return selectedPresetKey;
+    }
+  }
+  if (selectedItems.length === 0) return "";
+  const selSet = new Set(selectedItems);
+  for (const preset of availablePresets) {
+    const pItems = preset.items ?? [];
+    if (pItems.length === selSet.size && pItems.every((id) => selSet.has(id))) {
+      return `${preset.kind}:${preset.id}`;
+    }
+  }
+  return "";
+}
+
+/**
+ * inviteShowsStandardPresets reports whether standard speedtest presets and
+ * general custom item pickers should be shown. In diagnostic mode (MTR, trace,
+ * stability, loaded latency, HTTP timing) standard presets do not apply.
+ */
+export function inviteShowsStandardPresets(diagnostic: DiagnosticMode): boolean {
+  return !diagnostic;
+}
+
+/**
+ * inviteShowsBandwidthThreads reports whether download/upload thread controls
+ * are relevant for the current mode. Only standard speedtests and loaded
+ * latency diagnostics execute bandwidth transfers.
+ */
+export function inviteShowsBandwidthThreads(
+  diagnostic: DiagnosticMode,
+  hasDownloadItem: boolean,
+  hasUploadItem: boolean
+): boolean {
+  if (!hasDownloadItem && !hasUploadItem) return false;
+  return !diagnostic || diagnostic === "loaded";
+}
+
+/**
+ * exitOnlyFallbackMode returns the matching exit-only route diagnostic mode
+ * (`mtr_exit` or `trace_exit`) when an entry-bearing route diagnostic hits an
+ * authorized entry IP allowlist error and exit-only probing is available on
+ * the selected backend(s).
+ */
+export function exitOnlyFallbackMode(
+  diagnostic: DiagnosticMode,
+  hosts: readonly DiagnosticBackend[],
+  items: readonly string[]
+): DiagnosticMode {
+  let candidate: DiagnosticMode = "";
+  if (diagnostic === "mtr_entry" || diagnostic === "mtr_both") {
+    candidate = "mtr_exit";
+  } else if (diagnostic === "trace_entry" || diagnostic === "trace_both") {
+    candidate = "trace_exit";
+  } else {
+    return "";
+  }
+  return diagnosticBlock(candidate, [...hosts], [...items]) ? "" : candidate;
 }

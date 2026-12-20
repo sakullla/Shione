@@ -5,6 +5,8 @@ import { formatBytes } from "@/lib/format";
 import {
   buildSvgPath,
   computeChartBounds,
+  computeSeriesBarGeometry,
+  formatSpeedAxisTick,
   normalizeSpeedSeries,
   type SpeedSeries,
 } from "@/lib/speedChart";
@@ -17,7 +19,6 @@ import {
 import {
   DEFAULT_SPEED_UNIT,
   formatSpeed,
-  formatSpeedCompactNumber,
   formatSpeedDelta,
   type SpeedUnit,
 } from "@/lib/speedUnit";
@@ -155,33 +156,23 @@ export function SpeedChart({
     slotOffset: "full" | "left" | "right",
     keyPrefix: string
   ) => {
-    const n = series.points.length;
-    if (n <= 1) return null;
     const baselineY = PLOT.y + PLOT.height;
-    const baseSlotW = PLOT.width / n;
-    const gap = n <= 20 ? 3 : n <= 40 ? 1.5 : 0.5;
-    const totalBarW = Math.max(2, Math.min(28, baseSlotW - gap));
-    const bw =
-      slotOffset === "full" ? totalBarW : Math.max(1.5, totalBarW / 2 - 0.75);
+    const bars = computeSeriesBarGeometry(
+      series.points,
+      xForSec,
+      PLOT,
+      slotOffset
+    );
+    if (bars.length === 0) return null;
 
-    return series.points.map((pt, idx) => {
-      const cx = xForSec(pt.sec);
-      let bx = cx - bw / 2;
-      if (slotOffset === "left") {
-        bx = cx - bw - 0.5;
-      } else if (slotOffset === "right") {
-        bx = cx + 0.5;
-      }
-      // Keep bars cleanly inside plot bounds
-      bx = Math.max(PLOT.x, Math.min(PLOT.x + PLOT.width - bw, bx));
-
+    return bars.map(({ x: bx, width: bw, point: pt }, idx) => {
       if (pt.mbps <= 0) {
         return (
           <rect
             key={`${keyPrefix}-bar-${idx}`}
-            x={Number(bx.toFixed(2))}
+            x={bx}
             y={baselineY - 2}
-            width={Number(bw.toFixed(2))}
+            width={bw}
             height={2}
             fill="var(--line-strong)"
             fillOpacity={0.65}
@@ -199,17 +190,17 @@ export function SpeedChart({
           opacity={isHovered ? 1 : barOpacity}
         >
           <rect
-            x={Number(bx.toFixed(2))}
+            x={bx}
             y={Number(topY.toFixed(2))}
-            width={Number(bw.toFixed(2))}
+            width={bw}
             height={Number(bh.toFixed(2))}
             rx={bw >= 4 ? 1.5 : 0.5}
             fill={cell.bar}
           />
           <rect
-            x={Number(bx.toFixed(2))}
+            x={bx}
             y={Number(topY.toFixed(2))}
-            width={Number(bw.toFixed(2))}
+            width={bw}
             height={Number(Math.min(bh, 2).toFixed(2))}
             rx={bw >= 4 ? 1 : 0}
             fill={cell.barTop}
@@ -243,18 +234,32 @@ export function SpeedChart({
   }
 
   return (
-    <div data-testid="speed-chart" className="card-surface rounded-2xl p-4">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-xs font-semibold tracking-tight text-[var(--ink)]">
+    <div data-testid="speed-chart" className="card-surface rounded-2xl p-3.5 sm:p-4">
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold tracking-tight text-[var(--ink)]">
           <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-[var(--brand-soft)] text-[var(--brand)]">
             <Gauge className="h-3.5 w-3.5" />
           </span>
           <span>{t("逐秒速度时序图")}</span>
+          <span className="inline-flex items-center gap-2 text-[10.5px] font-medium text-[var(--muted)]">
+            {visibleDl && (
+              <span className="inline-flex items-center gap-1">
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--brand)]" />
+                {t("下载")}
+              </span>
+            )}
+            {visibleUl && (
+              <span className="inline-flex items-center gap-1">
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--ok)]" />
+                {t("上传")}
+              </span>
+            )}
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
           {/* Chart visual style switcher: combined / spline / bars */}
-          <div className="inline-flex rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/90 p-0.5 text-[11px]">
+          <div className="inline-flex rounded-lg bg-[var(--surface-2)]/90 p-0.5 text-[11px]">
             {(
               [
                 ["combined", t("柱+曲线")],
@@ -267,9 +272,9 @@ export function SpeedChart({
                 type="button"
                 aria-pressed={visualMode === k}
                 onClick={() => setVisualMode(k)}
-                className={`rounded-lg px-2 py-1 font-medium transition-all ${
+                className={`rounded-md px-2 py-0.5 font-medium transition-all ${
                   visualMode === k
-                    ? "bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)] ring-1 ring-[var(--line)]"
+                    ? "bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)]"
                     : "text-[var(--muted)] hover:text-[var(--ink)]"
                 }`}
               >
@@ -279,7 +284,7 @@ export function SpeedChart({
           </div>
 
           {dlSeries && ulSeries && (
-            <div className="inline-flex rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/90 p-0.5 text-[11px]">
+            <div className="inline-flex rounded-lg bg-[var(--surface-2)]/90 p-0.5 text-[11px]">
               {(
                 [
                   ["both", t("全部")],
@@ -295,9 +300,9 @@ export function SpeedChart({
                     setDirMode(k);
                     setActiveSec(null);
                   }}
-                  className={`rounded-lg px-2 py-1 font-medium transition-all ${
+                  className={`rounded-md px-2 py-0.5 font-medium transition-all ${
                     dirMode === k
-                      ? "bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)] ring-1 ring-[var(--line)]"
+                      ? "bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)]"
                       : "text-[var(--muted)] hover:text-[var(--ink)]"
                   }`}
                 >
@@ -373,7 +378,7 @@ export function SpeedChart({
                   fontSize="9.5"
                   className="tabular-nums"
                 >
-                  {formatSpeedCompactNumber(tick, speedUnit)}
+                  {formatSpeedAxisTick(tick, speedUnit)}
                 </text>
               </g>
             );
@@ -587,47 +592,54 @@ export function SpeedChart({
         {statItems.map(({ key, label, color, series }) => (
           <div
             key={key}
-            className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 px-3 py-2"
+            className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/45 px-3 py-2.5"
           >
-            <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink)]">
-              <span
-                className="h-2 w-2 rounded-full"
-                style={{ backgroundColor: color }}
-              />
-              {label}
-              <span className="rounded-full border border-[var(--line)] bg-[var(--surface)] px-1.5 py-px font-mono text-[10px] font-medium text-[var(--muted)]">
-                {series.threads}T
-              </span>
-              <span className="rounded-full border border-[var(--line)] bg-[var(--surface)] px-1.5 py-px font-mono text-[10px] font-medium text-[var(--muted)]">
-                {series.durationSec}s
-              </span>
-            </span>
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[var(--ink-2)]">
-              <span>
-                {t("平均")}{" "}
-                <strong className="text-[var(--ink)]">
-                  {formatSpeed(series.avgMbps, speedUnit)}
-                </strong>
-              </span>
-              <span>
-                {t("峰值")}{" "}
-                <strong className="text-[var(--ink)]">
-                  {formatSpeed(series.peakMbps, speedUnit)}
-                </strong>
-              </span>
-              <span className="text-[var(--muted)]">
-                {t("最低")} {formatSpeed(series.minMbps, speedUnit)}
-              </span>
-              {series.stddevMbps !== null && (
-                <span className="text-[var(--muted)]">
-                  {formatSpeedDelta(series.stddevMbps, speedUnit)}
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink)]">
+                <span
+                  className="h-2 w-2 rounded-full"
+                  style={{ backgroundColor: color }}
+                />
+                {label}
+                <span className="rounded-md bg-[var(--surface)] px-1.5 py-px font-mono text-[10px] font-medium text-[var(--muted)] ring-1 ring-[var(--line)]">
+                  {series.threads}T
                 </span>
-              )}
+                <span className="rounded-md bg-[var(--surface)] px-1.5 py-px font-mono text-[10px] font-medium text-[var(--muted)] ring-1 ring-[var(--line)]">
+                  {series.durationSec}s
+                </span>
+              </span>
               {series.payloadBytes > 0 && (
-                <span className="text-[var(--muted)]">
+                <span className="font-mono text-[10.5px] text-[var(--muted)]">
                   {formatBytes(series.payloadBytes)}
                 </span>
               )}
+            </div>
+            <div className="mt-2 grid grid-cols-3 gap-2 border-t border-[var(--line)]/70 pt-2">
+              <div className="min-w-0">
+                <div className="text-[10px] text-[var(--muted)]">{t("平均")}</div>
+                <div className="mt-0.5 truncate text-xs font-semibold text-[var(--ink)]">
+                  {formatSpeed(series.avgMbps, speedUnit)}
+                </div>
+              </div>
+              <div className="min-w-0">
+                <div className="text-[10px] text-[var(--muted)]">{t("峰值")}</div>
+                <div className="mt-0.5 truncate text-xs font-semibold text-[var(--ink)]">
+                  {formatSpeed(series.peakMbps, speedUnit)}
+                </div>
+              </div>
+              <div className="min-w-0">
+                <div className="text-[10px] text-[var(--muted)]">
+                  {series.stddevMbps !== null ? t("最低 / 波动") : t("最低")}
+                </div>
+                <div className="mt-0.5 truncate text-xs font-medium text-[var(--ink-2)]">
+                  {formatSpeed(series.minMbps, speedUnit)}
+                  {series.stddevMbps !== null && (
+                    <span className="ml-1 text-[10.5px] text-[var(--muted)]">
+                      {formatSpeedDelta(series.stddevMbps, speedUnit)}
+                    </span>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
         ))}

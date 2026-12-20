@@ -320,53 +320,50 @@ export function InviteContextHero({
   if (compact) {
     return (
       <section className="card-surface overflow-hidden rounded-2xl">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 sm:px-4">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-            <span className="inline-flex min-w-0 items-center gap-1.5 text-[13px] font-semibold text-[var(--ink)]">
+        <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 sm:px-4">
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 items-center gap-1.5">
               <Users className="h-3.5 w-3.5 shrink-0 text-[var(--brand)]" />
-              <span className="truncate">
+              <span className="truncate text-[13.5px] font-semibold tracking-tight text-[var(--ink)]">
                 {invite.group_title || invite.group_id}
               </span>
-            </span>
-            <span className="text-[var(--muted)]">
-              · {t("由 {0} 邀请", invite.sponsor_name || t("群成员"))}
-            </span>
-            <span className="text-[var(--muted)]">
-              · {inviteQuotaLabel(invite.quota_scope)}
-            </span>
-            {invite.require_confirm && (
-              <Badge tone="warn">{t("需发起人确认")}</Badge>
-            )}
-          </div>
-
-          {showExpiryCountdown && (
-            <div className="flex shrink-0 items-center gap-1.5">
-              <span
-                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
-                  expiryWarn
-                    ? "bg-[var(--warn-soft)] text-[var(--warn)]"
-                    : "bg-[var(--surface-2)] text-[var(--ink-2)]"
-                }`}
-              >
-                <Clock className="h-3 w-3" />
-                {formatCountdown(inviteRemainingMs)}
+              {invite.require_confirm && (
+                <Badge tone="warn" className="shrink-0">
+                  {t("需确认")}
+                </Badge>
+              )}
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] text-[var(--muted)]">
+              <span className="truncate">
+                {t("由 {0} 邀请", invite.sponsor_name || t("群成员"))}
               </span>
+              <span aria-hidden="true">·</span>
+              <span className="shrink-0">{inviteQuotaLabel(invite.quota_scope)}</span>
               {invite.recipient_id === 0 &&
                 invite.can_submit &&
                 claimRemainingMs > 0 && (
-                  <span className="hidden text-[11px] text-[var(--muted)] tabular-nums sm:inline">
-                    {t("锁定 {0}", formatCountdown(claimRemainingMs))}
-                  </span>
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="shrink-0 tabular-nums">
+                      {t("锁定 {0}", formatCountdown(claimRemainingMs))}
+                    </span>
+                  </>
                 )}
             </div>
-          )}
-        </div>
+          </div>
 
-        <div className="flex items-center gap-1.5 border-t border-[var(--line)] bg-[var(--surface-2)]/30 px-3.5 py-1.5 text-[11px] text-[var(--muted)] sm:px-4">
-          <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
-          <span className="min-w-0 break-words">
-            {t("原始订阅仅用于本次解析，绝不发往群聊或泄露给无关成员。")}
-          </span>
+          {showExpiryCountdown && (
+            <span
+              className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold tabular-nums ${
+                expiryWarn
+                  ? "bg-[var(--warn-soft)] text-[var(--warn)]"
+                  : "bg-[var(--surface-2)] text-[var(--ink-2)]"
+              }`}
+            >
+              <Clock className="h-3 w-3" />
+              {formatCountdown(inviteRemainingMs)}
+            </span>
+          )}
         </div>
       </section>
     );

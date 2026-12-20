@@ -8,9 +8,13 @@ import {
   buildInviteSubmitBody,
   canSelectInviteBackends,
   describeDiagnosticOfferDiff,
+  exitOnlyFallbackMode,
   extractPreviewFromSubmitError,
+  inviteShowsBandwidthThreads,
+  inviteShowsStandardPresets,
   isDiagnosticEntryForbiddenError,
   isFatalInviteActionError,
+  matchInvitePresetKey,
   reconcileInviteSelection,
   reconcileSelectedNodeIds,
   resolvePreviewSubsetSelection,
@@ -709,5 +713,80 @@ describe("invite action error classification", () => {
       false
     );
     assert.equal(isDiagnosticEntryForbiddenError(null), false);
+  });
+
+  it("infers active invite preset key when selectedItems matches a preset", () => {
+    const presets = baseInvite.available_presets;
+    assert.equal(
+      matchInvitePresetKey(presets, "", ["latency.http", "latency.tcp"]),
+      "quick:fast"
+    );
+    assert.equal(
+      matchInvitePresetKey(presets, "quick:speed", ["latency.tcp", "bandwidth.download"]),
+      "quick:speed"
+    );
+    assert.equal(
+      matchInvitePresetKey(presets, "", ["latency.tcp", "network.udp"]),
+      ""
+    );
+    assert.equal(matchInvitePresetKey(presets, "", []), "");
+  });
+
+  it("hides standard presets and irrelevant bandwidth thread settings in diagnostic modes", () => {
+    assert.equal(inviteShowsStandardPresets(""), true);
+    assert.equal(inviteShowsStandardPresets("mtr_both"), false);
+    assert.equal(inviteShowsStandardPresets("trace_entry"), false);
+    assert.equal(inviteShowsStandardPresets("loaded"), false);
+
+    assert.equal(inviteShowsBandwidthThreads("", true, false), true);
+    assert.equal(inviteShowsBandwidthThreads("", false, false), false);
+    assert.equal(inviteShowsBandwidthThreads("loaded", true, false), true);
+    assert.equal(inviteShowsBandwidthThreads("loaded", false, true), true);
+    assert.equal(inviteShowsBandwidthThreads("mtr_both", true, true), false);
+    assert.equal(inviteShowsBandwidthThreads("trace_both", true, false), false);
+    assert.equal(inviteShowsBandwidthThreads("stability", true, false), false);
+    assert.equal(inviteShowsBandwidthThreads("http_timing", true, false), false);
+  });
+
+  it("suggests exit-only route fallback only when exit probing is available", () => {
+    const hosts = [
+      {
+        id: "b1",
+        name: "B1",
+        state: "online",
+        diagnostics: {
+          version: "v1",
+          available: true,
+          entry: true,
+          exit: true,
+          target: "cf_dns",
+          family: 4,
+          protocol: "icmp",
+          rounds: 4,
+          hops: 16,
+          max_nodes: 4,
+          parallel: 1,
+          timeout: 6,
+          loaded: true,
+          stability: true,
+          http: true,
+          items: { "diagnostic.route": "available" },
+        },
+      },
+    ];
+    assert.equal(exitOnlyFallbackMode("mtr_both", hosts, []), "mtr_exit");
+    assert.equal(exitOnlyFallbackMode("mtr_entry", hosts, []), "mtr_exit");
+    assert.equal(exitOnlyFallbackMode("trace_both", hosts, []), "trace_exit");
+    assert.equal(exitOnlyFallbackMode("trace_entry", hosts, []), "trace_exit");
+    assert.equal(exitOnlyFallbackMode("mtr_exit", hosts, []), "");
+    assert.equal(exitOnlyFallbackMode("stability", hosts, []), "");
+
+    const noExitHosts = [
+      {
+        ...hosts[0],
+        diagnostics: { ...hosts[0].diagnostics, exit: false, exit_reason: "probe_unavailable" },
+      },
+    ];
+    assert.equal(exitOnlyFallbackMode("mtr_both", noExitHosts, []), "");
   });
 });

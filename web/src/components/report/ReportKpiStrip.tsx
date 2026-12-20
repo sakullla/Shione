@@ -92,41 +92,53 @@ export function ReportKpiStrip<
 
   return (
     <section aria-label={t("报告概览")}>
-      {scopeLabel && (
-        <p className="mb-1.5 text-xs text-[var(--muted)]">{scopeLabel}</p>
-      )}
-      <div className="card-surface overflow-hidden rounded-xl">
-        <div className={`grid -mb-px -mr-px ${gridCols}`}>
-          {/* 1. Availability Pass Rate */}
-          <div className="border-b border-r border-[var(--line)] px-4 py-3">
-          <div className="flex items-center justify-between gap-1.5 text-xs font-medium text-[var(--muted)]">
-            <span>{routeOnly ? t("观测成功率") : t("可用率")}</span>
+      <div className="card-surface overflow-hidden rounded-2xl">
+        {(scopeLabel || isActive) && (
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--surface-2)]/35 px-3.5 py-2 sm:px-4">
+            <span className="truncate text-[11.5px] font-medium text-[var(--ink-2)]">
+              {scopeLabel || t("报告概览")}
+            </span>
             {isActive && (
-              <span className="text-[10.5px] font-medium text-[var(--info)]">
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--info-soft,var(--brand-soft))] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--info)]">
+                <span className="h-1.5 w-1.5 rounded-full bg-current animate-pulse" aria-hidden="true" />
                 {t("实时")}
               </span>
             )}
           </div>
+        )}
+        <div className={`grid -mb-px -mr-px ${gridCols}`}>
+          {/* 1. Availability Pass Rate */}
+          <div className="border-b border-r border-[var(--line)] px-3.5 py-2.5 sm:px-4 sm:py-3">
+          <div className="text-[11.5px] font-medium text-[var(--muted)]">
+            {routeOnly ? t("观测成功率") : t("可用率")}
+          </div>
           {pending ? (
             <div className="skeleton-box mt-2 h-6 w-20 rounded-md" />
           ) : (
-            <div className="mt-1 flex items-baseline gap-2 tabular-nums">
-              <span
-                className="text-xl font-bold tracking-tight"
-                style={{ color: kpis.rate !== null ? rateColor : "var(--ink)" }}
-              >
-                {kpis.rate !== null ? `${kpis.rate}%` : "—"}
-              </span>
-              <span className="text-xs text-[var(--muted)]">
-                {kpis.healthy}/{kpis.evaluated}
-              </span>
-            </div>
+            <>
+              <div className="mt-1 flex items-baseline gap-1.5 tabular-nums">
+                <span
+                  className="text-xl font-bold leading-none tracking-tight"
+                  style={{ color: kpis.rate !== null ? rateColor : "var(--ink)" }}
+                >
+                  {kpis.rate !== null ? `${kpis.rate}%` : "—"}
+                </span>
+                <span className="text-xs text-[var(--muted)]">
+                  {kpis.healthy}/{kpis.evaluated}
+                </span>
+              </div>
+              {kpis.total > 0 && kpis.evaluated < kpis.total && (
+                <div className="mt-1 text-[11px] text-[var(--muted)] tabular-nums">
+                  {t("共 {0} 节点", kpis.total)}
+                </div>
+              )}
+            </>
           )}
         </div>
 
         {/* 2. Healthy / Issue Nodes */}
-        <div className="border-b border-r border-[var(--line)] px-4 py-3">
-          <div className="text-xs font-medium text-[var(--muted)]">
+        <div className="border-b border-r border-[var(--line)] px-3.5 py-2.5 sm:px-4 sm:py-3">
+          <div className="text-[11.5px] font-medium text-[var(--muted)]">
             {routeOnly ? t("成功 / 异常观测") : t("正常 / 异常节点")}
           </div>
           {pending ? (
@@ -134,12 +146,12 @@ export function ReportKpiStrip<
           ) : (
             <>
               <div className="mt-1 flex items-baseline gap-1 tabular-nums">
-                <span className="text-xl font-bold tracking-tight text-[var(--ok)]">
+                <span className="text-xl font-bold leading-none tracking-tight text-[var(--ok)]">
                   {kpis.healthy}
                 </span>
                 <span className="text-xs text-[var(--muted)]">/</span>
                 <span
-                  className={`text-xl font-bold tracking-tight ${
+                  className={`text-xl font-bold leading-none tracking-tight ${
                     kpis.issues > 0 ? "text-[var(--bad)]" : "text-[var(--muted)]"
                   }`}
                 >
@@ -147,7 +159,7 @@ export function ReportKpiStrip<
                 </span>
               </div>
               {kpis.total > 0 && (
-                <div className="mt-0.5 text-[11px] text-[var(--muted)] tabular-nums">
+                <div className="mt-1 text-[11px] text-[var(--muted)] tabular-nums">
                   {onShowIssues && kpis.issues > 0 ? (
                     <button
                       type="button"
@@ -170,8 +182,8 @@ export function ReportKpiStrip<
         {!routeOnly && (
           <>
             {/* 3. Lowest & Average Latency */}
-            <div className="border-b border-r border-[var(--line)] px-4 py-3">
-              <div className="text-xs font-medium text-[var(--muted)]">
+            <div className="border-b border-r border-[var(--line)] px-3.5 py-2.5 sm:px-4 sm:py-3">
+              <div className="text-[11.5px] font-medium text-[var(--muted)]">
                 {t("最低延迟")}
               </div>
               {pending ? (
@@ -179,7 +191,7 @@ export function ReportKpiStrip<
               ) : (
                 <>
                   <div className="mt-1 flex items-baseline gap-1 tabular-nums">
-                    <span className="text-xl font-bold tracking-tight text-[var(--ink)]">
+                    <span className="text-xl font-bold leading-none tracking-tight text-[var(--ink)]">
                       {kpis.fastestMs !== null ? kpis.fastestMs : "—"}
                     </span>
                     {kpis.fastestMs !== null && (
@@ -187,7 +199,7 @@ export function ReportKpiStrip<
                     )}
                   </div>
                   {avgLatencyMs !== null && (
-                    <div className="mt-0.5 text-[11px] text-[var(--muted)] tabular-nums">
+                    <div className="mt-1 text-[11px] text-[var(--muted)] tabular-nums">
                       {t("平均延迟")} {avgLatencyMs} ms
                     </div>
                   )}
@@ -196,8 +208,8 @@ export function ReportKpiStrip<
             </div>
 
             {/* 4. Peak Bandwidth (or Total Nodes fallback) */}
-            <div className="border-b border-r border-[var(--line)] px-4 py-3">
-              <div className="text-xs font-medium text-[var(--muted)]">
+            <div className="border-b border-r border-[var(--line)] px-3.5 py-2.5 sm:px-4 sm:py-3">
+              <div className="text-[11.5px] font-medium text-[var(--muted)]">
                 {!download && !upload
                   ? t("节点总数")
                   : download
@@ -213,7 +225,7 @@ export function ReportKpiStrip<
               ) : (
                 <>
                   <div className="mt-1 flex flex-wrap items-baseline gap-1 tabular-nums">
-                    <span className="text-xl font-bold tracking-tight text-[var(--ink)]">
+                    <span className="text-xl font-bold leading-none tracking-tight text-[var(--ink)]">
                       {download || upload
                         ? formatSpeedCompactNumber(speed, speedUnit)
                         : kpis.total}
@@ -225,7 +237,7 @@ export function ReportKpiStrip<
                     )}
                   </div>
                   {(peak && hasAverage) || (download && upload) ? (
-                    <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-[var(--muted)] tabular-nums">
+                    <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-[11px] text-[var(--muted)] tabular-nums">
                       {peak && hasAverage && (
                         <span>
                           {t("最高均速")}{" "}
@@ -257,15 +269,15 @@ export function ReportKpiStrip<
 
         {/* 5. Streaming / AI Unlock Overview */}
         {kpis.hasServiceItems && (
-          <div className="col-span-2 border-b border-r border-[var(--line)] px-4 py-3 sm:col-span-1">
-            <div className="text-xs font-medium text-[var(--muted)]">
+          <div className="col-span-2 border-b border-r border-[var(--line)] px-3.5 py-2.5 sm:col-span-1 sm:px-4 sm:py-3">
+            <div className="text-[11.5px] font-medium text-[var(--muted)]">
               {t("解锁命中")}
             </div>
             {pending ? (
               <div className="skeleton-box mt-2 h-6 w-20 rounded-md" />
             ) : (
-              <div className="mt-1 flex items-baseline gap-2 tabular-nums">
-                <span className="text-xl font-bold tracking-tight text-[var(--brand-ink)]">
+              <div className="mt-1 flex items-baseline gap-1.5 tabular-nums">
+                <span className="text-xl font-bold leading-none tracking-tight text-[var(--brand-ink)]">
                   {kpis.totalUnlocks}
                 </span>
                 <span className="text-xs text-[var(--muted)]">

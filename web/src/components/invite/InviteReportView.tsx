@@ -765,15 +765,13 @@ export function InviteReportView({
         <LiveProgressBanner
           status={taskStatus}
           streamMode={streamMode}
-          subtitle={t(
-            "测试完成后将自动展示完整报告图与节点明细，群聊卡片也会同步更新。"
-          )}
+          subtitle={t("完成后自动展示报告图，群聊卡片同步更新。")}
           actions={
             mini ? (
               <button
                 type="button"
                 onClick={onCloseToGroup}
-                className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium"
+                className="btn-secondary rounded-xl px-3 py-1.5 text-xs font-medium"
               >
                 {t("返回群聊")}
               </button>
@@ -784,7 +782,7 @@ export function InviteReportView({
 
       {/* Status & export strip when terminal */}
       {isTaskTerminal && (
-        <div className="card-surface flex flex-wrap items-center justify-between gap-2.5 rounded-xl px-4 py-2.5 sm:px-5">
+        <div className="card-surface flex flex-wrap items-center justify-between gap-2.5 rounded-2xl px-3.5 py-2.5 sm:px-5">
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone={statusTone(taskStatus.state)} dot>
               {statusLabel(taskStatus.state)}
