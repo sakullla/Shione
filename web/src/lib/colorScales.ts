@@ -334,9 +334,9 @@ export function blendRGBA(bg: RGBA, fg: RGBA, alpha: number): RGBA {
 function surfaceSpecFor(theme: ReportTheme, style: ReportStyle): ThemeSurfaceSpec {
   switch (theme) {
     case "dark": {
-      const surface = rgba(0x14, 0x24, 0x32);
-      const subtle = rgba(0x19, 0x2d, 0x3d);
-      const borderStrong = rgba(0x35, 0x53, 0x67);
+      const surface = rgba(0x11, 0x13, 0x17);
+      const subtle = rgba(0x17, 0x1a, 0x21);
+      const borderStrong = rgba(0x3a, 0x42, 0x52);
       const headerBg =
         style === "classic" ? blendRGBA(subtle, borderStrong, 0.22) : subtle;
       return {
@@ -351,7 +351,7 @@ function surfaceSpecFor(theme: ReportTheme, style: ReportStyle): ThemeSurfaceSpe
     case "ocean": {
       const surface = rgba(0x0b, 0x1d, 0x27);
       const subtle = rgba(0x10, 0x26, 0x33);
-      const borderStrong = rgba(0x29, 0x58, 0x70);
+      const borderStrong = rgba(0x2b, 0x5a, 0x72);
       const headerBg =
         style === "classic" ? blendRGBA(subtle, borderStrong, 0.22) : subtle;
       return {
@@ -380,8 +380,8 @@ function surfaceSpecFor(theme: ReportTheme, style: ReportStyle): ThemeSurfaceSpe
     }
     default: {
       const surface = rgba(0xff, 0xff, 0xff);
-      const subtle = rgba(0xf8, 0xfa, 0xfc);
-      const border = rgba(0xe2, 0xe8, 0xf0);
+      const subtle = rgba(0xf2, 0xf4, 0xf7);
+      const border = rgba(0xe1, 0xe5, 0xec);
       const headerBg =
         style === "classic" ? blendRGBA(subtle, border, 0.35) : subtle;
       return {
@@ -408,38 +408,38 @@ export function getThemeChrome(
       return {
         theme,
         dark: true,
-        paper: "#090E17",
+        paper: "#0B0C0E",
         surface: rgbaToHex(surf.surface),
-        surfaceSubtle: "#192D3D",
+        surfaceSubtle: "#171A21",
         headerBg: rgbaToHex(surf.headerBg),
-        rowStripe: "#121A29",
-        plotBg: "#0C121D",
-        rule: "#1B2536",
-        border: "#243045",
-        borderStrong: "#355367",
-        ink: "#F3F6FA",
-        inkSecondary: "#CFD8E3",
-        muted: "#9FB0C6",
+        rowStripe: "#14171D",
+        plotBg: "#0E1014",
+        rule: "#222731",
+        border: "#2A303D",
+        borderStrong: "#3A4252",
+        ink: "#F3F4F6",
+        inkSecondary: "#C9CFD9",
+        muted: "#9AA3B2",
         accent: "#38BDF8",
         accent2: "#2DD4BF",
         success: "#34D399",
         partial: "#FBBF24",
         restricted: "#FB923C",
         failure: "#FB7185",
-        okBg: "#0B2922",
-        okBorder: "#165242",
+        okBg: "#0E241E",
+        okBorder: "#1B4A3C",
         okFg: "#6EE7B7",
-        dnsBg: "#0D2536",
-        dnsBorder: "#1B4D6B",
+        dnsBg: "#0F212E",
+        dnsBorder: "#1E4660",
         dnsFg: "#7DD3FC",
-        warnBg: "#2A200C",
-        warnBorder: "#594112",
+        warnBg: "#261E0E",
+        warnBorder: "#523E17",
         warnFg: "#FCD34D",
-        restrictedBg: "#2C1910",
-        restrictedBorder: "#5E3219",
+        restrictedBg: "#281810",
+        restrictedBorder: "#57311B",
         restrictedFg: "#FDBA74",
-        badBg: "#30111B",
-        badBorder: "#632033",
+        badBg: "#2C121A",
+        badBorder: "#5D2134",
         badFg: "#FB7185",
       };
     case "ocean":
@@ -452,9 +452,9 @@ export function getThemeChrome(
         headerBg: rgbaToHex(surf.headerBg),
         rowStripe: "#0D212D",
         plotBg: "#081720",
-        rule: "#143140",
-        border: "#1B3F52",
-        borderStrong: "#295870",
+        rule: "#132F3E",
+        border: "#1C4053",
+        borderStrong: "#2B5A72",
         ink: "#F0FDFE",
         inkSecondary: "#C2EAFB",
         muted: "#97C6D9",
@@ -522,39 +522,39 @@ export function getThemeChrome(
       return {
         theme: "light",
         dark: false,
-        paper: "#F5F7FA",
+        paper: "#F7F8FA",
         surface: rgbaToHex(surf.surface),
-        surfaceSubtle: "#F8FAFC",
+        surfaceSubtle: "#F2F4F7",
         headerBg: rgbaToHex(surf.headerBg),
-        rowStripe: "#FAFBFC",
-        plotBg: "#F8FAFC",
-        rule: "#EEF2F6",
-        border: "#E2E8F0",
-        borderStrong: "#CBD5E1",
-        ink: "#0B1220",
-        inkSecondary: "#364152",
-        muted: "#475569",
-        accent: "#0F6E82",
+        rowStripe: "#FAFBFD",
+        plotBg: "#F8F9FB",
+        rule: "#EAEDF2",
+        border: "#E1E5EC",
+        borderStrong: "#CBD2DC",
+        ink: "#111318",
+        inkSecondary: "#38404E",
+        muted: "#566070",
+        accent: "#0F628B",
         accent2: "#1D6FA5",
-        success: "#059669",
-        partial: "#D97706",
-        restricted: "#C2410C",
-        failure: "#E11D48",
-        okBg: "#EDF8F2",
-        okBorder: "#BFE8D2",
-        okFg: "#0A664A",
-        dnsBg: "#EEF6FA",
-        dnsBorder: "#C4E0EC",
-        dnsFg: "#0E5B78",
-        warnBg: "#FCF7EB",
-        warnBorder: "#EFE0B8",
-        warnFg: "#8F4E08",
-        restrictedBg: "#FAF3EC",
-        restrictedBorder: "#EED3BC",
-        restrictedFg: "#9A4117",
-        badBg: "#FAECF0",
+        success: "#0E7454",
+        partial: "#9A5509",
+        restricted: "#B84314",
+        failure: "#BE1E3C",
+        okBg: "#ECF8F2",
+        okBorder: "#BCE5CE",
+        okFg: "#0B6347",
+        dnsBg: "#EDF5FA",
+        dnsBorder: "#C2DEEE",
+        dnsFg: "#0E5A7B",
+        warnBg: "#FCF6E8",
+        warnBorder: "#EEDBA8",
+        warnFg: "#8A4B08",
+        restrictedBg: "#FBF2EB",
+        restrictedBorder: "#EED1BA",
+        restrictedFg: "#9A3F16",
+        badBg: "#FAEBEE",
         badBorder: "#EEB8C4",
-        badFg: "#9F1239",
+        badFg: "#9E1436",
       };
   }
 }
@@ -819,7 +819,7 @@ function synthesizePresetCell(
   bg = blendRGBA(surf.surface, bg, 0.42 + 0.58 * frac);
   if (style === "classic") {
     if (!surf.dark) {
-      fg = rgba(0x0b, 0x12, 0x20); // #0B1220
+      fg = rgba(0x11, 0x13, 0x18); // #111318
       const alpha = kind === "speed" ? 0.18 + 0.32 * frac : 0.24 + 0.14 * frac;
       bg = blendRGBA(bg, bar, alpha);
       if (surf.tintWeight > 0) {
@@ -827,7 +827,7 @@ function synthesizePresetCell(
       }
       bg = ensureBgContrast(bg, fg, 4.5);
     } else {
-      fg = rgba(0xf8, 0xfa, 0xfc); // #F8FAFC
+      fg = rgba(0xf3, 0xf4, 0xf6); // #F3F4F6
       const alpha = kind === "speed" ? 0.2 + 0.18 * frac : 0.24 + 0.12 * frac;
       bg = blendRGBA(bg, bar, alpha);
       if (surf.tintWeight > 0) {
@@ -931,14 +931,14 @@ function buildMonoScale(
 
     if (style === "classic") {
       if (!surf.dark) {
-        fg = rgba(0x0b, 0x12, 0x20);
+        fg = rgba(0x11, 0x13, 0x18);
         bg = blendRGBA(bg, bar, 0.15 + 0.28 * t);
         if (surf.tintWeight > 0) {
           bg = blendRGBA(bg, surf.tintBase, surf.tintWeight * 0.45);
         }
         bg = ensureBgContrast(bg, fg, 4.5);
       } else {
-        fg = rgba(0xf8, 0xfa, 0xfc);
+        fg = rgba(0xf3, 0xf4, 0xf6);
         bg = blendRGBA(bg, bar, 0.15 + 0.28 * t);
         if (surf.tintWeight > 0) {
           bg = blendRGBA(bg, surf.tintBase, surf.tintWeight * 0.45);
@@ -1475,7 +1475,7 @@ function ensureBgContrast(bg: RGBA, fg: RGBA, minCR: number): RGBA {
   };
 
   if (contrastRatioRGBA(fg, cand(1.0)) < minCR) {
-    return lightInk ? rgba(0x0e, 0x16, 0x24) : rgba(0xf8, 0xfa, 0xfc);
+    return lightInk ? rgba(0x11, 0x13, 0x17) : rgba(0xf7, 0xf8, 0xfa);
   }
 
   let lo = 0.0;

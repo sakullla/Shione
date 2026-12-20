@@ -1127,7 +1127,11 @@ func drawMatrixGradedCell(c sheetCanvas, face *fontFace, pal reportPalette, cell
 		drawMatrixMinimalDotLines(c, face, cellX, cellW, ry, rowFillH, lines, 12, wt, hc.bar, hc.fg)
 	default: // modern
 		if hc.bg != pal.surface && pal.grading.tintCells {
-			c.roundRect(cellX+2, ry+3, cellW-4, rowFillH-6, 3, hc.bg)
+			insetX := 3
+			if cellW < 76 {
+				insetX = 2
+			}
+			c.roundRect(cellX+insetX, ry+3, max(2, cellW-2*insetX), max(2, rowFillH-6), 4, hc.bg)
 		}
 		drawMatrixCellLines(c, face, cellX, cellW, ry, rowH, lines, 12, wt, hc.fg)
 	}
@@ -1148,7 +1152,11 @@ func drawMatrixStatusCell(c sheetCanvas, face *fontFace, pal reportPalette, cell
 		drawMatrixMinimalDotLines(c, face, cellX, cellW, ry, rowFillH, lines, 12, weightSemiBold, pal.metricDotColor(m), fg)
 	default: // modern
 		if m.Status != model.StatusSuccess || m.ItemID == "network.ip_risk" || hasSTUNNATType(m) {
-			c.roundRect(cellX+2, ry+3, cellW-4, rowFillH-6, 3, bg)
+			insetX := 3
+			if cellW < 76 {
+				insetX = 2
+			}
+			c.roundRect(cellX+insetX, ry+3, max(2, cellW-2*insetX), max(2, rowFillH-6), 4, bg)
 		}
 		drawMatrixCellLines(c, face, cellX, cellW, ry, rowH, lines, 12, weightSemiBold, fg)
 	}

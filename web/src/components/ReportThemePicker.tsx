@@ -23,27 +23,27 @@ export const REPORT_THEMES: ReportThemeOption[] = [
     id: "light",
     label: "晨雾白",
     desc: "清透高对比",
-    canvas: "#f5f7fa",
+    canvas: "#f7f8fa",
     surface: "#ffffff",
-    border: "#e2e8f0",
-    ribbonFrom: "#0f6e82",
+    border: "#e1e5ec",
+    ribbonFrom: "#0f628b",
     ribbonTo: "#1d6fa5",
-    ink: "#0b1220",
-    muted: "#475569",
-    accent: "#0f6e82",
-    ok: "#059669",
+    ink: "#111318",
+    muted: "#566070",
+    accent: "#0f628b",
+    ok: "#0e7454",
   },
   {
     id: "dark",
     label: "暗夜深蓝",
     desc: "护眼深邃感",
-    canvas: "#090e17",
-    surface: "#101724",
-    border: "#243045",
+    canvas: "#0b0c0e",
+    surface: "#111317",
+    border: "#2a303d",
     ribbonFrom: "#38bdf8",
     ribbonTo: "#2dd4bf",
-    ink: "#f3f6fa",
-    muted: "#9fb0c6",
+    ink: "#f3f4f6",
+    muted: "#9aa3b2",
     accent: "#38bdf8",
     ok: "#34d399",
   },
@@ -53,9 +53,9 @@ export const REPORT_THEMES: ReportThemeOption[] = [
     desc: "深海青墨质感",
     canvas: "#06131a",
     surface: "#0b1d27",
-    border: "#1b3f52",
+    border: "#1c4053",
     ribbonFrom: "#2dd4bf",
-    ribbonTo: "#38bdf8",
+    ribbonTo: "#22d3ee",
     ink: "#f0fdfe",
     muted: "#97c6d9",
     accent: "#2dd4bf",
@@ -69,7 +69,7 @@ export const REPORT_THEMES: ReportThemeOption[] = [
     surface: "#fffdf9",
     border: "#e2dacd",
     ribbonFrom: "#0f6b6b",
-    ribbonTo: "#a8642a",
+    ribbonTo: "#1d6b85",
     ink: "#1c1916",
     muted: "#544c42",
     accent: "#0f6b6b",
@@ -122,15 +122,15 @@ export function ReportThemePicker({
             role="radio"
             aria-checked={selected}
             onClick={() => onChange(item.id)}
-            className={`group relative flex flex-col overflow-hidden rounded-2xl border p-2 text-left transition-all ${
+            className={`group relative flex flex-col overflow-hidden rounded-xl border p-2 text-left transition-colors ${
               selected
-                ? "border-[var(--brand)] bg-[var(--brand-soft)] shadow-[var(--shadow-sm)] ring-1 ring-inset ring-[var(--brand-line)]"
-                : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)] hover:bg-[var(--surface-2)]/50 hover:shadow-[var(--shadow-xs)]"
+                ? "border-[var(--brand)] bg-[var(--brand-soft)] shadow-[var(--shadow-xs)] ring-1 ring-inset ring-[var(--brand-line)]"
+                : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)] hover:bg-[var(--surface-2)]/60"
             }`}
           >
             {/* Miniature precision report swatch */}
             <div
-              className="relative w-full overflow-hidden rounded-xl border"
+              className="relative w-full overflow-hidden rounded-lg border"
               style={{
                 backgroundColor: item.canvas,
                 borderColor: item.border,
@@ -178,7 +178,7 @@ export function ReportThemePicker({
                 </div>
               </div>
               {selected && (
-                <span className="absolute right-1.5 top-1.5 flex h-4.5 w-4.5 items-center justify-center rounded-full bg-[var(--brand)] text-[var(--brand-on)] shadow-sm">
+                <span className="absolute right-1.5 top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--brand)] text-[var(--brand-on)] shadow-sm">
                   <Check className="h-2.5 w-2.5 stroke-[3]" />
                 </span>
               )}
@@ -194,7 +194,7 @@ export function ReportThemePicker({
                   {t(item.label)}
                 </div>
                 {!compact && (
-                  <div className="truncate text-[10.5px] text-[var(--muted)]">
+                  <div className="truncate text-[11px] text-[var(--muted)]">
                     {t(item.desc)}
                   </div>
                 )}

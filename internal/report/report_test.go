@@ -1446,28 +1446,28 @@ func TestTopologyEntryBadgeDynamicWidthAndFit(t *testing.T) {
 
 func TestTidePaletteTokensAndTimestampFormat(t *testing.T) {
 	light := lightPalette()
-	if light.dark || light.paper != (color.RGBA{0xf4, 0xf7, 0xf9, 0xff}) {
-		t.Fatalf("light paper = %#v (dark=%v), want #f4f7f9", light.paper, light.dark)
+	if light.dark || light.paper != (color.RGBA{0xf7, 0xf8, 0xfa, 0xff}) {
+		t.Fatalf("light paper = %#v (dark=%v), want #f7f8fa", light.paper, light.dark)
 	}
 	if light.surface != (color.RGBA{0xff, 0xff, 0xff, 0xff}) {
 		t.Fatalf("light surface = %#v, want #ffffff", light.surface)
 	}
-	if light.accent != (color.RGBA{0x08, 0x69, 0x85, 0xff}) {
-		t.Fatalf("light accent = %#v, want #086985", light.accent)
+	if light.accent != (color.RGBA{0x0f, 0x62, 0x8b, 0xff}) {
+		t.Fatalf("light accent = %#v, want #0f628b", light.accent)
 	}
 	if light.flagBorder.A < 55 {
 		t.Fatalf("light flagBorder alpha = %d, want >= 55 for crisp white-field flags", light.flagBorder.A)
 	}
 
 	dark := darkPalette()
-	if !dark.dark || dark.paper != (color.RGBA{0x0d, 0x19, 0x23, 0xff}) {
-		t.Fatalf("dark paper = %#v (dark=%v), want #0d1923", dark.paper, dark.dark)
+	if !dark.dark || dark.paper != (color.RGBA{0x0b, 0x0c, 0x0e, 0xff}) {
+		t.Fatalf("dark paper = %#v (dark=%v), want #0b0c0e", dark.paper, dark.dark)
 	}
-	if dark.surface != (color.RGBA{0x14, 0x24, 0x32, 0xff}) {
-		t.Fatalf("dark surface = %#v, want #142432", dark.surface)
+	if dark.surface != (color.RGBA{0x11, 0x13, 0x17, 0xff}) {
+		t.Fatalf("dark surface = %#v, want #111317", dark.surface)
 	}
-	if dark.accent != (color.RGBA{0x62, 0xd2, 0xe8, 0xff}) {
-		t.Fatalf("dark accent = %#v, want #62d2e8", dark.accent)
+	if dark.accent != (color.RGBA{0x38, 0xbd, 0xf8, 0xff}) {
+		t.Fatalf("dark accent = %#v, want #38bdf8", dark.accent)
 	}
 	if dark.flagBorder.A < 50 {
 		t.Fatalf("dark flagBorder alpha = %d, want >= 50 for crisp dark-cell flags", dark.flagBorder.A)

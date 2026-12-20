@@ -149,6 +149,10 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 
 	const row2Y = 36
 	const row2PillH = 20
+	pillR := 6
+	if pal.style == model.ReportStyleClassic {
+		pillR = 4
+	}
 	rightEdge := width - margin
 	if len(siteNames) > 0 {
 		bStr := loc.backendLabel(siteNames)
@@ -157,7 +161,13 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 		bw := int(math.Ceil(face.measureW(fittedB, 11, weightMedium))) + 16
 		if rightEdge-bw > margin+100 {
 			bx := rightEdge - bw
-			c.roundRectBorder(bx, row2Y, bw, row2PillH, 5, pal.badgeNeutral.bg, pal.badgeNeutral.border)
+			if pal.style == model.ReportStyleMinimal {
+				c.roundRect(bx, row2Y, bw, row2PillH, pillR, pal.badgeNeutral.bg)
+			} else if pal.style == model.ReportStyleClassic {
+				c.roundRectBorder(bx, row2Y, bw, row2PillH, pillR, pal.badgeNeutral.bg, pal.badgeNeutral.border)
+			} else {
+				c.roundRectBorder(bx, row2Y, bw, row2PillH, pillR, pal.badgeNeutral.bg, pal.rule)
+			}
 			c.textCenterMidW(bx, bw, row2Y, row2PillH, 11, weightMedium, fittedB, pal.badgeNeutral.fg)
 			rightEdge = bx - 8
 		}
@@ -172,7 +182,13 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 		protoStr := strings.ToUpper(strings.TrimSpace(n.Protocol))
 		pw := int(math.Ceil(face.measureW(protoStr, 11, weightSemiBold))) + 12
 		if metaX+pw <= rightEdge {
-			c.roundRectBorder(metaX, row2Y, pw, 19, 5, pal.badgeNeutral.bg, pal.badgeNeutral.border)
+			if pal.style == model.ReportStyleMinimal {
+				c.roundRect(metaX, row2Y, pw, 19, pillR, pal.badgeNeutral.bg)
+			} else if pal.style == model.ReportStyleClassic {
+				c.roundRectBorder(metaX, row2Y, pw, 19, pillR, pal.badgeNeutral.bg, pal.badgeNeutral.border)
+			} else {
+				c.roundRectBorder(metaX, row2Y, pw, 19, pillR, pal.badgeNeutral.bg, pal.rule)
+			}
 			c.textCenterMidW(metaX, pw, row2Y, 19, 11, weightSemiBold, protoStr, pal.badgeNeutral.fg)
 			metaX += pw + 8
 		}
@@ -455,6 +471,12 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 					}
 					if pal.style == model.ReportStyleMinimal {
 						border = pal.rule
+					} else if pal.style != model.ReportStyleClassic {
+						border = blendRGBA(bg, border, 0.68)
+					}
+					badgeR := 6
+					if pal.style == model.ReportStyleClassic {
+						badgeR = 4
 					}
 					if len(r.lines) == 1 {
 						tw := int(math.Ceil(face.measureW(r.lines[0], 12, weightSemiBold)))
@@ -462,7 +484,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 						bh := 23
 						bx := margin + w - 14 - bw
 						by := ry + (r.h-bh)/2
-						c.roundRectBorder(bx, by, bw, bh, 6, bg, border)
+						c.roundRectBorder(bx, by, bw, bh, badgeR, bg, border)
 						c.textCenterMidW(bx, bw, by, bh, 12, weightSemiBold, r.lines[0], fg)
 					} else {
 						maxTW := 0
@@ -473,7 +495,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 						bh := len(r.lines)*18 + 10
 						bx := margin + w - 14 - bw
 						by := ry + (r.h-bh)/2
-						c.roundRectBorder(bx, by, bw, bh, 6, bg, border)
+						c.roundRectBorder(bx, by, bw, bh, badgeR, bg, border)
 						startY := by + 5
 						for j, line := range r.lines {
 							c.textMidW(bx+9, startY+j*18, 18, 12, weightSemiBold, line, fg)
@@ -690,7 +712,15 @@ func niceAxisCeil(peak float64) float64 {
 // crisp anti-aliased vector download (↓) or upload (↑) arrow.
 func drawDirectionBadge(c sheetCanvas, x, y int, isUpload bool, col color.RGBA, bg color.RGBA) {
 	const sz = 24
-	c.roundRect(x, y, sz, sz, 6, bg)
+	r := 6
+	if c.pal.style == model.ReportStyleClassic {
+		r = 4
+	}
+	if c.pal.style == model.ReportStyleMinimal {
+		c.roundRect(x, y, sz, sz, r, bg)
+	} else {
+		c.roundRectBorder(x, y, sz, sz, r, bg, blendRGBA(bg, col, 0.22))
+	}
 	cx := float64(x) + float64(sz)/2.0
 	cy := float64(y) + float64(sz)/2.0
 	c.lineSegment(cx, cy-4.8, cx, cy+4.8, 1.8, col, 1.0)
@@ -931,14 +961,23 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 	chipY := y + 47
 	if float64(chipX) > unitX+c.face.measureW(unitStr, 13, weightMedium)+6 {
 		peakBg := peakHC.bg
-		peakBorder := blendRGBA(pal.surface, peakHC.bar, 0.28)
-		c.roundRectBorder(chipX, chipY, chipW, chipH, 6, peakBg, peakBorder)
+		peakBorder := blendRGBA(pal.surface, peakHC.bar, 0.24)
+		chipR := 6
+		if style == model.ReportStyleClassic {
+			chipR = 4
+		}
+		c.roundRectBorder(chipX, chipY, chipW, chipH, chipR, peakBg, peakBorder)
 		c.textCenterMidW(chipX, chipW, chipY, chipH, 12, weightSemiBold, peakChipText, peakHC.fg)
 	}
 
-	// Combined Per-Second Heatmap Bars + Smooth Trend Spline Plot Container (r=8, plotH=132)
+	// Combined Per-Second Heatmap Bars + Smooth Trend Spline Plot Container (plotH=132)
 	plotX, plotY, plotW, plotH := x+14, y+84, w-28, 132
-	c.roundRectBorder(plotX, plotY, plotW, plotH, 8, pal.plotBg, pal.rule)
+	plotR := min(8, cardR)
+	plotBorder := pal.rule
+	if style == model.ReportStyleClassic {
+		plotBorder = pal.border
+	}
+	c.roundRectBorder(plotX, plotY, plotW, plotH, plotR, pal.plotBg, plotBorder)
 
 	// Compute ceiling in display unit so Y-axis ticks are crisp round numbers in MB/s or Mbps!
 	peakDisp := speedDisplayValue(math.Max(peak, m.Value), speedUnit)

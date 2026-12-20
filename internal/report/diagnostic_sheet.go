@@ -512,12 +512,16 @@ func drawDiagnosticSummaryStrip(c sheetCanvas, y int, tiles []diagSummaryTile) i
 			tw = x + totalW - tx
 		}
 		c.cardBordered(tx, y, tw, diagSummaryStripH, cardRadius(pal.style), cardBorderColor(pal))
-		// Subtle top colored accent line on each KPI card
+		// Restrained top accent hairline on modern/classic KPI cards; omitted in minimal
 		accent := tile.color
 		if accent.A == 0 {
 			accent = pal.accent
 		}
-		c.roundRectAlpha(tx+14, y+1, tw-28, 2, 1, accent, 0.55)
+		if pal.style == model.ReportStyleClassic {
+			c.rect(tx+1, y+1, tw-2, 2, accent)
+		} else if pal.style != model.ReportStyleMinimal {
+			c.roundRectAlpha(tx+14, y+1, tw-28, 2, 1, accent, 0.45)
+		}
 		c.textMidW(tx+14, y+8, 17, 11, weightMedium, fitW(c.face, tile.label, 11, weightMedium, tw-28), pal.muted)
 		valSize := 19
 		if c.face.measureW(tile.value, valSize, weightBold) > float64(tw-28) {
@@ -534,11 +538,20 @@ func (b diagnosticBlock) draw(c sheetCanvas, y int) {
 	const w = diagnosticWidth - 2*x
 	pal := c.pal
 	cardH := b.height()
+	cardR := cardRadius(pal.style)
+	pillR := 6
+	if pal.style == model.ReportStyleClassic {
+		pillR = 4
+	}
 
-	c.cardBordered(x, y, w, cardH, cardRadius(pal.style), cardBorderColor(pal))
-	// Crisp 4px left status accent rail
+	c.cardBordered(x, y, w, cardH, cardR, cardBorderColor(pal))
+	// Crisp inset left status accent rail (restrained 3px in modern/classic, 2px in minimal)
 	accentCol := statusAccentColor(pal, b.tone)
-	c.roundRectAlpha(x+1, y+10, 4, max(18, cardH-20), 2, accentCol, 0.85)
+	if pal.style == model.ReportStyleMinimal {
+		c.roundRectAlphaF(float64(x+2), float64(y+10), 2, float64(max(18, cardH-20)), 1, accentCol, 0.55)
+	} else {
+		c.roundRectAlphaF(float64(x+2), float64(y+10), 3, float64(max(18, cardH-20)), 1.5, accentCol, 0.78)
+	}
 
 	// --- Row 1: Header (Ordinal pill + Real Node Name + Protocol + Segment Badge + Status Capsule) ---
 	statusW := 0
@@ -554,7 +567,7 @@ func (b diagnosticBlock) draw(c sheetCanvas, y int) {
 	if b.ordinal > 0 {
 		ordText := "#" + strconv.Itoa(b.ordinal)
 		ordW := int(math.Ceil(c.face.measureW(ordText, 11, weightBold))) + 14
-		c.roundRectBorder(curX, y+14, ordW, 20, 6, pal.surfaceSubtle, pal.border)
+		c.roundRectBorder(curX, y+14, ordW, 20, pillR, pal.surfaceSubtle, pal.border)
 		c.textCenterMidW(curX, ordW, y+14, 20, 11, weightBold, ordText, pal.inkSecondary)
 		curX += ordW + 8
 	}
@@ -568,7 +581,7 @@ func (b diagnosticBlock) draw(c sheetCanvas, y int) {
 		segStyle := pal.tintedBadgeFor(segCol)
 		segW := int(math.Ceil(c.face.measureW(b.segmentBadge, 11, weightSemiBold))) + 16
 		if curX+segW < maxRight {
-			c.roundRectBorder(curX, y+14, segW, 20, 6, segStyle.bg, segStyle.border)
+			c.roundRectBorder(curX, y+14, segW, 20, pillR, segStyle.bg, segStyle.border)
 			c.textCenterMidW(curX, segW, y+14, 20, 11, weightSemiBold, b.segmentBadge, segStyle.fg)
 			curX += segW + 8
 		}
@@ -596,13 +609,13 @@ func (b diagnosticBlock) draw(c sheetCanvas, y int) {
 
 	if b.protocol != "" && curX+protoW-6 <= maxRight {
 		pw := protoW - 6
-		c.roundRectBorder(curX, y+15, pw, 18, 5, pal.badgeNeutral.bg, pal.badgeNeutral.border)
+		c.roundRectBorder(curX, y+15, pw, 18, pillR, pal.badgeNeutral.bg, pal.badgeNeutral.border)
 		c.textCenterMidW(curX, pw, y+15, 18, 10, weightSemiBold, b.protocol, pal.badgeNeutral.fg)
 		curX += pw + 6
 	}
 	if b.candidate && curX+candW-6 <= maxRight {
 		cw := candW - 6
-		c.roundRectBorder(curX, y+15, cw, 18, 5, pal.badgePartial.bg, pal.badgePartial.border)
+		c.roundRectBorder(curX, y+15, cw, 18, pillR, pal.badgePartial.bg, pal.badgePartial.border)
 		c.textCenterMidW(curX, cw, y+15, 18, 10, weightSemiBold, candLabel, pal.badgePartial.fg)
 	}
 
@@ -672,7 +685,8 @@ func (b diagnosticBlock) draw(c sheetCanvas, y int) {
 func drawPathFlowStrip(c sheetCanvas, x, y, w int, steps []pathStep, segmentKind string) {
 	pal := c.pal
 	const h = 30
-	c.roundRectBorder(x, y, w, h, 8, pal.surfaceSubtle, pal.rule)
+	stripR := min(8, cardRadius(pal.style))
+	c.roundRectBorder(x, y, w, h, stripR, pal.surfaceSubtle, pal.rule)
 	if len(steps) == 0 {
 		return
 	}
@@ -790,7 +804,7 @@ func (b diagnosticBlock) drawEndpointBand(c sheetCanvas, x, y, w int) int {
 			bg = blendRGBA(pal.surface, hc.bar, 0.08)
 			bd = blendRGBA(pal.border, hc.bar, 0.30)
 		}
-		c.roundRectBorder(cx, y, tw, h, 8, bg, bd)
+		c.roundRectBorder(cx, y, tw, h, min(8, cardRadius(pal.style)), bg, bd)
 		c.textMidW(cx+12, y+6, 17, 11, weightMedium, fitW(c.face, tile.label, 11, weightMedium, tw-24), pal.muted)
 		size := 17
 		if i == len(tiles)-1 {
@@ -850,7 +864,7 @@ func (b diagnosticBlock) drawChart(c sheetCanvas, y int) {
 			} else if i == 2 {
 				col = pal.muted
 			}
-			c.roundRectBorder(tx, y, tw, tileH, 9, bg, bd)
+			c.roundRectBorder(tx, y, tw, tileH, min(8, cardRadius(pal.style)), bg, bd)
 			c.textMidW(tx+14, y+8, 16, 11, weightMedium, f.label, pal.muted)
 			size := 23
 			if c.face.measureW(f.value, size, weightBold) > float64(tw-28) {
@@ -907,7 +921,7 @@ func (b diagnosticBlock) drawChart(c sheetCanvas, y int) {
 			heroBg = blendRGBA(pal.surface, heroCol, 0.085)
 			heroBd = blendRGBA(pal.border, heroCol, 0.30)
 		}
-		c.roundRectBorder(left, y, heroW, boxH, 10, heroBg, heroBd)
+		c.roundRectBorder(left, y, heroW, boxH, min(8, cardRadius(pal.style)), heroBg, heroBd)
 		c.textMidW(left+16, y+10, 18, 12, weightMedium, b.en.pick("负载延迟增量 (负载 − 空闲)", "Latency Delta (Load − Idle)"), pal.inkSecondary)
 		size := 27
 		if c.face.measureW(main.value, size, weightBold) > heroW-32 {
@@ -978,7 +992,7 @@ func (b diagnosticBlock) drawChart(c sheetCanvas, y int) {
 		heroBg = pal.surfaceSubtle
 		heroBd = pal.border
 	}
-	c.roundRectBorder(left, y, heroW, h, 10, heroBg, heroBd)
+	c.roundRectBorder(left, y, heroW, h, min(8, cardRadius(pal.style)), heroBg, heroBd)
 	c.textMidW(left+16, y+12, 18, 12, weightMedium, main.label, pal.inkSecondary)
 	size := 28
 	if c.face.measureW(main.value, size, weightBold) > heroW-32 {
@@ -1001,7 +1015,7 @@ func (b diagnosticBlock) drawChart(c sheetCanvas, y int) {
 		} else if b.tone == model.StatusPartial || b.tone == model.StatusRestricted {
 			bg, bd, fg, dot = pal.badgePartial.bg, pal.badgePartial.border, pal.badgePartial.fg, pal.partial
 		}
-		c.roundRectBorder(chartX, y, callW, h, 10, bg, bd)
+		c.roundRectBorder(chartX, y, callW, h, min(8, cardRadius(pal.style)), bg, bd)
 		c.circle(float64(chartX+18), float64(y+26), 3.5, dot)
 		c.textMidW(chartX+28, y+16, 20, 13, weightSemiBold, b.en.pick("未完成后续阶段观测", "Subsequent stages not recorded"), fg)
 		detail := b.en.pick("首次请求在记录到首字节前中断，仅保留已观测到的最末阶段耗时。", "The first request ended before TTFB; only the last observed stage is shown.")
@@ -1118,10 +1132,10 @@ func (b diagnosticBlock) drawRoute(c sheetCanvas, y int) int {
 		dest := i+1 == b.destination
 		noReply := h.Received == nil || *h.Received == 0
 
-		// Subtle zebra striping; destination row gets a crisp highlight wash
+		// Subtle zebra striping; destination row gets a calm highlight wash
 		if dest {
-			c.rect(x+1, y, w-2, rh, blendRGBA(pal.surface, pal.accent, 0.085))
-			c.rect(x+5, y+6, 3, rh-12, pal.accent)
+			c.rect(x+1, y, w-2, rh, blendRGBA(pal.surface, pal.accent, 0.065))
+			c.roundRect(x+5, y+6, 3, rh-12, 1, pal.accent)
 		} else if i%2 == 1 {
 			c.rect(x+1, y, w-2, rh, pal.rowStripe)
 		}

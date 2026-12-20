@@ -132,7 +132,7 @@ const GO_REFERENCE_VECTORS: readonly ReferenceVector[] = [
     sampleLatencyMs: 380,
     wantLatencyBucket: 7,
     wantLatencyCell: {
-      bg: "#3C1013",
+      bg: "#3C0E11",
       fg: "#FFB4B2",
       bar: "#DF3647",
       barTop: "#FF8283",
@@ -140,7 +140,7 @@ const GO_REFERENCE_VECTORS: readonly ReferenceVector[] = [
     sampleSpeedMbps: 1200,
     wantSpeedBucket: 7,
     wantSpeedCell: {
-      bg: "#35112D",
+      bg: "#35102B",
       fg: "#FFABE3",
       bar: "#C742A4",
       barTop: "#F47BD0",
@@ -148,7 +148,7 @@ const GO_REFERENCE_VECTORS: readonly ReferenceVector[] = [
     sampleLossPct: 3.0,
     wantLossBucket: 2,
     wantLossCell: {
-      bg: "#321A0A",
+      bg: "#311604",
       fg: "#FFB88E",
       bar: "#F3822E",
       barTop: "#FFC6A5",
@@ -169,7 +169,7 @@ const GO_REFERENCE_VECTORS: readonly ReferenceVector[] = [
     wantLatencyBucket: 4,
     wantLatencyCell: {
       bg: "#533B1B",
-      fg: "#F8FAFC",
+      fg: "#F3F4F6",
       bar: "#E58D24",
       barTop: "#FFC895",
     },
@@ -177,7 +177,7 @@ const GO_REFERENCE_VECTORS: readonly ReferenceVector[] = [
     wantSpeedBucket: 5,
     wantSpeedCell: {
       bg: "#053B62",
-      fg: "#F8FAFC",
+      fg: "#F3F4F6",
       bar: "#0077CC",
       barTop: "#53A6F8",
     },
@@ -185,7 +185,7 @@ const GO_REFERENCE_VECTORS: readonly ReferenceVector[] = [
     wantLossBucket: 0,
     wantLossCell: {
       bg: "#0C3E36",
-      fg: "#F8FAFC",
+      fg: "#F3F4F6",
       bar: "#1EAC78",
       barTop: "#6EDAA8",
     },
@@ -243,7 +243,7 @@ const GO_REFERENCE_VECTORS: readonly ReferenceVector[] = [
     wantLatencyBucket: 0,
     wantLatencyCell: {
       bg: "#1C7154",
-      fg: "#F8FAFC",
+      fg: "#F3F4F6",
       bar: "#40C596",
       barTop: "#79EBBE",
     },
@@ -251,15 +251,15 @@ const GO_REFERENCE_VECTORS: readonly ReferenceVector[] = [
     wantSpeedBucket: 7,
     wantSpeedCell: {
       bg: "#8B363A",
-      fg: "#F8FAFC",
+      fg: "#F3F4F6",
       bar: "#FD666E",
       barTop: "#FFABAA",
     },
     sampleLossPct: 1.0,
     wantLossBucket: 1,
     wantLossCell: {
-      bg: "#3B4D25",
-      fg: "#F8FAFC",
+      bg: "#3B491D",
+      fg: "#F3F4F6",
       bar: "#9BBD4A",
       barTop: "#CCED89",
     },
@@ -746,6 +746,82 @@ describe("ThemeChrome semantic unlock & accent tokens (Go theme.go parity)", () 
         bgSet.add(b.bg);
       }
       assert.equal(bgSet.size, badges.length, `${theme} unlock badge backgrounds must all be distinct`);
+    }
+  });
+
+  it("matches Go theme.go chrome surface, ink, border, and accent tokens 1:1 across all 4 themes", () => {
+    const expected = {
+      light: {
+        paper: "#F7F8FA",
+        surface: "#FFFFFF",
+        surfaceSubtle: "#F2F4F7",
+        rowStripe: "#FAFBFD",
+        plotBg: "#F8F9FB",
+        rule: "#EAEDF2",
+        border: "#E1E5EC",
+        borderStrong: "#CBD2DC",
+        ink: "#111318",
+        inkSecondary: "#38404E",
+        muted: "#566070",
+        accent: "#0F628B",
+        accent2: "#1D6FA5",
+      },
+      dark: {
+        paper: "#0B0C0E",
+        surface: "#111317",
+        surfaceSubtle: "#171A21",
+        rowStripe: "#14171D",
+        plotBg: "#0E1014",
+        rule: "#222731",
+        border: "#2A303D",
+        borderStrong: "#3A4252",
+        ink: "#F3F4F6",
+        inkSecondary: "#C9CFD9",
+        muted: "#9AA3B2",
+        accent: "#38BDF8",
+        accent2: "#2DD4BF",
+      },
+      ocean: {
+        paper: "#06131A",
+        surface: "#0B1D27",
+        surfaceSubtle: "#102633",
+        rowStripe: "#0D212D",
+        plotBg: "#081720",
+        rule: "#132F3E",
+        border: "#1C4053",
+        borderStrong: "#2B5A72",
+        ink: "#F0FDFE",
+        inkSecondary: "#C2EAFB",
+        muted: "#97C6D9",
+        accent: "#2DD4BF",
+        accent2: "#22D3EE",
+      },
+      paper: {
+        paper: "#F4F0E8",
+        surface: "#FFFDF9",
+        surfaceSubtle: "#F6F2EA",
+        rowStripe: "#FAF7F1",
+        plotBg: "#F9F6F0",
+        rule: "#ECE6DC",
+        border: "#E2DACD",
+        borderStrong: "#CBC1B0",
+        ink: "#1C1916",
+        inkSecondary: "#423C34",
+        muted: "#544C42",
+        accent: "#0F6B6B",
+        accent2: "#1D6B85",
+      },
+    } as const;
+
+    for (const theme of REPORT_THEMES) {
+      const { chrome } = resolveColorScales({ theme, style: "modern" });
+      for (const [key, want] of Object.entries(expected[theme])) {
+        assert.equal(
+          chrome[key as keyof typeof chrome],
+          want,
+          `theme=${theme} chrome.${key} drifted from Go theme.go`
+        );
+      }
     }
   });
 });

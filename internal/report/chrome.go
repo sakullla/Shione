@@ -65,7 +65,7 @@ func measureStatusCapsuleWidth(face *fontFace, label string) int {
 	if label == "" {
 		return 0
 	}
-	return int(math.Ceil(face.measureW(label, 11, weightSemiBold))) + 25
+	return int(math.Ceil(face.measureW(label, 11, weightSemiBold))) + 26
 }
 
 // drawStatusCapsule draws a soft status capsule (r=9, 19pt h) containing a
@@ -76,9 +76,13 @@ func drawStatusCapsule(c sheetCanvas, x, y int, label string, pc pillColors) int
 	}
 	const h = 19
 	w := measureStatusCapsuleWidth(c.face, label)
-	c.roundRectBorder(x, y, w, h, 9, pc.bg, pc.border)
-	c.circle(float64(x)+9.5, float64(y)+float64(h)/2.0, 2.5, pc.dot)
-	c.textMidW(x+16, y, h, 11, weightSemiBold, label, pc.fg)
+	borderCol := pc.border
+	if c.pal.style != model.ReportStyleClassic {
+		borderCol = blendRGBA(pc.bg, pc.border, 0.72)
+	}
+	c.roundRectBorder(x, y, w, h, 9, pc.bg, borderCol)
+	c.circle(float64(x)+10.0, float64(y)+float64(h)/2.0, 2.5, pc.dot)
+	c.textMidW(x+17, y, h, 11, weightSemiBold, label, pc.fg)
 	return w
 }
 
@@ -186,18 +190,31 @@ func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 		drawStatusCapsule(c, bx, by, stateLabel, pc)
 	}
 
-	// Row 2: KPI strip separated by quiet "·" dots on left; right-aligned Backend + Sort pills (r=5, 20pt h).
+	// Row 2: KPI strip separated by quiet "·" dots on left; right-aligned Backend + Sort pills.
 	rightEdge := width - padX
 	const pillH = 20
-	const pillR = 5
+	pillR := 6
+	if pal.style == model.ReportStyleClassic {
+		pillR = 4
+	}
+	drawMetaPill := func(px, py, pw int, text string) {
+		switch pal.style {
+		case model.ReportStyleMinimal:
+			c.roundRect(px, py, pw, pillH, pillR, pal.badgeNeutral.bg)
+		case model.ReportStyleClassic:
+			c.roundRectBorder(px, py, pw, pillH, pillR, pal.badgeNeutral.bg, pal.badgeNeutral.border)
+		default:
+			c.roundRectBorder(px, py, pw, pillH, pillR, pal.badgeNeutral.bg, pal.rule)
+		}
+		c.textCenterMidW(px, pw, py, pillH, 11, weightMedium, text, pal.badgeNeutral.fg)
+	}
 
 	if len(info.backends) > 0 || info.sortTag != "" {
 		if info.sortTag != "" {
 			sw := int(math.Ceil(c.face.measureW(info.sortTag, 11, weightMedium))) + 14
 			if rightEdge-sw > padX+120 {
 				sx := rightEdge - sw
-				c.roundRectBorder(sx, row2Y, sw, pillH, pillR, pal.badgeNeutral.bg, pal.badgeNeutral.border)
-				c.textCenterMidW(sx, sw, row2Y, pillH, 11, weightMedium, info.sortTag, pal.badgeNeutral.fg)
+				drawMetaPill(sx, row2Y, sw, info.sortTag)
 				rightEdge = sx - 6
 			}
 		}
@@ -208,8 +225,7 @@ func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 			bw := int(math.Ceil(c.face.measureW(fittedB, 11, weightMedium))) + 16
 			if rightEdge-bw > padX+100 {
 				bx := rightEdge - bw
-				c.roundRectBorder(bx, row2Y, bw, pillH, pillR, pal.badgeNeutral.bg, pal.badgeNeutral.border)
-				c.textCenterMidW(bx, bw, row2Y, pillH, 11, weightMedium, fittedB, pal.badgeNeutral.fg)
+				drawMetaPill(bx, row2Y, bw, fittedB)
 				rightEdge = bx - 8
 			}
 		}
@@ -232,18 +248,18 @@ func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 			valW := int(math.Ceil(c.face.measureW(it.val, 14, weightBold)))
 			sepW := 0
 			if i > 0 {
-				sepW = 14
+				sepW = 16
 			}
-			itemW := sepW + lblW + 4 + valW
+			itemW := sepW + lblW + 5 + valW
 			if cx+itemW > padX+leftMaxW {
 				break
 			}
 			if i > 0 {
-				c.circle(float64(cx)+7.0, dotY, 1.4, pal.borderStrong)
+				c.circle(float64(cx)+8.0, dotY, 1.3, pal.borderStrong)
 				cx += sepW
 			}
 			c.textMidW(cx, row2Y, row2H, 12, weightMedium, it.label, pal.muted)
-			cx += lblW + 4
+			cx += lblW + 5
 			valCol := it.col
 			if valCol.A == 0 {
 				valCol = pal.ink
@@ -515,7 +531,7 @@ func drawStructuredFooter(c sheetCanvas, width, y int, fl footerLayout) int {
 				c.rect(0, y, width, 1, pal.borderStrong)
 			} else {
 				c.rect(0, y, width, fl.height, pal.paper)
-				c.rect(matrixMargin, y, max(0, width-2*matrixMargin), 1, pal.rule)
+				c.rect(matrixMargin, y, max(0, width-2*matrixMargin), 1, blendRGBA(pal.paper, pal.border, 0.75))
 			}
 
 			curY := y + footerPadY

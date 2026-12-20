@@ -989,15 +989,8 @@ func (pt preparedTopology) draw(img *image.RGBA, face *fontFace, v model.ReportV
 	y := headerH + topGap
 
 	const colHeadH = 30
-	cardR := 10
-	cardBorder := pal.border
-	switch pal.style {
-	case model.ReportStyleClassic:
-		cardR = 4
-		cardBorder = pal.borderStrong
-	case model.ReportStyleMinimal:
-		cardR = 6
-	}
+	cardR := cardRadius(pal.style)
+	cardBorder := cardBorderColor(pal)
 	hdrR := max(0, cardR-1)
 	rowDividerCol := pal.rule
 	if pal.style == model.ReportStyleClassic {
@@ -1389,12 +1382,12 @@ func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW
 			}
 			c.rect(startX+1, secTop+sec.headerH-1, cardW-2, 1, secBotCol)
 
-			// Inset 2x20pt vertical accent pill
-			accentH := 20
+			// Inset 2x18pt vertical accent pill
+			accentH := 18
 			accentY := secTop + (sec.headerH-accentH)/2
 			c.roundRect(startX+8, accentY, 2, accentH, 1, accentCol)
 
-			// Soft #1 entry chip (borderless in modern/minimal, bordered in classic)
+			// Soft #1 entry chip
 			badgeMaxW := min(160, cardW/3)
 			badgeText, bw := entryBadgeLayout(face, badgeMaxW, sec.entryTag)
 			bh := 20
@@ -1403,15 +1396,19 @@ func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW
 			if isUnknownEntry {
 				if pal.style == model.ReportStyleClassic {
 					c.roundRectBorder(bx, by, bw, bh, 4, pal.badgeNeutral.bg, pal.badgeNeutral.border)
-				} else {
+				} else if pal.style == model.ReportStyleMinimal {
 					c.roundRect(bx, by, bw, bh, 5, pal.badgeNeutral.bg)
+				} else {
+					c.roundRectBorder(bx, by, bw, bh, 5, pal.badgeNeutral.bg, pal.rule)
 				}
 				c.textCenterMidW(bx, bw, by, bh, 11, weightSemiBold, badgeText, pal.badgeNeutral.fg)
 			} else {
 				if pal.style == model.ReportStyleClassic {
 					c.roundRectBorder(bx, by, bw, bh, 4, pal.badgeEntry.bg, pal.badgeEntry.border)
-				} else {
+				} else if pal.style == model.ReportStyleMinimal {
 					c.roundRect(bx, by, bw, bh, 5, pal.badgeEntry.bg)
+				} else {
+					c.roundRectBorder(bx, by, bw, bh, 5, pal.badgeEntry.bg, blendRGBA(pal.badgeEntry.bg, pal.badgeEntry.border, 0.65))
 				}
 				c.textCenterMidW(bx, bw, by, bh, 11, weightBold, badgeText, pal.badgeEntry.fg)
 			}

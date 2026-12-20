@@ -88,9 +88,9 @@ func surfaceSpecFor(theme, style string) themeSurfaceSpec {
 	s := model.NormalizeReportStyle(style)
 	switch t {
 	case model.ReportThemeDark:
-		surface := color.RGBA{0x14, 0x24, 0x32, 0xff}
-		subtle := color.RGBA{0x19, 0x2d, 0x3d, 0xff}
-		borderStrong := color.RGBA{0x35, 0x53, 0x67, 0xff}
+		surface := color.RGBA{0x11, 0x13, 0x17, 0xff}
+		subtle := color.RGBA{0x17, 0x1a, 0x21, 0xff}
+		borderStrong := color.RGBA{0x3a, 0x42, 0x52, 0xff}
 		headerBg := subtle
 		if s == model.ReportStyleClassic {
 			headerBg = blendRGBA(subtle, borderStrong, 0.22)
@@ -106,7 +106,7 @@ func surfaceSpecFor(theme, style string) themeSurfaceSpec {
 	case model.ReportThemeOcean:
 		surface := color.RGBA{0x0b, 0x1d, 0x27, 0xff}
 		subtle := color.RGBA{0x10, 0x26, 0x33, 0xff}
-		borderStrong := color.RGBA{0x29, 0x58, 0x70, 0xff}
+		borderStrong := color.RGBA{0x2b, 0x5a, 0x72, 0xff}
 		headerBg := subtle
 		if s == model.ReportStyleClassic {
 			headerBg = blendRGBA(subtle, borderStrong, 0.22)
@@ -137,8 +137,8 @@ func surfaceSpecFor(theme, style string) themeSurfaceSpec {
 		}
 	default: // light
 		surface := color.RGBA{0xff, 0xff, 0xff, 0xff}
-		subtle := color.RGBA{0xf8, 0xfa, 0xfc, 0xff}
-		border := color.RGBA{0xe2, 0xe8, 0xf0, 0xff}
+		subtle := color.RGBA{0xf2, 0xf4, 0xf7, 0xff}
+		border := color.RGBA{0xe1, 0xe5, 0xec, 0xff}
 		headerBg := subtle
 		if s == model.ReportStyleClassic {
 			headerBg = blendRGBA(subtle, border, 0.35)
@@ -488,7 +488,7 @@ func synthesizePresetCell(stop oklch, index, total int, kind, preset, style stri
 	switch style {
 	case model.ReportStyleClassic:
 		if !surf.dark {
-			fg = color.RGBA{0x0b, 0x12, 0x20, 0xff} // #0B1220
+			fg = color.RGBA{0x11, 0x13, 0x18, 0xff} // #111318
 			alpha := 0.24 + 0.14*frac
 			if kind == "speed" {
 				alpha = 0.18 + 0.32*frac
@@ -499,7 +499,7 @@ func synthesizePresetCell(stop oklch, index, total int, kind, preset, style stri
 			}
 			bg = ensureBgContrast(bg, fg, 4.5)
 		} else {
-			fg = color.RGBA{0xf8, 0xfa, 0xfc, 0xff} // #F8FAFC
+			fg = color.RGBA{0xf3, 0xf4, 0xf6, 0xff} // #F3F4F6
 			alpha := 0.24 + 0.12*frac
 			if kind == "speed" {
 				alpha = 0.20 + 0.18*frac
@@ -599,14 +599,14 @@ func buildMonoScale(chip string, count int, kind, preset, style string, surf the
 		switch style {
 		case model.ReportStyleClassic:
 			if !surf.dark {
-				fg = color.RGBA{0x0b, 0x12, 0x20, 0xff}
+				fg = color.RGBA{0x11, 0x13, 0x18, 0xff}
 				bg = blendRGBA(bg, bar, 0.15+0.28*t)
 				if surf.tintWeight > 0 {
 					bg = blendRGBA(bg, surf.tintBase, surf.tintWeight*0.45)
 				}
 				bg = ensureBgContrast(bg, fg, 4.5)
 			} else {
-				fg = color.RGBA{0xf8, 0xfa, 0xfc, 0xff}
+				fg = color.RGBA{0xf3, 0xf4, 0xf6, 0xff}
 				bg = blendRGBA(bg, bar, 0.15+0.28*t)
 				if surf.tintWeight > 0 {
 					bg = blendRGBA(bg, surf.tintBase, surf.tintWeight*0.45)
@@ -975,9 +975,9 @@ func ensureBgContrast(bg, fg color.RGBA, minCR float64) color.RGBA {
 
 	if contrastRatio(fg, cand(1.0)) < minCR {
 		if lightInk {
-			return color.RGBA{0x0e, 0x16, 0x24, 0xff}
+			return color.RGBA{0x11, 0x13, 0x17, 0xff}
 		}
-		return color.RGBA{0xf8, 0xfa, 0xfc, 0xff}
+		return color.RGBA{0xf7, 0xf8, 0xfa, 0xff}
 	}
 
 	lo, hi := 0.0, 1.0
