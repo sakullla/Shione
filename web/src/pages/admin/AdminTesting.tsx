@@ -146,6 +146,7 @@ export function AdminTesting({
   });
   const [targetAdvOpen, setTargetAdvOpen] = useState(false);
   const [targetSaving, setTargetSaving] = useState(false);
+  const [targetSaveError, setTargetSaveError] = useState("");
   const [targetTesting, setTargetTesting] = useState(false);
   const [targetTestRes, setTargetTestRes] = useState<{
     ok: boolean;
@@ -195,6 +196,7 @@ export function AdminTesting({
     code: "",
   });
   const [scriptSaving, setScriptSaving] = useState(false);
+  const [scriptSaveError, setScriptSaveError] = useState("");
 
   // JSON import state
   const [importJson, setImportJson] = useState("");
@@ -314,6 +316,7 @@ export function AdminTesting({
 
   async function saveTargetModal(e: React.FormEvent) {
     e.preventDefault();
+    setTargetSaveError("");
     setTargetSaving(true);
     try {
       const next = [...(settings.targets || [])];
@@ -324,7 +327,9 @@ export function AdminTesting({
       toast(t("检测目标已保存并热生效。"), "ok");
       await onReload();
     } catch (err) {
-      toast(err instanceof Error ? err.message : t("保存目标失败"), "error");
+      const msg = err instanceof Error ? err.message : t("保存目标失败");
+      setTargetSaveError(msg);
+      toast(msg, "error");
     } finally {
       setTargetSaving(false);
     }
@@ -442,6 +447,7 @@ export function AdminTesting({
         enabled: full.enabled,
         code: full.code || "",
       });
+      setScriptSaveError("");
       setScriptModalOpen(true);
     } catch (e) {
       toast(e instanceof Error ? e.message : t("读取脚本失败"), "error");
@@ -496,6 +502,7 @@ export function AdminTesting({
 
   async function saveScript(e: React.FormEvent) {
     e.preventDefault();
+    setScriptSaveError("");
     setScriptSaving(true);
     const normalizedFormat =
       scriptForm.format === "auto" ? "" : scriptForm.format;
@@ -530,7 +537,9 @@ export function AdminTesting({
       toast(t("扩展脚本已保存。"), "ok");
       await loadScripts();
     } catch (err) {
-      toast(err instanceof Error ? err.message : t("保存脚本失败"), "error");
+      const msg = err instanceof Error ? err.message : t("保存脚本失败");
+      setScriptSaveError(msg);
+      toast(msg, "error");
     } finally {
       setScriptSaving(false);
     }
@@ -628,7 +637,7 @@ export function AdminTesting({
                   <button
                     type="button"
                     onClick={() => setTargetPresetsOpen((v) => !v)}
-                    className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
+                    className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
                   >
                     <Sparkles className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
                     {targetPresetsOpen
@@ -647,10 +656,11 @@ export function AdminTesting({
                       http_header: "",
                     });
                     setTargetAdvOpen(false);
+                    setTargetSaveError("");
                     setTargetTestRes(null);
                     setTargetModalOpen(true);
                   }}
-                  className="btn-primary inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold"
+                  className="btn-primary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   {t("新增目标")}
@@ -743,7 +753,7 @@ export function AdminTesting({
                     <div className="text-xs font-semibold text-[var(--muted)]">
                       {t(group)} ({rows.length})
                     </div>
-                    <div className="divide-y divide-[var(--line)] overflow-hidden rounded-2xl border border-[var(--line)]">
+                    <div className="divide-y divide-[var(--line)] overflow-hidden rounded-xl border border-[var(--line)]">
                       {rows.map(({ item, index }) => (
                         <div
                           key={index}
@@ -781,6 +791,7 @@ export function AdminTesting({
                                     item.size_bytes || item.match || item.item_id
                                   )
                                 );
+                                setTargetSaveError("");
                                 setTargetTestRes(null);
                                 setTargetModalOpen(true);
                               }}
@@ -821,7 +832,7 @@ export function AdminTesting({
               <button
                 type="button"
                 onClick={() => setPacksOpen(true)}
-                className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
+                className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 {t(
@@ -832,7 +843,7 @@ export function AdminTesting({
               <button
                 type="button"
                 onClick={() => openProbeStudio()}
-                className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold"
+                className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold"
               >
                 <Plus className="h-3.5 w-3.5" />
                 {t("新建规则")}
@@ -920,14 +931,14 @@ export function AdminTesting({
                     <button
                       type="button"
                       onClick={() => openProbeStudio(probe)}
-                      className="btn-secondary whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium"
+                      className="btn-secondary whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium"
                     >
                       {t("编辑")}
                     </button>
                     <button
                       type="button"
                       onClick={() => deleteProbe(probe)}
-                      className="btn-ghost rounded-xl p-1.5 text-[var(--muted)] hover:text-[var(--bad)]"
+                      className="btn-ghost rounded-lg p-1.5 text-[var(--muted)] hover:text-[var(--bad)]"
                       aria-label={t("删除")}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -963,9 +974,10 @@ export function AdminTesting({
                     enabled: true,
                     code: "",
                   });
+                  setScriptSaveError("");
                   setScriptModalOpen(true);
                 }}
-                className="btn-primary inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold"
+                className="btn-primary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold"
               >
                 <Plus className="h-3.5 w-3.5" />
                 {t("新增脚本")}
@@ -1077,7 +1089,7 @@ export function AdminTesting({
                       <button
                         type="button"
                         onClick={() => openEditScript(s)}
-                        className="btn-secondary whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium"
+                        className="btn-secondary whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium"
                       >
                         {t("编辑")}
                       </button>
@@ -1131,7 +1143,7 @@ export function AdminTesting({
                     "application/json"
                   )
                 }
-                className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
+                className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium"
               >
                 <Download className="h-3.5 w-3.5" />
                 {t("导出检测目标 JSON")}
@@ -1145,7 +1157,7 @@ export function AdminTesting({
                     "application/json"
                   )
                 }
-                className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
+                className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium"
               >
                 <Download className="h-3.5 w-3.5" />
                 {t("导出自定义探测 JSON")}
@@ -1185,7 +1197,7 @@ export function AdminTesting({
                 type="button"
                 disabled={importing || !importJson.trim()}
                 onClick={importJSONConfig}
-                className="btn-danger inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+                className="btn-danger inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
               >
                 {importing ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1211,7 +1223,7 @@ export function AdminTesting({
               type="button"
               disabled={targetTesting || !targetForm.url.trim()}
               onClick={testSingleTarget}
-              className="btn-secondary mr-auto inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium"
+              className="btn-secondary mr-auto inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium"
             >
               {targetTesting ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1223,7 +1235,7 @@ export function AdminTesting({
             <button
               type="button"
               onClick={() => setTargetModalOpen(false)}
-              className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
+              className="btn-secondary rounded-lg px-4 py-2 text-xs font-medium"
             >
               {t("取消")}
             </button>
@@ -1231,7 +1243,7 @@ export function AdminTesting({
               type="submit"
               form="target-modal-form"
               disabled={targetSaving}
-              className="btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
+              className="btn-primary rounded-lg px-4 py-2 text-xs font-semibold"
             >
               {t("保存并生效")}
             </button>
@@ -1243,6 +1255,9 @@ export function AdminTesting({
           onSubmit={saveTargetModal}
           className="space-y-3.5"
         >
+          {targetSaveError && (
+            <AlertBanner tone="bad">{targetSaveError}</AlertBanner>
+          )}
           <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
             <span>{t("目标用途")}</span>
             <Select
@@ -1426,7 +1441,7 @@ export function AdminTesting({
             <button
               type="button"
               onClick={() => setScriptModalOpen(false)}
-              className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
+              className="btn-secondary rounded-lg px-4 py-2 text-xs font-medium"
             >
               {t("取消")}
             </button>
@@ -1434,7 +1449,7 @@ export function AdminTesting({
               type="submit"
               form="script-edit-form"
               disabled={scriptSaving}
-              className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+              className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
             >
               {scriptSaving && (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1445,6 +1460,9 @@ export function AdminTesting({
         }
       >
         <form id="script-edit-form" onSubmit={saveScript} className="space-y-3">
+          {scriptSaveError && (
+            <AlertBanner tone="bad">{scriptSaveError}</AlertBanner>
+          )}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
               <span>{t("脚本 ID")}</span>

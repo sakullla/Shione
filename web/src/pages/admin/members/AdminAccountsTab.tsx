@@ -53,6 +53,7 @@ export function AdminAccountsTab() {
   const [userTokensLoading, setUserTokensLoading] = useState(false);
   const [revokingTokenId, setRevokingTokenId] = useState("");
   const [modalSaving, setModalSaving] = useState(false);
+  const [modalError, setModalError] = useState("");
 
   const loadAccounts = useCallback(async () => {
     setLoading(true);
@@ -89,6 +90,11 @@ export function AdminAccountsTab() {
 
   async function createAccount(e: React.FormEvent) {
     e.preventDefault();
+    if (newUser.password.length < 8) {
+      setModalError(t("密码长度需至少 8 位。"));
+      return;
+    }
+    setModalError("");
     setModalSaving(true);
     try {
       await apiPost("/v1/admin/accounts", newUser);
@@ -97,7 +103,9 @@ export function AdminAccountsTab() {
       toast(t("已创建新账号。"), "ok");
       await loadAccounts();
     } catch (err) {
-      toast(err instanceof Error ? err.message : t("创建账号失败"), "error");
+      const msg = err instanceof Error ? err.message : t("创建账号失败");
+      setModalError(msg);
+      toast(msg, "error");
     } finally {
       setModalSaving(false);
     }
@@ -106,6 +114,11 @@ export function AdminAccountsTab() {
   async function resetPassword(e: React.FormEvent) {
     e.preventDefault();
     if (!resetTarget) return;
+    if (resetPwd.length < 8) {
+      setModalError(t("密码长度需至少 8 位。"));
+      return;
+    }
+    setModalError("");
     setModalSaving(true);
     try {
       await apiPost(
@@ -116,13 +129,16 @@ export function AdminAccountsTab() {
       setResetPwd("");
       toast(t("已重置该账号密码。"), "ok");
     } catch (err) {
-      toast(err instanceof Error ? err.message : t("重置密码失败"), "error");
+      const msg = err instanceof Error ? err.message : t("重置密码失败");
+      setModalError(msg);
+      toast(msg, "error");
     } finally {
       setModalSaving(false);
     }
   }
 
   async function openUserLimits(acc: Account) {
+    setModalError("");
     setLimitsTarget(acc);
     try {
       const lim = await api<GroupLimits>(
@@ -137,6 +153,7 @@ export function AdminAccountsTab() {
   async function saveUserLimits(e: React.FormEvent) {
     e.preventDefault();
     if (!limitsTarget) return;
+    setModalError("");
     setModalSaving(true);
     try {
       await apiPut(
@@ -150,7 +167,9 @@ export function AdminAccountsTab() {
       setLimitsTarget(null);
       toast(t("已保存个人月度额度。"), "ok");
     } catch (err) {
-      toast(err instanceof Error ? err.message : t("保存额度失败"), "error");
+      const msg = err instanceof Error ? err.message : t("保存额度失败");
+      setModalError(msg);
+      toast(msg, "error");
     } finally {
       setModalSaving(false);
     }
@@ -241,8 +260,11 @@ export function AdminAccountsTab() {
         actions={
           <button
             type="button"
-            onClick={() => setCreateOpen(true)}
-            className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
+            onClick={() => {
+              setModalError("");
+              setCreateOpen(true);
+            }}
+            className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold"
           >
             <UserPlus className="h-3.5 w-3.5" />
             {t("新建账号")}
@@ -294,9 +316,9 @@ export function AdminAccountsTab() {
                   <div className="flex min-w-0 flex-1 items-center gap-3">
                     <span
                       aria-hidden="true"
-                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-xs font-bold ${
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-semibold ${
                         acc.role === "admin"
-                          ? "bg-[var(--brand-soft)] text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand-line)]"
+                          ? "bg-[var(--brand-soft)] text-[var(--brand-ink)]"
                           : "bg-[var(--surface-2)] text-[var(--ink-2)]"
                       }`}
                     >
@@ -328,14 +350,14 @@ export function AdminAccountsTab() {
                     <button
                       type="button"
                       onClick={() => openUserLimits(acc)}
-                      className="btn-secondary whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium"
+                      className="btn-secondary whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium"
                     >
                       {t("额度")}
                     </button>
                     <button
                       type="button"
                       onClick={() => openUserTokens(acc)}
-                      className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium"
+                      className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium"
                     >
                       <Shield className="h-3 w-3" />
                       API Token
@@ -344,10 +366,11 @@ export function AdminAccountsTab() {
                       <button
                         type="button"
                         onClick={() => {
+                          setModalError("");
                           setResetTarget(acc);
                           setResetPwd("");
                         }}
-                        className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium"
+                        className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium"
                       >
                         <KeyRound className="h-3 w-3" />
                         {t("重置密码")}
@@ -358,7 +381,7 @@ export function AdminAccountsTab() {
                         <button
                           type="button"
                           onClick={() => toggleGrant(acc)}
-                          className="btn-ghost inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium"
+                          className="btn-ghost inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
                         >
                           {acc.authorized ? (
                             <>
@@ -375,7 +398,7 @@ export function AdminAccountsTab() {
                         <button
                           type="button"
                           onClick={() => toggleRole(acc)}
-                          className="btn-ghost whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium text-[var(--muted)]"
+                          className="btn-ghost whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--muted)]"
                         >
                           {acc.role === "admin" ? t("降为成员") : t("设为管理员")}
                         </button>
@@ -399,7 +422,7 @@ export function AdminAccountsTab() {
             <button
               type="button"
               onClick={() => setCreateOpen(false)}
-              className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
+              className="btn-secondary rounded-lg px-4 py-2 text-xs font-medium"
             >
               {t("取消")}
             </button>
@@ -407,7 +430,7 @@ export function AdminAccountsTab() {
               type="submit"
               form="create-acc-form"
               disabled={modalSaving}
-              className="btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
+              className="btn-primary rounded-lg px-4 py-2 text-xs font-semibold"
             >
               {t("创建账号")}
             </button>
@@ -415,15 +438,24 @@ export function AdminAccountsTab() {
         }
       >
         <form id="create-acc-form" onSubmit={createAccount} className="space-y-3">
+          {modalError && (
+            <p
+              role="alert"
+              className="rounded-lg border border-[var(--bad-line)] bg-[var(--bad-soft)] px-3 py-2 text-xs font-medium text-[var(--bad)]"
+            >
+              {modalError}
+            </p>
+          )}
           <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
             <span>{t("登录用户名")}</span>
             <input
               type="text"
               required
               value={newUser.username}
-              onChange={(e) =>
-                setNewUser((p) => ({ ...p, username: e.target.value }))
-              }
+              onChange={(e) => {
+                setNewUser((p) => ({ ...p, username: e.target.value }));
+                if (modalError) setModalError("");
+              }}
               className="field-input"
             />
           </label>
@@ -445,9 +477,10 @@ export function AdminAccountsTab() {
               required
               minLength={8}
               value={newUser.password}
-              onChange={(e) =>
-                setNewUser((p) => ({ ...p, password: e.target.value }))
-              }
+              onChange={(e) => {
+                setNewUser((p) => ({ ...p, password: e.target.value }));
+                if (modalError) setModalError("");
+              }}
               className="field-input"
             />
           </label>
@@ -470,7 +503,7 @@ export function AdminAccountsTab() {
             <button
               type="button"
               onClick={() => setResetTarget(null)}
-              className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
+              className="btn-secondary rounded-lg px-4 py-2 text-xs font-medium"
             >
               {t("取消")}
             </button>
@@ -478,7 +511,7 @@ export function AdminAccountsTab() {
               type="submit"
               form="reset-pwd-form"
               disabled={modalSaving}
-              className="btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
+              className="btn-primary rounded-lg px-4 py-2 text-xs font-semibold"
             >
               {t("确认重置")}
             </button>
@@ -486,6 +519,14 @@ export function AdminAccountsTab() {
         }
       >
         <form id="reset-pwd-form" onSubmit={resetPassword} className="space-y-3">
+          {modalError && (
+            <p
+              role="alert"
+              className="rounded-lg border border-[var(--bad-line)] bg-[var(--bad-soft)] px-3 py-2 text-xs font-medium text-[var(--bad)]"
+            >
+              {modalError}
+            </p>
+          )}
           <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
             <span>{t("新密码（至少 8 位）")}</span>
             <input
@@ -493,7 +534,10 @@ export function AdminAccountsTab() {
               required
               minLength={8}
               value={resetPwd}
-              onChange={(e) => setResetPwd(e.target.value)}
+              onChange={(e) => {
+                setResetPwd(e.target.value);
+                if (modalError) setModalError("");
+              }}
               className="field-input"
             />
           </label>
@@ -511,7 +555,7 @@ export function AdminAccountsTab() {
             <button
               type="button"
               onClick={() => setLimitsTarget(null)}
-              className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
+              className="btn-secondary rounded-lg px-4 py-2 text-xs font-medium"
             >
               {t("取消")}
             </button>
@@ -519,14 +563,22 @@ export function AdminAccountsTab() {
               type="submit"
               form="user-limits-form"
               disabled={modalSaving}
-              className="btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
+              className="btn-primary rounded-lg px-4 py-2 text-xs font-semibold"
             >
               {t("保存额度")}
             </button>
           </>
         }
       >
-        <form id="user-limits-form" onSubmit={saveUserLimits}>
+        <form id="user-limits-form" onSubmit={saveUserLimits} className="space-y-3">
+          {modalError && (
+            <p
+              role="alert"
+              className="rounded-lg border border-[var(--bad-line)] bg-[var(--bad-soft)] px-3 py-2 text-xs font-medium text-[var(--bad)]"
+            >
+              {modalError}
+            </p>
+          )}
           <LimitsEditor value={limitsDraft} onChange={setLimitsDraft} />
         </form>
       </Modal>
@@ -593,7 +645,7 @@ export function AdminAccountsTab() {
                       type="button"
                       disabled={revokingTokenId === tok.id}
                       onClick={() => adminRevokeToken(tok)}
-                      className="btn-secondary inline-flex shrink-0 items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium text-[var(--bad)]"
+                      className="btn-secondary inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--bad)]"
                     >
                       {revokingTokenId === tok.id ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />

@@ -3,6 +3,8 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Eye,
+  EyeOff,
   KeyRound,
   Link2,
   Loader2,
@@ -32,16 +34,20 @@ export function AccountProfileTab() {
   // Profile & Password
   const [displayName, setDisplayName] = useState(account?.name || "");
   const [savingProfile, setSavingProfile] = useState(false);
+  const [profileError, setProfileError] = useState("");
   const [currentPwd, setCurrentPwd] = useState("");
   const [newPwd, setNewPwd] = useState("");
   const [confirmPwd, setConfirmPwd] = useState("");
+  const [showPwd, setShowPwd] = useState(false);
   const [savingPwd, setSavingPwd] = useState(false);
+  const [pwdError, setPwdError] = useState("");
 
   // Telegram Link (3-step wizard)
   const [tgIdInput, setTgIdInput] = useState("");
   const [challenge, setChallenge] = useState<LinkChallenge | null>(null);
   const [manualCode, setManualCode] = useState("");
   const [tgBusy, setTgBusy] = useState(false);
+  const [tgError, setTgError] = useState("");
 
   // Personal API Tokens
   const [tokens, setTokens] = useState<APITokenView[]>([]);
@@ -50,6 +56,7 @@ export function AccountProfileTab() {
   const [newTokenName, setNewTokenName] = useState("");
   const [newTokenDays, setNewTokenDays] = useState<number>(90);
   const [creatingToken, setCreatingToken] = useState(false);
+  const [tokenFormError, setTokenFormError] = useState("");
   const [createdToken, setCreatedToken] = useState<APITokenCreated | null>(null);
   const [revokingTokenId, setRevokingTokenId] = useState("");
 
@@ -73,9 +80,10 @@ export function AccountProfileTab() {
     e.preventDefault();
     const name = newTokenName.trim();
     if (!name) {
-      toast(t("请填写 API Token 名称。"), "warn");
+      setTokenFormError(t("请填写 API Token 名称。"));
       return;
     }
+    setTokenFormError("");
     setCreatingToken(true);
     try {
       const created = await apiPost<APITokenCreated>("/v1/account/tokens", {
@@ -88,7 +96,9 @@ export function AccountProfileTab() {
       await loadTokens();
       toast(t("已创建个人 API Token，请立即复制保存。"), "ok");
     } catch (err) {
-      toast(err instanceof Error ? err.message : t("创建失败"), "error");
+      const msg = err instanceof Error ? err.message : t("创建失败");
+      setTokenFormError(msg);
+      toast(msg, "error");
     } finally {
       setCreatingToken(false);
     }
@@ -116,6 +126,7 @@ export function AccountProfileTab() {
 
   useEffect(() => {
     setDisplayName(account?.name || "");
+    setProfileError("");
   }, [account?.name]);
 
   useEffect(() => {
@@ -132,15 +143,27 @@ export function AccountProfileTab() {
       .catch(() => {});
   }, [authSource, account?.telegram_id]);
 
+  const savedDisplayName = (account?.name || "").trim();
+  const profileDirty = displayName.trim() !== savedDisplayName;
+  const profileNameEmpty = displayName.trim().length === 0;
+
   async function saveProfile(e: React.FormEvent) {
     e.preventDefault();
+    const clean = displayName.trim();
+    if (!clean) {
+      setProfileError(t("请输入显示名称。"));
+      return;
+    }
+    setProfileError("");
     setSavingProfile(true);
     try {
-      await apiPut("/v1/auth/profile", { name: displayName.trim() });
+      await apiPut("/v1/auth/profile", { name: clean });
       await refreshAccount();
       toast(t("已更新个人资料。"), "ok");
     } catch (err) {
-      toast(err instanceof Error ? err.message : t("更新失败"), "error");
+      const msg = err instanceof Error ? err.message : t("更新失败");
+      setProfileError(msg);
+      toast(msg, "error");
     } finally {
       setSavingProfile(false);
     }
@@ -148,14 +171,19 @@ export function AccountProfileTab() {
 
   async function savePassword(e: React.FormEvent) {
     e.preventDefault();
+    if (!currentPwd) {
+      setPwdError(t("请输入当前密码。"));
+      return;
+    }
     if (newPwd.length < 8) {
-      toast(t("密码长度需至少 8 位。"), "warn");
+      setPwdError(t("密码长度需至少 8 位。"));
       return;
     }
     if (newPwd !== confirmPwd) {
-      toast(t("两次输入的密码不一致。"), "warn");
+      setPwdError(t("两次输入的密码不一致。"));
       return;
     }
+    setPwdError("");
     setSavingPwd(true);
     try {
       await apiPost("/v1/auth/password", {
@@ -168,7 +196,9 @@ export function AccountProfileTab() {
       setConfirmPwd("");
       toast(t("密码已更新，其他设备会话已失效。"), "ok");
     } catch (err) {
-      toast(err instanceof Error ? err.message : t("修改密码失败"), "error");
+      const msg = err instanceof Error ? err.message : t("修改密码失败");
+      setPwdError(msg);
+      toast(msg, "error");
     } finally {
       setSavingPwd(false);
     }
@@ -180,9 +210,10 @@ export function AccountProfileTab() {
   async function startLink(e: React.FormEvent) {
     e.preventDefault();
     if (!/^\d+$/.test(tgIdTrimmed)) {
-      toast(t("Telegram ID 应为纯数字。"), "warn");
+      setTgError(t("Telegram ID 应为纯数字。"));
       return;
     }
+    setTgError("");
     setTgBusy(true);
     try {
       const c = await apiPost<LinkChallenge>("/v1/auth/telegram/link", {
@@ -191,13 +222,16 @@ export function AccountProfileTab() {
       setChallenge(c);
       toast(t("已生成绑定码，请在 Telegram 机器人中发送确认。"), "ok");
     } catch (err) {
-      toast(err instanceof Error ? err.message : t("生成绑定码失败"), "error");
+      const msg = err instanceof Error ? err.message : t("生成绑定码失败");
+      setTgError(msg);
+      toast(msg, "error");
     } finally {
       setTgBusy(false);
     }
   }
 
   async function checkLinkStatus() {
+    setTgError("");
     setTgBusy(true);
     try {
       const c = await api<LinkChallenge>("/v1/auth/telegram/link");
@@ -208,7 +242,9 @@ export function AccountProfileTab() {
       if (c.proved) toast(t("机器人已确认，请点击「完成绑定」。"), "ok");
       else toast(t("尚未收到机器人确认，请先发送绑定码。"), "info");
     } catch (err) {
-      toast(err instanceof Error ? err.message : t("查询状态失败"), "error");
+      const msg = err instanceof Error ? err.message : t("查询状态失败");
+      setTgError(msg);
+      toast(msg, "error");
     } finally {
       setTgBusy(false);
     }
@@ -217,16 +253,19 @@ export function AccountProfileTab() {
   async function finishLink() {
     const codeToUse = (challenge?.code || manualCode).trim();
     if (!codeToUse) {
-      toast(t("请输入绑定码，或重新生成绑定码。"), "warn");
+      setTgError(t("请输入绑定码，或重新生成绑定码。"));
       return;
     }
+    setTgError("");
     setTgBusy(true);
     try {
       await apiPost("/v1/auth/telegram/confirm", { code: codeToUse });
       toast(t("Telegram 绑定完成，请重新登录。"), "ok");
       await logout();
     } catch (err) {
-      toast(err instanceof Error ? err.message : t("确认绑定失败"), "error");
+      const msg = err instanceof Error ? err.message : t("确认绑定失败");
+      setTgError(msg);
+      toast(msg, "error");
     } finally {
       setTgBusy(false);
     }
@@ -254,6 +293,7 @@ export function AccountProfileTab() {
   }
 
   const tgWizardStep = !challenge ? 1 : challenge.proved ? 3 : 2;
+  const pwdDirty = Boolean(currentPwd || newPwd || confirmPwd);
   const pwdMismatch = confirmPwd.length > 0 && newPwd !== confirmPwd;
   const pwdTooShort = newPwd.length > 0 && newPwd.length < 8;
   const avatarLabel = account?.name || account?.username || t("Telegram 用户");
@@ -269,9 +309,14 @@ export function AccountProfileTab() {
             ? `${t("登录名")}: ${account.username}`
             : undefined
         }
+        actions={
+          profileDirty ? (
+            <Badge tone="warn">{t("未保存变更")}</Badge>
+          ) : undefined
+        }
       >
-        <div className="relative mb-5 flex items-center gap-3.5 overflow-hidden rounded-2xl border border-[var(--line-strong)] bg-[var(--surface-2)]/48 p-4">
-          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--brand)] text-base font-extrabold text-[var(--brand-on)] ring-2 ring-[var(--surface)]">
+        <div className="relative mb-5 flex items-center gap-3.5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 p-3.5">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--brand)] text-base font-semibold text-[var(--brand-on)]">
             {avatarChar}
           </div>
           <div className="min-w-0 flex-1">
@@ -297,34 +342,58 @@ export function AccountProfileTab() {
           </div>
         </div>
 
-        <form onSubmit={saveProfile} className="space-y-4">
+        <form onSubmit={saveProfile} noValidate className="space-y-4">
           <label className="block space-y-1.5 text-xs font-medium text-[var(--ink-2)]">
             <span>{t("显示名称")}</span>
             <input
               type="text"
               required
+              aria-invalid={Boolean(profileError) || (profileDirty && profileNameEmpty)}
               value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
+              onChange={(e) => {
+                setDisplayName(e.target.value);
+                if (profileError) setProfileError("");
+              }}
               className="field-input"
             />
           </label>
-          <div className="flex items-center justify-between gap-2 pt-1">
-            <span className="text-xs text-[var(--muted)]">
-              {t("角色")}：
-              <span className="font-medium text-[var(--ink-2)]">
-                {account?.role === "admin" ? t("实例管理员") : t("成员")}
-              </span>
-            </span>
-            <button
-              type="submit"
-              disabled={savingProfile}
-              className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+          {profileError && (
+            <p
+              role="alert"
+              className="rounded-lg border border-[var(--bad-line)] bg-[var(--bad-soft)] px-3 py-2 text-xs font-medium text-[var(--bad)]"
             >
-              {savingProfile && (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              {profileError}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] pt-3.5">
+            <span className="text-xs text-[var(--muted)]">
+              {profileDirty ? t("有未保存的修改") : t("配置已同步")}
+            </span>
+            <div className="flex items-center gap-2">
+              {profileDirty && (
+                <button
+                  type="button"
+                  disabled={savingProfile}
+                  onClick={() => {
+                    setDisplayName(account?.name || "");
+                    setProfileError("");
+                  }}
+                  className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium"
+                >
+                  {t("放弃更改")}
+                </button>
               )}
-              {t("保存资料")}
-            </button>
+              <button
+                type="submit"
+                disabled={savingProfile || !profileDirty || profileNameEmpty}
+                className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold"
+              >
+                {savingProfile && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                )}
+                {t("保存资料")}
+              </button>
+            </div>
           </div>
         </form>
       </Card>
@@ -342,13 +411,13 @@ export function AccountProfileTab() {
         )}
       >
         {account?.telegram_id ? (
-          <div className="flex flex-col gap-3 rounded-2xl border border-[var(--ok-line)] bg-[var(--ok-soft)]/70 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-col gap-3 rounded-xl border border-[var(--ok-line)] bg-[var(--ok-soft)]/70 p-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex min-w-0 items-center gap-3">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--surface)]/85 text-[var(--ok)] shadow-[var(--shadow-xs)]">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--surface)] text-[var(--ok)] shadow-[var(--shadow-xs)]">
                 <CheckCircle2 className="h-4 w-4" />
               </span>
               <div className="min-w-0">
-                <div className="text-[13px] font-semibold text-[var(--ink)]">
+                <div className="text-sm font-semibold text-[var(--ink)]">
                   {t("已绑定 Telegram")}
                 </div>
                 <div className="mt-0.5 break-all font-mono text-xs text-[var(--muted)] tabular-nums">
@@ -361,7 +430,7 @@ export function AccountProfileTab() {
                 type="button"
                 disabled={tgBusy}
                 onClick={unlinkTelegram}
-                className="btn-secondary inline-flex shrink-0 items-center gap-1.5 self-start whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium text-[var(--bad)] sm:self-auto"
+                className="btn-secondary inline-flex shrink-0 items-center gap-1.5 self-start whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium text-[var(--bad)] sm:self-auto"
               >
                 <Unlink className="h-3.5 w-3.5" />
                 {t("解除绑定")}
@@ -376,7 +445,7 @@ export function AccountProfileTab() {
           <div className="space-y-4">
             <ol
               aria-label={t("Telegram 绑定步骤")}
-              className="grid grid-cols-3 gap-1.5 rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/65 p-1.5"
+              className="grid grid-cols-3 gap-1 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/70 p-1"
             >
               {[
                 { num: 1, label: t("输入 ID") },
@@ -388,9 +457,9 @@ export function AccountProfileTab() {
                 return (
                   <li
                     key={st.num}
-                    className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-[11px] font-medium transition-all ${
+                    className={`flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
                       active
-                        ? "bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)] ring-1 ring-[var(--line)]"
+                        ? "bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)]"
                         : done
                           ? "text-[var(--ok)]"
                           : "text-[var(--muted)]"
@@ -413,6 +482,15 @@ export function AccountProfileTab() {
               })}
             </ol>
 
+            {tgError && (
+              <p
+                role="alert"
+                className="rounded-lg border border-[var(--bad-line)] bg-[var(--bad-soft)] px-3 py-2 text-xs font-medium text-[var(--bad)]"
+              >
+                {tgError}
+              </p>
+            )}
+
             {!challenge ? (
               <form onSubmit={startLink} className="space-y-3">
                 <label className="block space-y-1.5 text-xs font-medium text-[var(--ink-2)]">
@@ -423,20 +501,23 @@ export function AccountProfileTab() {
                     required
                     aria-invalid={tgIdInvalid || undefined}
                     value={tgIdInput}
-                    onChange={(e) => setTgIdInput(e.target.value)}
+                    onChange={(e) => {
+                      setTgIdInput(e.target.value);
+                      if (tgError) setTgError("");
+                    }}
                     placeholder={t("可在机器人发送 /start 查看")}
                     className="field-input font-mono tabular-nums"
                   />
                 </label>
                 {tgIdInvalid && (
-                  <p className="text-[11px] text-[var(--bad)]">
+                  <p className="text-xs text-[var(--bad)]">
                     {t("Telegram ID 应为纯数字。")}
                   </p>
                 )}
                 <button
                   type="submit"
                   disabled={tgBusy || tgIdInvalid || !tgIdTrimmed}
-                  className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
                 >
                   {tgBusy ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -449,7 +530,7 @@ export function AccountProfileTab() {
             ) : (
               <div className="space-y-3 text-xs">
                 <div
-                  className={`space-y-2.5 rounded-2xl border p-4 ${
+                  className={`space-y-2.5 rounded-xl border p-4 ${
                     challenge.proved
                       ? "border-[var(--ok-line)] bg-[var(--ok-soft)]/55"
                       : "border-[var(--line)] bg-[var(--surface-2)]/50"
@@ -467,7 +548,7 @@ export function AccountProfileTab() {
                   </div>
 
                   {challenge.code ? (
-                    <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2.5 font-mono text-xs shadow-[var(--shadow-xs)]">
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-2 font-mono text-xs">
                       <code className="min-w-0 break-all text-[var(--ink)]">
                         /link {challenge.code}
                       </code>
@@ -493,14 +574,17 @@ export function AccountProfileTab() {
                       <input
                         type="text"
                         value={manualCode}
-                        onChange={(e) => setManualCode(e.target.value)}
+                        onChange={(e) => {
+                          setManualCode(e.target.value);
+                          if (tgError) setTgError("");
+                        }}
                         placeholder={t("输入之前获取的绑定码")}
                         className="field-input font-mono text-xs"
                       />
                     </div>
                   )}
 
-                  <p className="text-[11px] text-[var(--muted)]">
+                  <p className="text-xs text-[var(--muted)]">
                     {t("完成绑定后当前会话将失效，需重新登录。")}
                   </p>
                 </div>
@@ -511,7 +595,7 @@ export function AccountProfileTab() {
                       type="button"
                       disabled={tgBusy}
                       onClick={checkLinkStatus}
-                      className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium"
+                      className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium"
                     >
                       {tgBusy ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -529,7 +613,7 @@ export function AccountProfileTab() {
                       !(challenge.code || manualCode.trim())
                     }
                     onClick={finishLink}
-                    className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+                    className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
                   >
                     {tgBusy && challenge.proved && (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -543,8 +627,9 @@ export function AccountProfileTab() {
                       setTgIdInput(challenge.telegram_id || "");
                       setChallenge(null);
                       setManualCode("");
+                      setTgError("");
                     }}
-                    className="btn-ghost rounded-xl px-3 py-2 text-xs font-medium text-[var(--muted)]"
+                    className="btn-ghost rounded-lg px-3 py-2 text-xs font-medium text-[var(--muted)]"
                   >
                     {t("重新生成")}
                   </button>
@@ -564,72 +649,132 @@ export function AccountProfileTab() {
               {t("修改密码")}
             </span>
           }
+          actions={
+            pwdDirty ? <Badge tone="warn">{t("未保存变更")}</Badge> : undefined
+          }
           className="lg:col-span-2"
         >
           <form
             onSubmit={savePassword}
-            className="grid grid-cols-1 gap-4 sm:grid-cols-3"
+            noValidate
+            className="space-y-4"
           >
-            <label className="space-y-1.5 text-xs font-medium text-[var(--ink-2)]">
-              <span>{t("当前密码")}</span>
-              <input
-                type="password"
-                autoComplete="current-password"
-                required
-                value={currentPwd}
-                onChange={(e) => setCurrentPwd(e.target.value)}
-                className="field-input"
-              />
-            </label>
-            <div className="space-y-1">
-              <label className="block space-y-1.5 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("新密码（至少 8 位）")}</span>
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  required
-                  minLength={8}
-                  aria-invalid={pwdTooShort || undefined}
-                  value={newPwd}
-                  onChange={(e) => setNewPwd(e.target.value)}
-                  className="field-input"
-                />
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <label className="space-y-1.5 text-xs font-medium text-[var(--ink-2)]">
+                <span>{t("当前密码")}</span>
+                <div className="relative">
+                  <input
+                    type={showPwd ? "text" : "password"}
+                    autoComplete="current-password"
+                    required
+                    value={currentPwd}
+                    onChange={(e) => {
+                      setCurrentPwd(e.target.value);
+                      if (pwdError) setPwdError("");
+                    }}
+                    className="field-input pr-14"
+                  />
+                  <button
+                    type="button"
+                    aria-pressed={showPwd}
+                    aria-label={showPwd ? t("隐藏") : t("显示")}
+                    onClick={() => setShowPwd((v) => !v)}
+                    className="absolute right-1.5 top-1/2 inline-flex -translate-y-1/2 items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+                  >
+                    {showPwd ? (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
               </label>
-              {pwdTooShort && (
-                <p className="text-[11px] text-[var(--warn)]">
-                  {t("密码长度需至少 8 位。")}
-                </p>
-              )}
+              <div className="space-y-1">
+                <label className="block space-y-1.5 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("新密码（至少 8 位）")}</span>
+                  <input
+                    type={showPwd ? "text" : "password"}
+                    autoComplete="new-password"
+                    required
+                    minLength={8}
+                    aria-invalid={pwdTooShort || undefined}
+                    value={newPwd}
+                    onChange={(e) => {
+                      setNewPwd(e.target.value);
+                      if (pwdError) setPwdError("");
+                    }}
+                    className="field-input"
+                  />
+                </label>
+                {pwdTooShort && (
+                  <p className="text-xs text-[var(--warn)]">
+                    {t("密码长度需至少 8 位。")}
+                  </p>
+                )}
+              </div>
+              <div className="space-y-1">
+                <label className="block space-y-1.5 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("确认新密码")}</span>
+                  <input
+                    type={showPwd ? "text" : "password"}
+                    autoComplete="new-password"
+                    required
+                    minLength={8}
+                    aria-invalid={pwdMismatch || undefined}
+                    value={confirmPwd}
+                    onChange={(e) => {
+                      setConfirmPwd(e.target.value);
+                      if (pwdError) setPwdError("");
+                    }}
+                    className="field-input"
+                  />
+                </label>
+                {pwdMismatch && (
+                  <p className="text-xs text-[var(--bad)]">
+                    {t("两次输入的密码不一致。")}
+                  </p>
+                )}
+              </div>
             </div>
-            <div className="space-y-1">
-              <label className="block space-y-1.5 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("确认新密码")}</span>
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  required
-                  minLength={8}
-                  aria-invalid={pwdMismatch || undefined}
-                  value={confirmPwd}
-                  onChange={(e) => setConfirmPwd(e.target.value)}
-                  className="field-input"
-                />
-              </label>
-              {pwdMismatch && (
-                <p className="text-[11px] text-[var(--bad)]">
-                  {t("两次输入的密码不一致。")}
-                </p>
-              )}
-            </div>
-            <div className="flex justify-end sm:col-span-3">
-              <button
-                type="submit"
-                disabled={savingPwd || pwdTooShort || pwdMismatch}
-                className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+
+            {pwdError && (
+              <p
+                role="alert"
+                className="rounded-lg border border-[var(--bad-line)] bg-[var(--bad-soft)] px-3 py-2 text-xs font-medium text-[var(--bad)]"
               >
-                {savingPwd && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                {t("更新密码")}
-              </button>
+                {pwdError}
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] pt-3.5">
+              <span className="text-xs text-[var(--muted)]">
+                {pwdDirty ? t("有未保存的修改") : ""}
+              </span>
+              <div className="flex items-center gap-2">
+                {pwdDirty && (
+                  <button
+                    type="button"
+                    disabled={savingPwd}
+                    onClick={() => {
+                      setCurrentPwd("");
+                      setNewPwd("");
+                      setConfirmPwd("");
+                      setPwdError("");
+                    }}
+                    className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium"
+                  >
+                    {t("放弃更改")}
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  disabled={savingPwd || !pwdDirty || pwdTooShort || pwdMismatch}
+                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold"
+                >
+                  {savingPwd && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {t("更新密码")}
+                </button>
+              </div>
             </div>
           </form>
         </Card>
@@ -652,9 +797,10 @@ export function AccountProfileTab() {
             onClick={() => {
               setNewTokenName("");
               setNewTokenDays(90);
+              setTokenFormError("");
               setCreateTokenOpen(true);
             }}
-            className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
+            className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold"
           >
             <Plus className="h-3.5 w-3.5" />
             {t("创建 API Token")}
@@ -663,7 +809,7 @@ export function AccountProfileTab() {
         className="lg:col-span-2"
       >
         {createdToken && (
-          <div className="mb-4 space-y-2.5 rounded-2xl border border-[var(--ok-line)] bg-[var(--ok-soft)]/55 p-4 text-xs">
+          <div className="mb-4 space-y-2.5 rounded-xl border border-[var(--ok-line)] bg-[var(--ok-soft)]/55 p-4 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold text-[var(--ink)]">
                 {t("新 API Token 已生成（仅展示这一次）")}：{createdToken.name}
@@ -671,12 +817,12 @@ export function AccountProfileTab() {
               <button
                 type="button"
                 onClick={() => setCreatedToken(null)}
-                className="btn-ghost rounded-lg px-2 py-1 text-[11px] text-[var(--muted)]"
+                className="btn-ghost rounded-lg px-2 py-1 text-xs text-[var(--muted)]"
               >
                 {t("我已保存，关闭提示")}
               </button>
             </div>
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2.5 font-mono text-xs">
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-2 font-mono text-xs">
               <code className="min-w-0 break-all text-[var(--ink)]">
                 {createdToken.token}
               </code>
@@ -689,13 +835,13 @@ export function AccountProfileTab() {
                     ok ? "ok" : "error"
                   );
                 }}
-                className="btn-primary inline-flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 text-[11px] font-semibold"
+                className="btn-primary inline-flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold"
               >
                 <Copy className="h-3.5 w-3.5" />
                 {t("复制明文")}
               </button>
             </div>
-            <p className="text-[11px] text-[var(--muted)]">
+            <p className="text-xs text-[var(--muted)]">
               {t("请妥善保存此明文 Token，关闭后系统仅保留前缀与哈希值，无法再次查看。")}
             </p>
           </div>
@@ -761,7 +907,7 @@ export function AccountProfileTab() {
                       type="button"
                       disabled={revokingTokenId === tok.id}
                       onClick={() => revokeToken(tok)}
-                      className="btn-secondary inline-flex shrink-0 items-center gap-1 self-start rounded-xl px-3 py-1.5 text-xs font-medium text-[var(--bad)] sm:self-auto"
+                      className="btn-secondary inline-flex shrink-0 items-center gap-1 self-start rounded-lg px-3 py-1.5 text-xs font-medium text-[var(--bad)] sm:self-auto"
                     >
                       {revokingTokenId === tok.id ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -788,7 +934,7 @@ export function AccountProfileTab() {
             <button
               type="button"
               onClick={() => setCreateTokenOpen(false)}
-              className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
+              className="btn-secondary rounded-lg px-4 py-2 text-xs font-medium"
             >
               {t("取消")}
             </button>
@@ -796,7 +942,7 @@ export function AccountProfileTab() {
               type="submit"
               form="create-api-token-form"
               disabled={creatingToken}
-              className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+              className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
             >
               {creatingToken && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {t("生成 Token")}
@@ -807,6 +953,7 @@ export function AccountProfileTab() {
         <form
           id="create-api-token-form"
           onSubmit={createToken}
+          noValidate
           className="space-y-3"
         >
           <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
@@ -815,12 +962,24 @@ export function AccountProfileTab() {
               type="text"
               required
               maxLength={64}
+              aria-invalid={Boolean(tokenFormError)}
               value={newTokenName}
-              onChange={(e) => setNewTokenName(e.target.value)}
+              onChange={(e) => {
+                setNewTokenName(e.target.value);
+                if (tokenFormError) setTokenFormError("");
+              }}
               placeholder={t("例如：CI 脚本 / 本地 CLI")}
               className="field-input"
             />
           </label>
+          {tokenFormError && (
+            <p
+              role="alert"
+              className="rounded-lg border border-[var(--bad-line)] bg-[var(--bad-soft)] px-3 py-2 text-xs font-medium text-[var(--bad)]"
+            >
+              {tokenFormError}
+            </p>
+          )}
           <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
             <span>{t("有效期")}</span>
             <Select<number>

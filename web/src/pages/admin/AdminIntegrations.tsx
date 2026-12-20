@@ -85,12 +85,14 @@ export function AdminIntegrations({
   });
   const [tgAdv, setTgAdv] = useState(false);
   const [tgSaving, setTgSaving] = useState(false);
+  const [tgSaveError, setTgSaveError] = useState("");
 
   // Sub-Store state
   const [sub, setSub] = useState<SubStoreSettings>({ ...settings.substore });
   const [subAdv, setSubAdv] = useState(false);
   const [subSaving, setSubSaving] = useState(false);
   const [subTesting, setSubTesting] = useState(false);
+  const [subSaveError, setSubSaveError] = useState("");
 
   // Koipy Compat Server + Outbound Reverse msr-v1 state
   const [compat, setCompat] = useState<CompatSettings>({
@@ -104,6 +106,7 @@ export function AdminIntegrations({
   const [compatAdv, setCompatAdv] = useState(false);
   const [expandedReverseId, setExpandedReverseId] = useState<string>("");
   const [compatSaving, setCompatSaving] = useState(false);
+  const [compatSaveError, setCompatSaveError] = useState("");
 
   const reverseStatusById = useMemo(() => {
     const map = new Map<string, CompatReverseClientStatus>();
@@ -119,10 +122,16 @@ export function AdminIntegrations({
     return { total: list.length, connected };
   }, [settings.runtime?.compat_reverse]);
 
-  useEffect(() => {
-    setTg({ ...settings.telegram, token: "", clear_token: false });
-    setSub({ ...settings.substore });
-    setCompat({
+  const tgBase = useMemo<TelegramSettings>(
+    () => ({ ...settings.telegram, token: "", clear_token: false }),
+    [settings.telegram]
+  );
+  const subBase = useMemo<SubStoreSettings>(
+    () => ({ ...settings.substore }),
+    [settings.substore]
+  );
+  const compatBase = useMemo<CompatSettings>(
+    () => ({
       ...settings.compat,
       token: "",
       clear_token: false,
@@ -131,8 +140,83 @@ export function AdminIntegrations({
       reverse_targets: cloneReverseTargetsForEdit(
         settings.compat?.reverse_targets
       ),
+    }),
+    [settings.compat]
+  );
+
+  useEffect(() => {
+    setTg(tgBase);
+    setTgSaveError("");
+    setSub(subBase);
+    setSubSaveError("");
+    setCompat(compatBase);
+    setCompatSaveError("");
+  }, [tgBase, subBase, compatBase]);
+
+  const tgDirty = useMemo(
+    () => JSON.stringify(tg) !== JSON.stringify(tgBase),
+    [tg, tgBase]
+  );
+  const subDirty = useMemo(
+    () => JSON.stringify(sub) !== JSON.stringify(subBase),
+    [sub, subBase]
+  );
+  const compatDirty = useMemo(
+    () => JSON.stringify(compat) !== JSON.stringify(compatBase),
+    [compat, compatBase]
+  );
+
+  const tgFieldErrors = useMemo(() => {
+    const errs: Record<string, string> = {};
+    if (
+      (tg.base_url || "").trim() &&
+      !/^https?:\/\//i.test((tg.base_url || "").trim())
+    ) {
+      errs.base_url = t("URL 需以 http:// 或 https:// 开头。");
+    }
+    if (
+      (tg.file_base_url || "").trim() &&
+      !/^https?:\/\//i.test((tg.file_base_url || "").trim())
+    ) {
+      errs.file_base_url = t("URL 需以 http:// 或 https:// 开头。");
+    }
+    return errs;
+  }, [tg.base_url, tg.file_base_url]);
+
+  const subFieldErrors = useMemo(() => {
+    const errs: Record<string, string> = {};
+    if (
+      (sub.base_url || "").trim() &&
+      !/^https?:\/\//i.test((sub.base_url || "").trim())
+    ) {
+      errs.base_url = t("URL 需以 http:// 或 https:// 开头。");
+    }
+    const timeout = Number(sub.timeout_seconds ?? 30);
+    if (!Number.isFinite(timeout) || timeout < 5 || timeout > 120) {
+      errs.timeout_seconds = t("请输入 {0}–{1} 之间的整数", 5, 120);
+    }
+    return errs;
+  }, [sub.base_url, sub.timeout_seconds]);
+
+  const compatReverseErrors = useMemo(() => {
+    const errs: Record<number, string> = {};
+    (compat.reverse_targets || []).forEach((target, idx) => {
+      if (!target.id.trim()) {
+        errs[idx] = t("请填写目标 ID。");
+      } else if (!target.url.trim()) {
+        errs[idx] = t("请填写回连 WebSocket 地址。");
+      } else if (!/^wss?:\/\//i.test(target.url.trim())) {
+        errs[idx] = t("回连地址需以 ws:// 或 wss:// 开头。");
+      } else if (
+        target.enabled &&
+        !target.has_token &&
+        !(target.token || "").trim()
+      ) {
+        errs[idx] = t("请填写连接 Token。");
+      }
     });
-  }, [settings]);
+    return errs;
+  }, [compat.reverse_targets]);
 
   function addReverseTarget() {
     const existingIds = new Set(
@@ -186,6 +270,13 @@ export function AdminIntegrations({
 
   async function saveTelegram(e: React.FormEvent) {
     e.preventDefault();
+    setTgSaveError("");
+    if (Object.keys(tgFieldErrors).length > 0) {
+      const msg = Object.values(tgFieldErrors)[0];
+      setTgSaveError(msg);
+      toast(msg, "error");
+      return;
+    }
     setTgSaving(true);
     try {
       await apiPut("/v1/admin/settings/telegram", {
@@ -196,10 +287,10 @@ export function AdminIntegrations({
       toast(t("Telegram 机器人配置已保存并热生效。"), "ok");
       await onReload();
     } catch (err) {
-      toast(
-        err instanceof Error ? err.message : t("保存 Telegram 配置失败"),
-        "error"
-      );
+      const msg =
+        err instanceof Error ? err.message : t("保存 Telegram 配置失败");
+      setTgSaveError(msg);
+      toast(msg, "error");
     } finally {
       setTgSaving(false);
     }
@@ -207,16 +298,22 @@ export function AdminIntegrations({
 
   async function saveSubStore(e: React.FormEvent) {
     e.preventDefault();
+    setSubSaveError("");
+    if (Object.keys(subFieldErrors).length > 0) {
+      const msg = Object.values(subFieldErrors)[0];
+      setSubSaveError(msg);
+      toast(msg, "error");
+      return;
+    }
     setSubSaving(true);
     try {
       await apiPut("/v1/admin/settings/substore", sub);
       toast(t("Sub-Store 配置已保存。"), "ok");
       await onReload();
     } catch (err) {
-      toast(
-        err instanceof Error ? err.message : t("保存 Sub-Store 失败"),
-        "error"
-      );
+      const msg = err instanceof Error ? err.message : t("保存 Sub-Store 失败");
+      setSubSaveError(msg);
+      toast(msg, "error");
     } finally {
       setSubSaving(false);
     }
@@ -255,6 +352,13 @@ export function AdminIntegrations({
 
   async function saveCompat(e: React.FormEvent) {
     e.preventDefault();
+    setCompatSaveError("");
+    if (Object.keys(compatReverseErrors).length > 0) {
+      const msg = Object.values(compatReverseErrors)[0];
+      setCompatSaveError(msg);
+      toast(msg, "error");
+      return;
+    }
     setCompatSaving(true);
     try {
       const normalizedReverse = (compat.reverse_targets || []).map((item) => ({
@@ -294,10 +398,10 @@ export function AdminIntegrations({
       toast(t("Koipy 兼容服务端与反向回连配置已保存并热生效。"), "ok");
       await onReload();
     } catch (err) {
-      toast(
-        err instanceof Error ? err.message : t("保存兼容服务端失败"),
-        "error"
-      );
+      const msg =
+        err instanceof Error ? err.message : t("保存兼容服务端失败");
+      setCompatSaveError(msg);
+      toast(msg, "error");
     } finally {
       setCompatSaving(false);
     }
@@ -358,6 +462,9 @@ export function AdminIntegrations({
           subtitle={t(
             "配置后自动启动 Bot，支持 5 条精简私聊命令、直发订阅确认卡与单图报告推送。"
           )}
+          actions={
+            tgDirty ? <Badge tone="warn">{t("未保存变更")}</Badge> : undefined
+          }
         >
           {settings.runtime?.telegram_error && (
             <AlertBanner tone="bad" className="mb-4">
@@ -446,7 +553,7 @@ export function AdminIntegrations({
               </label>
             </div>
 
-            <div className="overflow-hidden rounded-2xl border border-[var(--line)]">
+            <div className="overflow-hidden rounded-xl border border-[var(--line)]">
               <button
                 type="button"
                 onClick={() => setTgAdv((v) => !v)}
@@ -466,27 +573,41 @@ export function AdminIntegrations({
                       <span>{t("自定义 Bot API URL")}</span>
                       <input
                         type="url"
+                        aria-invalid={Boolean(tgFieldErrors.base_url)}
                         value={tg.base_url || ""}
-                        onChange={(e) =>
-                          setTg((p) => ({ ...p, base_url: e.target.value }))
-                        }
+                        onChange={(e) => {
+                          setTg((p) => ({ ...p, base_url: e.target.value }));
+                          if (tgSaveError) setTgSaveError("");
+                        }}
                         placeholder="https://api.telegram.org"
                         className="field-input font-mono text-xs"
                       />
+                      {tgFieldErrors.base_url && (
+                        <span className="block text-[11px] font-normal text-[var(--bad)]">
+                          {tgFieldErrors.base_url}
+                        </span>
+                      )}
                     </label>
                     <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                       <span>{t("自定义 File API URL")}</span>
                       <input
                         type="url"
+                        aria-invalid={Boolean(tgFieldErrors.file_base_url)}
                         value={tg.file_base_url || ""}
-                        onChange={(e) =>
+                        onChange={(e) => {
                           setTg((p) => ({
                             ...p,
                             file_base_url: e.target.value,
-                          }))
-                        }
+                          }));
+                          if (tgSaveError) setTgSaveError("");
+                        }}
                         className="field-input font-mono text-xs"
                       />
+                      {tgFieldErrors.file_base_url && (
+                        <span className="block text-[11px] font-normal text-[var(--bad)]">
+                          {tgFieldErrors.file_base_url}
+                        </span>
+                      )}
                     </label>
                     <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                       <span>{t("默认每页节点数（0 = 自动合并单图）")}</span>
@@ -531,14 +652,38 @@ export function AdminIntegrations({
               )}
             </div>
 
-            <button
-              type="submit"
-              disabled={tgSaving}
-              className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
-            >
-              {tgSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              {t("保存 Telegram 配置")}
-            </button>
+            {tgSaveError && <AlertBanner tone="bad">{tgSaveError}</AlertBanner>}
+
+            <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--line)] pt-4">
+              <span className="text-xs text-[var(--muted)]">
+                {tgDirty ? t("有未保存的修改") : t("配置已同步")}
+              </span>
+              <div className="flex items-center gap-2">
+                {tgDirty && (
+                  <button
+                    type="button"
+                    disabled={tgSaving}
+                    onClick={() => {
+                      setTg(tgBase);
+                      setTgSaveError("");
+                    }}
+                    className="btn-secondary rounded-lg px-3.5 py-1.5 text-xs font-medium"
+                  >
+                    {t("放弃更改")}
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  disabled={
+                    tgSaving || !tgDirty || Object.keys(tgFieldErrors).length > 0
+                  }
+                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold"
+                >
+                  {tgSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {t("保存 Telegram 配置")}
+                </button>
+              </div>
+            </div>
           </form>
         </Card>
       )}
@@ -556,20 +701,30 @@ export function AdminIntegrations({
             </span>
           }
           subtitle={t("借助 Sub-Store 自动转换复杂订阅格式为 ClashMeta 配置。")}
+          actions={
+            subDirty ? <Badge tone="warn">{t("未保存变更")}</Badge> : undefined
+          }
         >
-          <form onSubmit={saveSubStore} className="space-y-4">
+          <form onSubmit={saveSubStore} noValidate className="space-y-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                 <span>{t("Sub-Store 服务地址")}</span>
                 <input
                   type="url"
+                  aria-invalid={Boolean(subFieldErrors.base_url)}
                   value={sub.base_url || ""}
-                  onChange={(e) =>
-                    setSub((p) => ({ ...p, base_url: e.target.value }))
-                  }
+                  onChange={(e) => {
+                    setSub((p) => ({ ...p, base_url: e.target.value }));
+                    if (subSaveError) setSubSaveError("");
+                  }}
                   placeholder="http://127.0.0.1:3001"
                   className="field-input font-mono text-xs"
                 />
+                {subFieldErrors.base_url && (
+                  <span className="block text-[11px] font-normal text-[var(--bad)]">
+                    {subFieldErrors.base_url}
+                  </span>
+                )}
               </label>
               <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                 <span>{t("转换目标格式")}</span>
@@ -584,7 +739,7 @@ export function AdminIntegrations({
               </label>
             </div>
 
-            <div className="overflow-hidden rounded-2xl border border-[var(--line)]">
+            <div className="overflow-hidden rounded-xl border border-[var(--line)]">
               <button
                 type="button"
                 onClick={() => setSubAdv((v) => !v)}
@@ -620,15 +775,22 @@ export function AdminIntegrations({
                         type="number"
                         min={5}
                         max={120}
+                        aria-invalid={Boolean(subFieldErrors.timeout_seconds)}
                         value={sub.timeout_seconds || 30}
-                        onChange={(e) =>
+                        onChange={(e) => {
                           setSub((p) => ({
                             ...p,
                             timeout_seconds: Number(e.target.value) || 30,
-                          }))
-                        }
+                          }));
+                          if (subSaveError) setSubSaveError("");
+                        }}
                         className="field-input tabular-nums"
                       />
+                      {subFieldErrors.timeout_seconds && (
+                        <span className="block text-[11px] font-normal text-[var(--bad)]">
+                          {subFieldErrors.timeout_seconds}
+                        </span>
+                      )}
                     </label>
                   </div>
                   <Toggle
@@ -642,28 +804,54 @@ export function AdminIntegrations({
               )}
             </div>
 
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="submit"
-                disabled={subSaving}
-                className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
-              >
-                {subSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                {t("保存 Sub-Store")}
-              </button>
-              <button
-                type="button"
-                disabled={subTesting || !sub.base_url.trim()}
-                onClick={testSubStore}
-                className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium"
-              >
-                {subTesting ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Play className="h-3.5 w-3.5" />
+            {subSaveError && (
+              <AlertBanner tone="bad">{subSaveError}</AlertBanner>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--line)] pt-4">
+              <span className="text-xs text-[var(--muted)]">
+                {subDirty ? t("有未保存的修改") : t("配置已同步")}
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={subTesting || !sub.base_url.trim()}
+                  onClick={testSubStore}
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium"
+                >
+                  {subTesting ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Play className="h-3.5 w-3.5" />
+                  )}
+                  {t("测试连通性")}
+                </button>
+                {subDirty && (
+                  <button
+                    type="button"
+                    disabled={subSaving}
+                    onClick={() => {
+                      setSub(subBase);
+                      setSubSaveError("");
+                    }}
+                    className="btn-secondary rounded-lg px-3.5 py-1.5 text-xs font-medium"
+                  >
+                    {t("放弃更改")}
+                  </button>
                 )}
-                {t("测试连通性")}
-              </button>
+                <button
+                  type="submit"
+                  disabled={
+                    subSaving ||
+                    !subDirty ||
+                    Object.keys(subFieldErrors).length > 0
+                  }
+                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold"
+                >
+                  {subSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {t("保存 Sub-Store")}
+                </button>
+              </div>
             </div>
           </form>
         </Card>
@@ -697,6 +885,11 @@ export function AdminIntegrations({
           subtitle={t(
             "对外提供 MiaoSpeed 正向 WSS 服务端，并支持通过 msr-v1 主动反向回连至上游 Koipy 控制端。"
           )}
+          actions={
+            compatDirty ? (
+              <Badge tone="warn">{t("未保存变更")}</Badge>
+            ) : undefined
+          }
         >
           {settings.runtime?.compat_error && (
             <AlertBanner tone="bad" className="mb-4">
@@ -817,7 +1010,7 @@ export function AdminIntegrations({
               </div>
             </div>
 
-            <div className="overflow-hidden rounded-2xl border border-[var(--line)]">
+            <div className="overflow-hidden rounded-xl border border-[var(--line)]">
               <button
                 type="button"
                 onClick={() => setCompatAdv((v) => !v)}
@@ -963,7 +1156,7 @@ export function AdminIntegrations({
                 <button
                   type="button"
                   onClick={addReverseTarget}
-                  className="btn-secondary inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium"
+                  className="btn-secondary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   {t("添加回连目标")}
@@ -983,7 +1176,7 @@ export function AdminIntegrations({
                     return (
                       <div
                         key={idx}
-                        className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/25 p-3.5"
+                        className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/25 p-3.5"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -1366,6 +1559,14 @@ export function AdminIntegrations({
                             </div>
                           </div>
                         )}
+                        {compatReverseErrors[idx] && (
+                          <p
+                            role="alert"
+                            className="mt-2.5 rounded-lg border border-[var(--bad-line)] bg-[var(--bad-soft)] px-3 py-1.5 text-xs font-medium text-[var(--bad)]"
+                          >
+                            {compatReverseErrors[idx]}
+                          </p>
+                        )}
                       </div>
                     );
                   })}
@@ -1373,14 +1574,44 @@ export function AdminIntegrations({
               )}
             </div>
 
-            <button
-              type="submit"
-              disabled={compatSaving}
-              className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
-            >
-              {compatSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              {t("保存兼容入口")}
-            </button>
+            {compatSaveError && (
+              <AlertBanner tone="bad">{compatSaveError}</AlertBanner>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--line)] pt-4">
+              <span className="text-xs text-[var(--muted)]">
+                {compatDirty ? t("有未保存的修改") : t("配置已同步")}
+              </span>
+              <div className="flex items-center gap-2">
+                {compatDirty && (
+                  <button
+                    type="button"
+                    disabled={compatSaving}
+                    onClick={() => {
+                      setCompat(compatBase);
+                      setCompatSaveError("");
+                    }}
+                    className="btn-secondary rounded-lg px-3.5 py-1.5 text-xs font-medium"
+                  >
+                    {t("放弃更改")}
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  disabled={
+                    compatSaving ||
+                    !compatDirty ||
+                    Object.keys(compatReverseErrors).length > 0
+                  }
+                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold"
+                >
+                  {compatSaving && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  )}
+                  {t("保存兼容入口")}
+                </button>
+              </div>
+            </div>
           </form>
         </Card>
       )}

@@ -36,6 +36,7 @@ import {
   Card,
   EmptyState,
   LimitsEditor,
+  MetricStat,
   PageHeader,
   SearchInput,
   SegmentedControl,
@@ -155,6 +156,12 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [auditSearch, setAuditSearch] = useState("");
   const [saving, setSaving] = useState(false);
+  const [savedSnapshot, setSavedSnapshot] = useState<{
+    policy: GroupPolicy;
+    allowUsersText: string;
+    customReportEnabled: boolean;
+    reportOverrides: ReportPreferences;
+  } | null>(null);
   const [savedDraft, setSavedDraft] = useState("");
   const [loadError, setLoadError] = useState("");
   const [saveError, setSaveError] = useState("");
@@ -225,6 +232,12 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
       setCustomReportEnabled(hasOverride);
       const nextPrefs = g.policy.report_prefs ?? {};
       setGroupReportPrefs(nextPrefs);
+      setSavedSnapshot({
+        policy: nextPolicy,
+        allowUsersText: nextUsers,
+        customReportEnabled: hasOverride,
+        reportOverrides: nextPrefs,
+      });
       setSavedDraft(JSON.stringify([nextPolicy, nextUsers, hasOverride && nextPrefs]));
     } catch (e) {
       setLoadError(e instanceof Error ? e.message : t("加载群配置失败"));
@@ -547,8 +560,28 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
   const hasInvalidAllowlist =
     policy.listed_only && parsedAllowlist.invalid.length > 0;
 
+  function discardDraft() {
+    if (!savedSnapshot) return;
+    setPolicy({
+      ...savedSnapshot.policy,
+      backends: [...savedSnapshot.policy.backends],
+      limits: { ...savedSnapshot.policy.limits },
+      telegram_users: [...(savedSnapshot.policy.telegram_users ?? [])],
+      default_items: [...(savedSnapshot.policy.default_items ?? [])],
+      default_backends: [...(savedSnapshot.policy.default_backends ?? [])],
+    });
+    setAllowUsersText(savedSnapshot.allowUsersText);
+    setCustomReportEnabled(savedSnapshot.customReportEnabled);
+    setGroupReportPrefs({ ...savedSnapshot.reportOverrides });
+    setSaveError("");
+  }
+
+  const activeVisibilityCard = visibilityCards.find(
+    (c) => c.id === visibilityMode
+  );
+
   return (
-    <div className="mx-auto max-w-5xl space-y-5">
+    <div className="mx-auto max-w-5xl space-y-5 pb-6">
       <PageHeader
         title={t("群空间管理")}
         subtitle={`${group.name} (${group.id})`}
@@ -558,7 +591,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
               <button
                 type="button"
                 onClick={backToInstanceGroups}
-                className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium"
+                className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 {t("返回群组管理")}
@@ -584,6 +617,65 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
         </AlertBanner>
       )}
 
+      {/* Top Group Context Summary Strip */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <MetricStat
+          compact
+          label={t("测速后端")}
+          value={`${enabledCount} / ${grantedOptions.length}`}
+          icon={<Server className="h-3.5 w-3.5" />}
+          tone={enabledCount > 0 ? "ok" : "warn"}
+          hint={
+            defaultBackends.length > 0
+              ? t("已固定 {0} 个后端", defaultBackends.length)
+              : t("每次手动选择")
+          }
+        />
+        <MetricStat
+          compact
+          label={t("群默认测试项目")}
+          value={
+            defaultItems.length > 0
+              ? t("已自定义 {0} 项", defaultItems.length)
+              : t("沿用系统默认")
+          }
+          icon={<Pin className="h-3.5 w-3.5" />}
+          tone={defaultItems.length > 0 ? "brand" : "neutral"}
+          hint={
+            customReportEnabled ? t("群独立外观已启用") : t("沿用实例默认")
+          }
+        />
+        <MetricStat
+          compact
+          label={t("群内结果可见性与推送策略")}
+          value={activeVisibilityCard?.title || t("仅发摘要卡片")}
+          icon={<Eye className="h-3.5 w-3.5" />}
+          tone={visibilityMode === "private" ? "info" : "neutral"}
+          hint={
+            inherited
+              ? t("继承实例默认")
+              : policy.listed_only
+                ? t("仅白名单成员可使用")
+                : t("已生效")
+          }
+        />
+        <MetricStat
+          compact
+          label={t("月任务数")}
+          value={
+            policy.limits.tasks < 0 ? t("不限") : String(policy.limits.tasks)
+          }
+          icon={<Shield className="h-3.5 w-3.5" />}
+          tone="neutral"
+          hint={t(
+            "实例分配上限：任务 {0} · 下载 {1} · 上传 {2}",
+            ceilingTasks,
+            ceilingDl,
+            ceilingUl
+          )}
+        />
+      </div>
+
       <form onSubmit={save}>
         <fieldset disabled={saving} className="min-w-0 space-y-5">
         {/* Card 1: Core Switches, Result Visibility & Whitelist */}
@@ -595,7 +687,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
         >
           <div className="space-y-5">
             {/* Master Enable + Whitelist toggles */}
-            <div className="flex flex-wrap gap-x-8 gap-y-3 rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-4 py-3.5">
+            <div className="flex flex-wrap gap-x-8 gap-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-4 py-3.5">
               <Toggle
                 checked={policy.enabled}
                 onChange={(v) =>
@@ -632,7 +724,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                   type="button"
                   disabled={inherited}
                   onClick={() => setPolicy({ ...policy, direct_image: undefined, private_details: false })}
-                  className="py-2 text-xs text-[var(--brand-ink)]"
+                  className="btn-ghost rounded-lg px-2 py-1 text-xs font-medium text-[var(--brand-ink)]"
                 >
                   {inherited ? t("继承实例默认") : t("恢复继承")}
                 </button>
@@ -651,9 +743,9 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                       role="radio"
                       aria-checked={active}
                       onClick={() => setVisibilityMode(card.id)}
-                      className={`flex flex-col items-start rounded-2xl border p-4 text-left transition-all ${
+                      className={`flex flex-col items-start rounded-xl border p-4 text-left transition-colors ${
                         active
-                          ? "border-[var(--brand)] bg-[var(--brand-soft)]/70 shadow-[var(--shadow-xs)] ring-1 ring-inset ring-[var(--brand-line)]"
+                          ? "border-[var(--brand)] bg-[var(--brand-soft)]/70"
                           : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)]"
                       }`}
                     >
@@ -842,9 +934,9 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                           p ? { ...p, default_backends: [] } : p
                         )
                       }
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-all ${
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
                         defaultBackends.length === 0
-                          ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand-line)]"
+                          ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
                           : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)]"
                       }`}
                     >
@@ -896,7 +988,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                   onClick={() =>
                     setPolicy((p) => (p ? { ...p, default_items: [] } : p))
                   }
-                  className="btn-ghost inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                  className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
                 >
                   <RotateCcw className="h-3 w-3" />
                   {t("恢复系统默认")}
@@ -907,7 +999,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                   type="button"
                   aria-expanded={itemsPickerOpen}
                   onClick={() => setItemsPickerOpen((v) => !v)}
-                  className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium transition-colors ${
+                  className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                     itemsPickerOpen
                       ? "border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
                       : "btn-secondary"
@@ -941,7 +1033,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                         p ? { ...p, default_items: [...(qp.items || [])] } : p
                       )
                     }
-                    className="inline-flex items-center gap-1.5 rounded-full border border-[var(--line-strong)] bg-[var(--surface)] px-3 py-1 text-xs font-medium text-[var(--ink-2)] transition-all hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)]/55 hover:text-[var(--brand-ink)]"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-2)] transition-colors hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)]/55 hover:text-[var(--brand-ink)]"
                   >
                     <span className="text-[var(--brand)]">
                       {presetIcon(qp.id)}
@@ -960,7 +1052,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                 {defaultItems.map((id) => (
                   <span
                     key={id}
-                    className="inline-flex items-center gap-1 rounded-full border border-[var(--brand-line)] bg-[var(--brand-soft)]/65 px-2.5 py-0.5 text-xs font-medium text-[var(--brand-ink)]"
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--brand-line)] bg-[var(--brand-soft)]/65 px-2.5 py-0.5 text-xs font-medium text-[var(--brand-ink)]"
                   >
                     <span>{itemsById.get(id)?.label || id}</span>
                     <button
@@ -1081,9 +1173,9 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                                     ? item.description || ""
                                     : item.reason || t("当前不可用")
                                 }
-                                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-all ${
+                                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
                                   checked
-                                    ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] shadow-[var(--shadow-xs)]"
+                                    ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
                                     : item.enabled
                                       ? "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)]"
                                       : "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)] opacity-55"
@@ -1134,7 +1226,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                     setCustomReportEnabled(false);
                     setGroupReportPrefs({});
                   }}
-                  className="btn-ghost inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                  className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
                 >
                   <RotateCcw className="h-3 w-3" />
                   {t("恢复继承实例默认")}
@@ -1144,7 +1236,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
           }
         >
           <div className="space-y-4">
-            <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-4 py-3.5">
+            <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-4 py-3.5">
               <Toggle
                 checked={customReportEnabled}
                 onChange={setCustomReportEnabled}
@@ -1205,7 +1297,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                   </div>
                 </div>
 
-                <div className="space-y-4 rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-4">
+                <div className="space-y-4 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-4">
                   <ReportColorControls
                     mode="group"
                     theme={normalizeReportTheme(groupReportPrefs.theme)}
@@ -1338,7 +1430,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
           </div>
         </Card>
 
-        {/* Card 4: Monthly Limits & Save Action */}
+        {/* Card 4: Monthly Limits */}
         <Card
           title={
             <span className="inline-flex items-center gap-2">
@@ -1347,7 +1439,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
             </span>
           }
           actions={
-            <span className="rounded-full border border-[var(--line)] bg-[var(--surface-2)]/70 px-3 py-1 text-[11px] tabular-nums text-[var(--muted)]">
+            <span className="rounded-md border border-[var(--line)] bg-[var(--surface-2)]/70 px-2.5 py-1 text-xs tabular-nums text-[var(--muted)]">
               {t(
                 "实例分配上限：任务 {0} · 下载 {1} · 上传 {2}",
                 ceilingTasks,
@@ -1360,24 +1452,69 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
             </span>
           }
         >
-          <div className="space-y-5">
-            <LimitsEditor
-              value={policy.limits}
-              ceiling={group.limits}
-              onChange={(limits) =>
-                setPolicy((p) => (p ? { ...p, limits } : p))
-              }
-            />
+          <LimitsEditor
+            value={policy.limits}
+            ceiling={group.limits}
+            onChange={(limits) =>
+              setPolicy((p) => (p ? { ...p, limits } : p))
+            }
+          />
+        </Card>
 
-            {saveError && <p role="alert" className="text-sm text-[var(--bad)]">{saveError}</p>}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--line)] pt-4">
-              <span role="status" className="text-xs text-[var(--ink-2)]">
-                {saving ? t("保存中…") : dirty ? t("有未保存的修改") : t("已生效")}
+        {/* Sticky Unsaved Action Bar */}
+        <div
+          className={`sticky bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-20 rounded-xl px-4 py-3 transition-colors md:bottom-4 ${
+            dirty
+              ? "panel-elevated border-[var(--brand-line)]"
+              : "card-surface"
+          }`}
+        >
+          {saveError && (
+            <p
+              role="alert"
+              className="mb-2.5 rounded-lg border border-[var(--bad-line)] bg-[var(--bad-soft)] px-3 py-2 text-xs font-medium text-[var(--bad)]"
+            >
+              {saveError}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <span
+                aria-hidden="true"
+                className={`h-2 w-2 rounded-full ${
+                  saving
+                    ? "bg-[var(--brand)]"
+                    : dirty
+                      ? "bg-[var(--warn)]"
+                      : "bg-[var(--ok)]"
+                }`}
+              />
+              <span
+                role="status"
+                className="text-xs font-medium text-[var(--ink-2)]"
+              >
+                {saving
+                  ? t("保存中…")
+                  : dirty
+                    ? t("有未保存的修改")
+                    : t("已生效")}
               </span>
+            </div>
+            <div className="flex items-center gap-2">
+              {dirty && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={discardDraft}
+                  className="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium"
+                >
+                  {t("放弃更改")}
+                </button>
+              )}
               <button
                 type="submit"
                 disabled={saving || !dirty || hasInvalidAllowlist}
-                className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-5 py-2.5 text-xs font-semibold"
+                className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
               >
                 {saving ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1388,7 +1525,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
               </button>
             </div>
           </div>
-        </Card>
+        </div>
         </fieldset>
       </form>
 

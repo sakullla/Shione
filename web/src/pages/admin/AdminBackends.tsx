@@ -15,6 +15,7 @@ import {
   Eye,
   EyeOff,
   Loader2,
+  MoreHorizontal,
   Network,
   Plus,
   Radar,
@@ -35,8 +36,11 @@ import {
 } from "@/lib/format";
 import { paginatePickerItems } from "@/lib/backendPicker";
 import {
+  AlertBanner,
   Badge,
   Card,
+  DropdownMenu,
+  type DropdownMenuItem,
   EmptyState,
   MetricStat,
   SearchInput,
@@ -134,8 +138,9 @@ export function AdminBackends({
     normalizeSpeedLimits(settings.speed)
   );
   const [savingLimits, setSavingLimits] = useState(false);
+  const [limitsSaveError, setLimitsSaveError] = useState("");
 
-  useEffect(() => {
+  const resetGlobalLimits = useCallback(() => {
     setMaxBackends(settings.task?.max_backends || 1);
     setMaxConcurrentTasks(settings.task?.max_concurrent_tasks ?? 4);
     setSerializeBandwidth(
@@ -150,15 +155,85 @@ export function AdminBackends({
       settings.task?.health_probe_failure_threshold ?? 2
     );
     setSpeedLimits(normalizeSpeedLimits(settings.speed));
+    setLimitsSaveError("");
   }, [settings]);
+
+  useEffect(() => {
+    resetGlobalLimits();
+  }, [resetGlobalLimits]);
+
+  const limitsFieldErrors = useMemo(() => {
+    const errs: Record<string, string> = {};
+    const conc = Number(maxConcurrentTasks);
+    if (!Number.isInteger(conc) || conc < 1 || conc > 32) {
+      errs.maxConcurrentTasks = t("请输入 {0}–{1} 之间的整数", 1, 32);
+    }
+    const maxB = Number(maxBackends);
+    if (!Number.isInteger(maxB) || maxB < 1 || maxB > 20) {
+      errs.maxBackends = t("请输入 {0}–{1} 之间的整数", 1, 20);
+    }
+    const probeInt = Number(probeIntervalSec);
+    if (
+      !Number.isInteger(probeInt) ||
+      probeInt < 0 ||
+      (probeInt > 0 && (probeInt < 15 || probeInt > 3600))
+    ) {
+      errs.probeIntervalSec = t("正向后端巡检间隔需为 0（暂停）或 15–3600 秒。");
+    }
+    const threshold = Number(probeFailureThreshold);
+    if (!Number.isInteger(threshold) || threshold < 1 || threshold > 5) {
+      errs.probeFailureThreshold = t("请输入 {0}–{1} 之间的整数", 1, 5);
+    }
+    return errs;
+  }, [
+    maxConcurrentTasks,
+    maxBackends,
+    probeIntervalSec,
+    probeFailureThreshold,
+  ]);
+
+  const hasLimitsFieldError = Object.keys(limitsFieldErrors).length > 0;
+
+  const limitsDirty = useMemo(() => {
+    const baseSpeed = normalizeSpeedLimits(settings.speed);
+    const curSpeed = normalizeSpeedLimits(speedLimits);
+    return (
+      maxBackends !== (settings.task?.max_backends || 1) ||
+      maxConcurrentTasks !== (settings.task?.max_concurrent_tasks ?? 4) ||
+      serializeBandwidth !==
+        (settings.task?.serialize_same_backend_bandwidth ?? true) ||
+      submitRateLimit !==
+        (settings.task?.submit_rate_limit_per_minute ?? 10) ||
+      groupSubmitRateLimit !==
+        (settings.task?.group_submit_rate_limit_per_minute ?? 20) ||
+      probeIntervalSec !==
+        (settings.task?.health_probe_interval_seconds ?? 60) ||
+      probeFailureThreshold !==
+        (settings.task?.health_probe_failure_threshold ?? 2) ||
+      JSON.stringify(curSpeed) !== JSON.stringify(baseSpeed)
+    );
+  }, [
+    settings,
+    maxBackends,
+    maxConcurrentTasks,
+    serializeBandwidth,
+    submitRateLimit,
+    groupSubmitRateLimit,
+    probeIntervalSec,
+    probeFailureThreshold,
+    speedLimits,
+  ]);
 
   async function saveSpeedAndTask(e: React.FormEvent) {
     e.preventDefault();
-    const probeInt = Math.max(0, Math.floor(Number(probeIntervalSec) || 0));
-    if (probeInt > 0 && (probeInt < 15 || probeInt > 3600)) {
-      toast(t("正向后端巡检间隔需为 0（暂停）或 15–3600 秒。"), "error");
+    setLimitsSaveError("");
+    if (hasLimitsFieldError) {
+      const firstErr = Object.values(limitsFieldErrors)[0];
+      setLimitsSaveError(firstErr);
+      toast(firstErr, "error");
       return;
     }
+    const probeInt = Math.max(0, Math.floor(Number(probeIntervalSec) || 0));
     setSavingLimits(true);
     try {
       await Promise.all([
@@ -188,7 +263,9 @@ export function AdminBackends({
       toast(t("全局调度、限流、巡检与测速参数已保存。"), "ok");
       await onReload();
     } catch (err) {
-      toast(err instanceof Error ? err.message : t("保存失败"), "error");
+      const msg = err instanceof Error ? err.message : t("保存失败");
+      setLimitsSaveError(msg);
+      toast(msg, "error");
     } finally {
       setSavingLimits(false);
     }
@@ -864,8 +941,9 @@ export function AdminBackends({
           className="flex w-full flex-wrap items-center justify-between gap-3 px-5 py-3.5 text-left transition-colors hover:bg-[var(--surface-2)]/35 sm:px-6"
         >
           <div className="min-w-0 space-y-0.5">
-            <div className="text-[13.5px] font-semibold text-[var(--ink)]">
-              {t("全局执行与测速参数")}
+            <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[var(--ink)]">
+              <span>{t("全局执行与测速参数")}</span>
+              {limitsDirty && <Badge tone="warn">{t("未保存变更")}</Badge>}
             </div>
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-[var(--muted)] tabular-nums">
               <span>{t("并发上限 {0}", maxConcurrentTasks)}</span>
@@ -891,6 +969,7 @@ export function AdminBackends({
         {limitsOpen && (
           <form
             onSubmit={saveSpeedAndTask}
+            noValidate
             className="space-y-4 border-t border-[var(--line)] bg-[var(--surface-2)]/20 p-5 sm:p-6"
           >
             <div className="space-y-4">
@@ -901,12 +980,19 @@ export function AdminBackends({
                     type="number"
                     min={1}
                     max={32}
+                    aria-invalid={Boolean(limitsFieldErrors.maxConcurrentTasks)}
                     value={maxConcurrentTasks}
-                    onChange={(e) =>
-                      setMaxConcurrentTasks(Number(e.target.value))
-                    }
+                    onChange={(e) => {
+                      setMaxConcurrentTasks(Number(e.target.value));
+                      if (limitsSaveError) setLimitsSaveError("");
+                    }}
                     className="field-input tabular-nums"
                   />
+                  {limitsFieldErrors.maxConcurrentTasks && (
+                    <span className="block text-[11px] font-normal text-[var(--bad)]">
+                      {limitsFieldErrors.maxConcurrentTasks}
+                    </span>
+                  )}
                 </label>
                 <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                   <span>{t("单次最多选测速后端数")}</span>
@@ -914,10 +1000,19 @@ export function AdminBackends({
                     type="number"
                     min={1}
                     max={20}
+                    aria-invalid={Boolean(limitsFieldErrors.maxBackends)}
                     value={maxBackends}
-                    onChange={(e) => setMaxBackends(Number(e.target.value))}
+                    onChange={(e) => {
+                      setMaxBackends(Number(e.target.value));
+                      if (limitsSaveError) setLimitsSaveError("");
+                    }}
                     className="field-input tabular-nums"
                   />
+                  {limitsFieldErrors.maxBackends && (
+                    <span className="block text-[11px] font-normal text-[var(--bad)]">
+                      {limitsFieldErrors.maxBackends}
+                    </span>
+                  )}
                 </label>
                 <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                   <span>{t("用户每分钟提交上限 (0=不限)")}</span>
@@ -949,10 +1044,19 @@ export function AdminBackends({
                     type="number"
                     min={0}
                     max={3600}
+                    aria-invalid={Boolean(limitsFieldErrors.probeIntervalSec)}
                     value={probeIntervalSec}
-                    onChange={(e) => setProbeIntervalSec(Number(e.target.value))}
+                    onChange={(e) => {
+                      setProbeIntervalSec(Number(e.target.value));
+                      if (limitsSaveError) setLimitsSaveError("");
+                    }}
                     className="field-input tabular-nums"
                   />
+                  {limitsFieldErrors.probeIntervalSec && (
+                    <span className="block text-[11px] font-normal text-[var(--bad)]">
+                      {limitsFieldErrors.probeIntervalSec}
+                    </span>
+                  )}
                 </label>
                 <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                   <span>{t("巡检连续失败离线阈值 (1–5)")}</span>
@@ -960,12 +1064,21 @@ export function AdminBackends({
                     type="number"
                     min={1}
                     max={5}
+                    aria-invalid={Boolean(
+                      limitsFieldErrors.probeFailureThreshold
+                    )}
                     value={probeFailureThreshold}
-                    onChange={(e) =>
-                      setProbeFailureThreshold(Number(e.target.value))
-                    }
+                    onChange={(e) => {
+                      setProbeFailureThreshold(Number(e.target.value));
+                      if (limitsSaveError) setLimitsSaveError("");
+                    }}
                     className="field-input tabular-nums"
                   />
+                  {limitsFieldErrors.probeFailureThreshold && (
+                    <span className="block text-[11px] font-normal text-[var(--bad)]">
+                      {limitsFieldErrors.probeFailureThreshold}
+                    </span>
+                  )}
                 </label>
               </div>
 
@@ -993,17 +1106,36 @@ export function AdminBackends({
               showThreadPresets
             />
 
-            <div className="flex justify-end">
-              <button
-                type="submit"
-                disabled={savingLimits}
-                className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
-              >
-                {savingLimits && (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            {limitsSaveError && (
+              <AlertBanner tone="bad">{limitsSaveError}</AlertBanner>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--line)] pt-4">
+              <span className="text-xs text-[var(--muted)]">
+                {limitsDirty ? t("有未保存的修改") : t("配置已同步")}
+              </span>
+              <div className="flex items-center gap-2">
+                {limitsDirty && (
+                  <button
+                    type="button"
+                    disabled={savingLimits}
+                    onClick={resetGlobalLimits}
+                    className="btn-secondary rounded-lg px-3.5 py-1.5 text-xs font-medium"
+                  >
+                    {t("放弃更改")}
+                  </button>
                 )}
-                {t("保存全局参数")}
-              </button>
+                <button
+                  type="submit"
+                  disabled={savingLimits || !limitsDirty || hasLimitsFieldError}
+                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold"
+                >
+                  {savingLimits && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  )}
+                  {t("保存全局参数")}
+                </button>
+              </div>
             </div>
           </form>
         )}
@@ -1019,7 +1151,7 @@ export function AdminBackends({
             <button
               type="button"
               onClick={() => Promise.all([onReload(), loadEnrollments()])}
-              className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
+              className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               {t("刷新")}
@@ -1027,7 +1159,7 @@ export function AdminBackends({
             <button
               type="button"
               onClick={openAddModal}
-              className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
+              className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold"
             >
               <Plus className="h-4 w-4" />
               {t("添加测速后端")}
@@ -1397,13 +1529,13 @@ export function AdminBackends({
                       )}
                     </div>
 
-                    {/* Row Actions */}
+                    {/* Row Actions: keep Probe / Diagnostics / Edit direct, fold low-frequency actions into DropdownMenu */}
                     <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--line)] pt-2.5 sm:shrink-0 sm:border-t-0 sm:pt-0">
                       <button
                         type="button"
                         disabled={probingId === b.id}
                         onClick={() => probeBackend(b)}
-                        className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium"
+                        className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
                       >
                         {probingId === b.id ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1416,61 +1548,82 @@ export function AdminBackends({
                       <button
                         type="button"
                         onClick={() => setDiagnosticBackend(b)}
-                        className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium"
+                        className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
                       >
                         <Radar className="h-3.5 w-3.5" />
                         {t("高级测试")}
                       </button>
-                      {b.legacy_agent && b.migration && (
+
+                      {b.koipy?.source !== "config" && (
                         <button
                           type="button"
-                          onClick={() => setMigrateBackend(b)}
-                          className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium text-[var(--warn)]"
+                          onClick={() => openEditBackend(b)}
+                          className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
                         >
-                          <ArrowUpCircle className="h-3.5 w-3.5" />
-                          {t("迁移升级")}
+                          <Edit3 className="h-3.5 w-3.5" />
+                          {t("编辑")}
                         </button>
                       )}
 
-                      {b.koipy?.source !== "config" && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => openEditBackend(b)}
-                            className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium"
-                          >
-                            <Edit3 className="h-3.5 w-3.5" />
-                            {t("编辑")}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyId === b.id}
-                            onClick={() => toggleHidden(b)}
-                            className="btn-ghost inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium"
-                          >
-                            {b.hidden ? (
-                              <>
-                                <Eye className="h-3.5 w-3.5" />
-                                {t("取消隐藏")}
-                              </>
+                      {(() => {
+                        const overflowItems: DropdownMenuItem[] = [];
+                        if (b.legacy_agent && b.migration) {
+                          overflowItems.push({
+                            id: "migrate",
+                            label: t("迁移升级"),
+                            icon: (
+                              <ArrowUpCircle className="h-3.5 w-3.5 text-[var(--warn)]" />
+                            ),
+                            onSelect: () => setMigrateBackend(b),
+                          });
+                        }
+                        if (
+                          b.koipy?.mode === "reverse" &&
+                          b.koipy.reverse_url
+                        ) {
+                          overflowItems.push({
+                            id: "copy-reverse-url",
+                            label: t("复制反向回连地址"),
+                            icon: <Copy className="h-3.5 w-3.5" />,
+                            onSelect: async () => {
+                              await copyText(b.koipy!.reverse_url!);
+                              toast(t("已复制反向回连地址。"), "ok");
+                            },
+                          });
+                        }
+                        if (b.koipy?.source !== "config") {
+                          overflowItems.push({
+                            id: "toggle-hidden",
+                            label: b.hidden ? t("取消隐藏") : t("隐藏"),
+                            icon: b.hidden ? (
+                              <Eye className="h-3.5 w-3.5" />
                             ) : (
-                              <>
-                                <EyeOff className="h-3.5 w-3.5" />
-                                {t("隐藏")}
-                              </>
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyId === b.id}
-                            onClick={() => deleteBackend(b)}
-                            className="btn-ghost rounded-xl p-1.5 text-[var(--muted)] hover:text-[var(--bad)]"
-                            title={t("删除")}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </>
-                      )}
+                              <EyeOff className="h-3.5 w-3.5" />
+                            ),
+                            disabled: busyId === b.id,
+                            onSelect: () => void toggleHidden(b),
+                          });
+                          overflowItems.push({
+                            id: "delete",
+                            label: t("删除"),
+                            icon: <Trash2 className="h-3.5 w-3.5" />,
+                            tone: "danger",
+                            dividerBefore: true,
+                            disabled: busyId === b.id,
+                            onSelect: () => void deleteBackend(b),
+                          });
+                        }
+                        if (overflowItems.length === 0) return null;
+                        return (
+                          <DropdownMenu
+                            ariaLabel={t("更多操作")}
+                            items={overflowItems}
+                            minWidth={172}
+                            triggerClassName="btn-ghost inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--ink)]"
+                            trigger={<MoreHorizontal className="h-4 w-4" />}
+                          />
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>
@@ -1492,7 +1645,7 @@ export function AdminBackends({
                     type="button"
                     disabled={pagedBackends.page === 0}
                     onClick={() => setListPage(pagedBackends.page - 1)}
-                    className="btn-secondary inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium"
+                    className="btn-secondary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
                   >
                     <ChevronLeft className="h-3.5 w-3.5" />
                     {t("上一页")}
@@ -1504,7 +1657,7 @@ export function AdminBackends({
                     type="button"
                     disabled={pagedBackends.page + 1 >= pagedBackends.totalPages}
                     onClick={() => setListPage(pagedBackends.page + 1)}
-                    className="btn-secondary inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium"
+                    className="btn-secondary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
                   >
                     {t("下一页")}
                     <ChevronRight className="h-3.5 w-3.5" />
@@ -1541,7 +1694,7 @@ export function AdminBackends({
                   <button
                     type="button"
                     onClick={() => revokeEnrollment(enr)}
-                    className="btn-secondary whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium text-[var(--bad)]"
+                    className="btn-secondary whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium text-[var(--bad)]"
                   >
                     {t("撤销")}
                   </button>

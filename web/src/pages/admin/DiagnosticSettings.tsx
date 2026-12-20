@@ -408,7 +408,7 @@ export function DiagnosticSettings({
       onClose={() => !saving && close()}
       title={
         <span className="inline-flex flex-wrap items-center gap-2">
-          <span className="flex h-7 w-7 items-center justify-center rounded-xl bg-[var(--brand-soft)] text-[var(--brand)]">
+          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--brand-soft)] text-[var(--brand)]">
             <Radar className="h-4 w-4" />
           </span>
           <span>{t("高级测试")}</span>
@@ -430,7 +430,7 @@ export function DiagnosticSettings({
               <button
                 type="button"
                 disabled={saving}
-                className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
+                className="btn-secondary rounded-lg px-4 py-2 text-xs font-medium"
                 onClick={close}
               >
                 {t("取消")}
@@ -439,7 +439,7 @@ export function DiagnosticSettings({
                 type="button"
                 disabled={saving}
                 onClick={() => void handleSave()}
-                className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+                className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
               >
                 {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {saving ? t("保存中…") : t("保存")}
@@ -467,7 +467,7 @@ export function DiagnosticSettings({
               !settings ? (
                 <button
                   type="button"
-                  className="btn-secondary inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium"
+                  className="btn-secondary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
                   onClick={() => setRetry((n) => n + 1)}
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
@@ -485,7 +485,7 @@ export function DiagnosticSettings({
         <form onSubmit={handleSave} className="space-y-5 text-xs leading-relaxed">
           <fieldset className="min-w-0 space-y-5" disabled={saving}>
             {/* Master Enable Switch */}
-            <div className="diag-canvas rounded-2xl p-4">
+            <div className="diag-canvas rounded-xl p-4">
               <Toggle
                 label={t("启用此后端的高级测试")}
                 checked={policy.enabled}
@@ -506,7 +506,7 @@ export function DiagnosticSettings({
             </div>
 
             {/* Section 01: Backend Capability Health Check */}
-            <section className="diag-card space-y-3 rounded-2xl p-4 sm:p-5">
+            <section className="diag-card space-y-3 rounded-xl p-4 sm:p-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <span className="step-pill">01</span>
@@ -592,7 +592,7 @@ export function DiagnosticSettings({
                 {/* Section 02: Authorized Node Entry IPs */}
                 <section
                   ref={entriesSectionRef}
-                  className="diag-card space-y-3.5 rounded-2xl p-4 sm:p-5"
+                  className="diag-card space-y-3.5 rounded-xl p-4 sm:p-5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
@@ -653,7 +653,7 @@ export function DiagnosticSettings({
                           type="button"
                           disabled={!entryInput.trim()}
                           onClick={() => commitEntryInput()}
-                          className="btn-secondary inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium"
+                          className="btn-secondary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
                         >
                           <Plus className="h-3.5 w-3.5" />
                           {t("解析并添加")}
@@ -662,7 +662,7 @@ export function DiagnosticSettings({
                           <button
                             type="button"
                             onClick={clearInvalidEntries}
-                            className="btn-ghost inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium text-[var(--bad)]"
+                            className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--bad)]"
                           >
                             <X className="h-3.5 w-3.5" />
                             {t("清理无效项 ({0})", parsedEntries.invalid.length)}
@@ -673,7 +673,7 @@ export function DiagnosticSettings({
                         <button
                           type="button"
                           onClick={() => setEntryTokens([])}
-                          className="btn-ghost inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--bad)]"
+                          className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--bad)]"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                           {t("清空已添加")}
@@ -780,7 +780,7 @@ export function DiagnosticSettings({
                 {/* Section 03: Protocol & Resource Guardrails */}
                 <section
                   ref={limitsSectionRef}
-                  className="diag-card space-y-4 rounded-2xl p-4 sm:p-5"
+                  className="diag-card space-y-4 rounded-xl p-4 sm:p-5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
@@ -882,6 +882,7 @@ export function DiagnosticSettings({
                         min={1}
                         max={65535}
                         required
+                        aria-invalid={Boolean(fieldErrors.port)}
                         value={policy.port || ""}
                         onChange={(e) =>
                           update({ port: Number(e.target.value) })
@@ -912,15 +913,12 @@ export function DiagnosticSettings({
                           min={min}
                           max={max}
                           required
+                          aria-invalid={Boolean(fieldErrors[key])}
                           value={policy[key] || ""}
                           onChange={(e) =>
                             update({ [key]: Number(e.target.value) })
                           }
-                          className={`field-input font-mono tabular-nums ${
-                            fieldErrors[key]
-                              ? "border-[var(--bad)] ring-1 ring-[var(--bad-line)]"
-                              : ""
-                          }`}
+                          className="field-input font-mono tabular-nums"
                         />
                         {fieldErrors[key] && (
                           <span className="block text-[10.5px] text-[var(--bad)]">
@@ -975,7 +973,7 @@ export function DiagnosticSettings({
                 {/* Section 04: Exit Probe Agent & Destination Binding */}
                 <section
                   ref={probeSectionRef}
-                  className="diag-card space-y-3.5 rounded-2xl p-4 sm:p-5"
+                  className="diag-card space-y-3.5 rounded-xl p-4 sm:p-5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
@@ -1068,6 +1066,7 @@ export function DiagnosticSettings({
                             </span>
                             <input
                               type="text"
+                              aria-invalid={Boolean(fieldErrors.exit_address)}
                               value={policy.exit_address || ""}
                               onChange={(e) =>
                                 update({ exit_address: e.target.value })
@@ -1092,6 +1091,7 @@ export function DiagnosticSettings({
                             </span>
                             <input
                               type="text"
+                              aria-invalid={Boolean(fieldErrors.target)}
                               value={policy.target || ""}
                               onChange={(e) =>
                                 update({ target: e.target.value })

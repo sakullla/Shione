@@ -120,7 +120,7 @@ export function AccountPresetsSection({
             <button
               type="button"
               onClick={openCreatePreset}
-              className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
+              className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold"
             >
               <Plus className="h-3.5 w-3.5" />
               {t("新建预设")}
@@ -143,7 +143,7 @@ export function AccountPresetsSection({
                     <button
                       type="button"
                       onClick={openCreatePreset}
-                      className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+                      className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
                     >
                       <Plus className="h-3.5 w-3.5" />
                       {t("新建预设")}
@@ -151,7 +151,7 @@ export function AccountPresetsSection({
                   )}
                   <a
                     href="#home"
-                    className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
+                    className="btn-secondary rounded-lg px-4 py-2 text-xs font-medium"
                   >
                     {t("前往测速工作台")}
                   </a>
@@ -219,7 +219,7 @@ export function AccountPresetsSection({
                             {ruleItems.slice(0, 5).map((id) => (
                               <span
                                 key={id}
-                                className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/70 px-2 py-0.5 text-[var(--ink-2)]"
+                                className="rounded-md border border-[var(--line)] bg-[var(--surface-2)]/70 px-2 py-0.5 text-[var(--ink-2)]"
                               >
                                 {itemsById.get(id)?.label || id}
                               </span>
@@ -242,7 +242,7 @@ export function AccountPresetsSection({
                             onClick={() =>
                               setExpandedRuleId(expanded ? "" : r.id)
                             }
-                            className="btn-ghost inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                            className="btn-ghost inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
                           >
                             <Eye className="h-3.5 w-3.5" />
                             {expanded ? t("收起") : t("详情")}
@@ -252,7 +252,7 @@ export function AccountPresetsSection({
                             onClick={() =>
                               navigateTo(`rule/${encodeURIComponent(r.id)}`)
                             }
-                            className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium"
+                            className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium"
                           >
                             <Play className="h-3.5 w-3.5" />
                             {t("使用预设")}
@@ -262,7 +262,7 @@ export function AccountPresetsSection({
                               <button
                                 type="button"
                                 onClick={() => openEditPreset(r)}
-                                className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium"
+                                className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
                               >
                                 <Edit3 className="h-3.5 w-3.5" />
                                 {t("编辑")}
@@ -270,7 +270,7 @@ export function AccountPresetsSection({
                               <button
                                 type="button"
                                 onClick={() => deleteRule(r)}
-                                className="btn-ghost rounded-xl p-1.5 text-[var(--muted)] hover:text-[var(--bad)]"
+                                className="btn-ghost rounded-lg p-1.5 text-[var(--muted)] hover:text-[var(--bad)]"
                                 aria-label={t("删除")}
                               >
                                 <Trash2 className="h-4 w-4" />
@@ -281,7 +281,7 @@ export function AccountPresetsSection({
                       </div>
 
                       {expanded && (
-                        <div className="mt-3.5 grid grid-cols-1 gap-3.5 rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-4 text-xs sm:grid-cols-2 lg:grid-cols-3">
+                        <div className="mt-3.5 grid grid-cols-1 gap-3.5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-4 text-xs sm:grid-cols-2 lg:grid-cols-3">
                           <div className="space-y-1.5">
                             <div className="text-[11px] font-semibold text-[var(--muted)]">
                               {t("全部检测项")} ({ruleItems.length})
@@ -291,7 +291,7 @@ export function AccountPresetsSection({
                                 ruleItems.map((id) => (
                                   <span
                                     key={id}
-                                    className="rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2 py-0.5 text-[11px] text-[var(--ink-2)]"
+                                    className="rounded-md border border-[var(--line)] bg-[var(--surface)] px-2 py-0.5 text-[11px] text-[var(--ink-2)]"
                                   >
                                     {itemsById.get(id)?.label || id}
                                   </span>

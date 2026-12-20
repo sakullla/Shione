@@ -46,7 +46,7 @@ function QuotaProgressRow({
           <span className="text-[var(--muted)]">/ {limitText}</span>
           {!m.unlimited && (
             <span
-              className={`rounded-full px-1.5 py-px text-[10px] font-semibold ${
+              className={`rounded-md px-1.5 py-px text-[11px] font-semibold ${
                 m.tone === "bad"
                   ? "bg-[var(--bad-soft)] text-[var(--bad)]"
                   : m.tone === "warn"
@@ -179,21 +179,21 @@ export function AccountUsageTab({
               <Card key={i}>
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--surface-2)]">
+                    <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--surface-2)]">
                       {item.icon}
                     </span>
                     <span className="text-xs font-semibold text-[var(--ink-2)]">
                       {item.label}
                     </span>
                   </div>
-                  <span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--muted)] tabular-nums">
+                  <span className="rounded-md bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[11px] text-[var(--muted)] tabular-nums">
                     {usage.period}
                   </span>
                 </div>
 
                 <div className="mt-4 flex items-baseline justify-between gap-2 tabular-nums">
                   <div className="flex min-w-0 items-baseline gap-1.5">
-                    <span className="truncate text-2xl font-bold tracking-tight text-[var(--ink)]">
+                    <span className="truncate text-2xl font-semibold tracking-tight text-[var(--ink)]">
                       {item.used}
                     </span>
                     <span className="shrink-0 text-xs text-[var(--muted)]">
@@ -209,7 +209,7 @@ export function AccountUsageTab({
                   )}
                 </div>
 
-                <div className="mt-3.5 h-2 overflow-hidden rounded-full bg-[var(--surface-2)]">
+                <div className="mt-3.5 h-1.5 overflow-hidden rounded-full bg-[var(--surface-2)]">
                   {m.unlimited ? (
                     <div className="h-full w-full bg-[var(--surface-3)]/50" />
                   ) : (
@@ -224,8 +224,9 @@ export function AccountUsageTab({
                 </div>
 
                 {item.reservedText && (
-                  <div className="mt-2 text-[11px] tabular-nums text-[var(--muted)]">
-                    {item.reservedText}
+                  <div className="mt-2.5 flex items-center gap-1.5 text-xs tabular-nums text-[var(--muted)]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--info)]" aria-hidden="true" />
+                    <span>{item.reservedText}</span>
                   </div>
                 )}
               </Card>
@@ -248,7 +249,7 @@ export function AccountUsageTab({
               {usage.backends!.map((b) => (
                 <div
                   key={b.id}
-                  className="rounded-xl bg-[var(--surface-2)]/40 p-4"
+                  className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-4"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="min-w-0 break-words text-sm font-semibold text-[var(--ink)]">
@@ -261,7 +262,7 @@ export function AccountUsageTab({
                           setQuotaModal(b);
                           setQuotaDraft({ ...b.scope_limits });
                         }}
-                        className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1 text-xs font-medium"
+                        className="btn-secondary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium"
                       >
                         <SlidersHorizontal className="h-3 w-3" />
                         {t("调整额度")}
@@ -315,7 +316,7 @@ export function AccountUsageTab({
             <button
               type="button"
               onClick={() => setQuotaModal(null)}
-              className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
+              className="btn-secondary rounded-lg px-4 py-2 text-xs font-medium"
             >
               {t("取消")}
             </button>
@@ -323,7 +324,7 @@ export function AccountUsageTab({
               type="submit"
               form="quota-edit-form"
               disabled={savingQuota}
-              className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+              className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
             >
               {savingQuota && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {t("保存后端额度")}

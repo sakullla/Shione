@@ -219,22 +219,24 @@ export function AdminOverview({
           {checklist.map((item) => (
             <div
               key={item.id}
-              className="flex flex-col justify-between gap-3 px-5 py-3.5 sm:flex-row sm:items-center sm:px-6"
+              className="flex flex-col justify-between gap-3 px-4 py-3.5 transition-colors hover:bg-[var(--surface-2)]/30 sm:flex-row sm:items-center sm:px-5"
             >
               <div className="flex min-w-0 flex-1 items-start gap-3">
                 <span
-                  className={`mt-0.5 shrink-0 ${
-                    item.ok ? "text-[var(--ok)]" : "text-[var(--warn)]"
+                  className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md ${
+                    item.ok
+                      ? "bg-[var(--ok-soft)] text-[var(--ok)]"
+                      : "bg-[var(--warn-soft)] text-[var(--warn)]"
                   }`}
                 >
                   {item.ok ? (
-                    <CheckCircle2 className="h-4 w-4" />
+                    <CheckCircle2 className="h-3.5 w-3.5" />
                   ) : (
-                    <CircleAlert className="h-4 w-4" />
+                    <CircleAlert className="h-3.5 w-3.5" />
                   )}
                 </span>
                 <div className="min-w-0 flex-1">
-                  <div className="text-[13.5px] font-semibold text-[var(--ink)]">
+                  <div className="text-sm font-medium text-[var(--ink)]">
                     {item.title}
                   </div>
                   <p className="mt-0.5 break-words text-xs leading-relaxed text-[var(--muted)]">
@@ -246,7 +248,7 @@ export function AdminOverview({
                 <button
                   type="button"
                   onClick={() => navigateTo(item.target)}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
                 >
                   {item.actionLabel}
                   <ArrowRight className="h-3.5 w-3.5" />
@@ -265,7 +267,7 @@ export function AdminOverview({
             <button
               type="button"
               onClick={() => navigateTo("admin/members/retention")}
-              className="btn-ghost inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-medium text-[var(--brand-ink)]"
+              className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--brand-ink)]"
             >
               {t("调整策略")}
               <ArrowRight className="h-3 w-3" />

@@ -58,12 +58,14 @@ export function AccountPresetModal({
   const [presetItemSearch, setPresetItemSearch] = useState("");
   const [presetAdvOpen, setPresetAdvOpen] = useState(initialAdvOpen);
   const [savingPreset, setSavingPreset] = useState(false);
+  const [saveError, setSaveError] = useState("");
 
   // Sync advanced section state when modal opens for a different rule
   React.useEffect(() => {
     if (open) {
       setPresetItemSearch("");
       setPresetAdvOpen(initialAdvOpen);
+      setSaveError("");
     }
   }, [open, initialAdvOpen, presetForm.id]);
 
@@ -253,6 +255,7 @@ export function AccountPresetModal({
           : undefined,
     };
 
+    setSaveError("");
     setSavingPreset(true);
     try {
       const isEdit = Boolean(presetForm.id);
@@ -269,7 +272,9 @@ export function AccountPresetModal({
       onClose();
       await onSaved();
     } catch (err) {
-      toast(err instanceof Error ? err.message : t("保存预设失败"), "error");
+      const msg = err instanceof Error ? err.message : t("保存预设失败");
+      setSaveError(msg);
+      toast(msg, "error");
     } finally {
       setSavingPreset(false);
     }
@@ -287,7 +292,7 @@ export function AccountPresetModal({
           <button
             type="button"
             onClick={onClose}
-            className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
+            className="btn-secondary rounded-lg px-4 py-2 text-xs font-medium"
           >
             {t("取消")}
           </button>
@@ -302,7 +307,7 @@ export function AccountPresetModal({
               Boolean(presetIncludeRegexErr) ||
               Boolean(presetExcludeRegexErr)
             }
-            className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+            className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
           >
             {savingPreset && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             {presetForm.id ? t("保存修改") : t("创建预设")}
@@ -315,6 +320,14 @@ export function AccountPresetModal({
         onSubmit={savePreset}
         className="space-y-5"
       >
+        {saveError && (
+          <div
+            role="alert"
+            className="rounded-lg border border-[var(--bad-line)] bg-[var(--bad-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--bad)]"
+          >
+            {saveError}
+          </div>
+        )}
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
           <label className="space-y-1.5 text-xs font-medium text-[var(--ink-2)]">
             <span>{t("预设名称")}</span>
@@ -383,7 +396,7 @@ export function AccountPresetModal({
           </div>
 
           {catalog ? (
-            <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-3.5">
+            <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-3.5">
               <div className="mb-3">
                 <SearchInput
                   size="sm"
@@ -408,7 +421,7 @@ export function AccountPresetModal({
                             aria-pressed={checked}
                             disabled={!item.enabled && !checked}
                             onClick={() => togglePresetItem(item)}
-                            className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-xs font-medium transition-all ${
+                            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                               checked
                                 ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
                                 : item.enabled
@@ -470,7 +483,7 @@ export function AccountPresetModal({
         )}
 
         {/* Collapsible Filter & Params */}
-        <div className="overflow-hidden rounded-2xl border border-[var(--line)]">
+        <div className="overflow-hidden rounded-xl border border-[var(--line)]">
           <button
             type="button"
             onClick={() => setPresetAdvOpen((v) => !v)}

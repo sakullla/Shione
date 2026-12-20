@@ -38,6 +38,7 @@ export function AdminGroupsTab({
   const [modalOpen, setModalOpen] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
   const [modalSaving, setModalSaving] = useState(false);
+  const [modalError, setModalError] = useState("");
   const [groupForm, setGroupForm] = useState<GroupAllocation>({
     id: "",
     name: "",
@@ -104,11 +105,19 @@ export function AdminGroupsTab({
     });
   }, [backends, groupForm.backends, editingGroup]);
 
+  const groupIdInvalid =
+    !isEdit &&
+    groupForm.id.trim().length > 0 &&
+    !/^-[1-9]\d{0,18}$/.test(groupForm.id.trim());
+
   async function saveGroupAllocation(e: React.FormEvent) {
     e.preventDefault();
+    setModalError("");
     const idTrimmed = groupForm.id.trim();
     if (!isEdit && !/^-[1-9]\d{0,18}$/.test(idTrimmed)) {
-      toast(t("Telegram 群 ID 必须为负整数（例如 -1001234567890）。"), "error");
+      const msg = t("Telegram 群 ID 必须为负整数（例如 -1001234567890）。");
+      setModalError(msg);
+      toast(msg, "error");
       return;
     }
 
@@ -134,7 +143,9 @@ export function AdminGroupsTab({
       toast(t("群资源分配已保存。"), "ok");
       await Promise.all([loadGroups(), refreshGroups()]);
     } catch (err) {
-      toast(err instanceof Error ? err.message : t("保存群分配失败"), "error");
+      const msg = err instanceof Error ? err.message : t("保存群分配失败");
+      setModalError(msg);
+      toast(msg, "error");
     } finally {
       setModalSaving(false);
     }
@@ -157,6 +168,7 @@ export function AdminGroupsTab({
             type="button"
             onClick={() => {
               setIsEdit(false);
+              setModalError("");
               setGroupForm({
                 id: "",
                 name: "",
@@ -167,7 +179,7 @@ export function AdminGroupsTab({
               });
               setModalOpen(true);
             }}
-            className="btn-primary inline-flex items-center gap-1 rounded-xl px-3.5 py-2 text-xs font-semibold"
+            className="btn-primary inline-flex items-center gap-1 rounded-lg px-3.5 py-1.5 text-xs font-semibold"
           >
             <Plus className="h-3.5 w-3.5" />
             {t("分配群空间")}
@@ -276,7 +288,7 @@ export function AdminGroupsTab({
                     <button
                       type="button"
                       onClick={() => openGroupSpaceManage(g.id)}
-                      className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium text-[var(--brand-ink)]"
+                      className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium text-[var(--brand-ink)]"
                     >
                       <SlidersHorizontal className="h-3.5 w-3.5" />
                       {t("群空间管理")}
@@ -286,6 +298,7 @@ export function AdminGroupsTab({
                       type="button"
                       onClick={() => {
                         setIsEdit(true);
+                        setModalError("");
                         setGroupForm({
                           id: g.id,
                           name: g.name,
@@ -296,7 +309,7 @@ export function AdminGroupsTab({
                         });
                         setModalOpen(true);
                       }}
-                      className="btn-secondary whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-medium"
+                      className="btn-secondary whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium"
                     >
                       {t("编辑分配")}
                     </button>
@@ -318,15 +331,15 @@ export function AdminGroupsTab({
             <button
               type="button"
               onClick={() => setModalOpen(false)}
-              className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
+              className="btn-secondary rounded-lg px-4 py-2 text-xs font-medium"
             >
               {t("取消")}
             </button>
             <button
               type="submit"
               form="group-alloc-form"
-              disabled={modalSaving}
-              className="btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
+              disabled={modalSaving || groupIdInvalid}
+              className="btn-primary rounded-lg px-4 py-2 text-xs font-semibold"
             >
               {t("保存分配")}
             </button>
@@ -338,6 +351,14 @@ export function AdminGroupsTab({
           onSubmit={saveGroupAllocation}
           className="space-y-4"
         >
+          {modalError && (
+            <p
+              role="alert"
+              className="rounded-lg border border-[var(--bad-line)] bg-[var(--bad-soft)] px-3 py-2 text-xs font-medium text-[var(--bad)]"
+            >
+              {modalError}
+            </p>
+          )}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
               <span>{t("Telegram 群 ID（负数）")}</span>
@@ -345,13 +366,20 @@ export function AdminGroupsTab({
                 type="text"
                 required
                 disabled={isEdit}
+                aria-invalid={groupIdInvalid}
                 value={groupForm.id}
-                onChange={(e) =>
-                  setGroupForm((p) => ({ ...p, id: e.target.value }))
-                }
+                onChange={(e) => {
+                  setGroupForm((p) => ({ ...p, id: e.target.value }));
+                  if (modalError) setModalError("");
+                }}
                 placeholder="-1001234567890"
                 className="field-input font-mono"
               />
+              {groupIdInvalid && (
+                <span className="block text-[11px] font-normal text-[var(--bad)]">
+                  {t("Telegram 群 ID 必须为负整数（例如 -1001234567890）。")}
+                </span>
+              )}
             </label>
             <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
               <span>{t("群名称")}</span>

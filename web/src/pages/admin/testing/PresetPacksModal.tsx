@@ -53,7 +53,7 @@ export function PresetPacksModal({
             type="button"
             disabled={applyingPack === "all"}
             onClick={() => onApplyPack("all")}
-            className="btn-secondary mr-auto inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium"
+            className="btn-secondary mr-auto inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium"
           >
             {applyingPack === "all" && (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -63,7 +63,7 @@ export function PresetPacksModal({
           <button
             type="button"
             onClick={onClose}
-            className="btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
+            className="btn-primary rounded-lg px-4 py-2 text-xs font-semibold"
           >
             {t("关闭")}
           </button>
@@ -95,7 +95,7 @@ export function PresetPacksModal({
               return (
                 <div
                   key={pack.id}
-                  className="flex flex-col justify-between rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-4 shadow-[var(--shadow-xs)] transition-colors hover:border-[var(--line-strong)]"
+                  className="flex flex-col justify-between rounded-xl border border-[var(--line)] bg-[var(--surface)] p-4 transition-colors hover:border-[var(--line-strong)]"
                 >
                   <div>
                     <div className="flex items-start justify-between gap-2">
@@ -184,7 +184,7 @@ export function PresetPacksModal({
                     type="button"
                     disabled={applyingPack === pack.id || allImported}
                     onClick={() => onApplyPack(pack.id)}
-                    className={`mt-3.5 inline-flex w-full items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-medium ${
+                    className={`mt-3.5 inline-flex w-full items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium ${
                       allImported
                         ? "border border-[var(--line)] bg-[var(--surface-2)]/50 text-[var(--muted)] cursor-default"
                         : "btn-secondary"

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Clock,
   Database,
@@ -14,6 +14,7 @@ import { useToast } from "@/context/ToastContext";
 import { apiPost, apiPut } from "@/lib/api";
 import { formatDateTime, retentionLabel } from "@/lib/format";
 import {
+  AlertBanner,
   Badge,
   Card,
   MetricStat,
@@ -131,6 +132,7 @@ export function AdminReportRetentionTab({
     )
   );
   const [savingReport, setSavingReport] = useState(false);
+  const [reportSaveError, setReportSaveError] = useState("");
 
   const [retDays, setRetDays] = useState<number>(settings.retention?.days ?? 7);
   const [customDays, setCustomDays] = useState<string>(
@@ -138,25 +140,59 @@ export function AdminReportRetentionTab({
       ? String(settings.retention.days)
       : "14"
   );
+  const [customDaysError, setCustomDaysError] = useState("");
+  const [retError, setRetError] = useState("");
   const [retSaving, setRetSaving] = useState(false);
   const [purging, setPurging] = useState(false);
 
-  useEffect(() => {
-    setReportPrefs({ ...(settings.report_defaults || {}) });
-    setLatencyThresholdsText(
-      (settings.report_defaults?.latency_thresholds || []).join(", ")
-    );
-    setSpeedThresholdsText(
+  const savedReportLatencyText = useMemo(
+    () => (settings.report_defaults?.latency_thresholds || []).join(", "),
+    [settings.report_defaults?.latency_thresholds]
+  );
+  const savedReportSpeedText = useMemo(
+    () =>
       formatSpeedThresholdsForUnit(
         settings.report_defaults?.speed_thresholds,
         normalizeSpeedUnit(settings.report_defaults?.speed_unit)
-      )
-    );
+      ),
+    [
+      settings.report_defaults?.speed_thresholds,
+      settings.report_defaults?.speed_unit,
+    ]
+  );
+
+  const resetReportDefaults = useCallback(() => {
+    setReportPrefs({ ...(settings.report_defaults || {}) });
+    setLatencyThresholdsText(savedReportLatencyText);
+    setSpeedThresholdsText(savedReportSpeedText);
+    setReportSaveError("");
+  }, [settings.report_defaults, savedReportLatencyText, savedReportSpeedText]);
+
+  useEffect(() => {
+    resetReportDefaults();
     setRetDays(settings.retention?.days ?? 7);
     if (settings.retention?.days && settings.retention.days > 0) {
       setCustomDays(String(settings.retention.days));
     }
-  }, [settings]);
+    setCustomDaysError("");
+    setRetError("");
+  }, [settings, resetReportDefaults]);
+
+  const reportDirty = useMemo(
+    () =>
+      JSON.stringify(reportPrefs) !==
+        JSON.stringify(settings.report_defaults || {}) ||
+      latencyThresholdsText.trim() !== savedReportLatencyText.trim() ||
+      speedThresholdsText.trim() !== savedReportSpeedText.trim(),
+    [
+      reportPrefs,
+      settings.report_defaults,
+      latencyThresholdsText,
+      savedReportLatencyText,
+      speedThresholdsText,
+      savedReportSpeedText,
+    ]
+  );
 
   useEffect(() => {
     if (focusRetention && retentionRef.current) {
@@ -196,12 +232,17 @@ export function AdminReportRetentionTab({
 
   async function saveReportDefaults(e: React.FormEvent) {
     e.preventDefault();
+    setReportSaveError("");
     if (parsedLatency.error) {
-      toast(`${t("延迟分段阈值")}：${parsedLatency.error}`, "error");
+      const msg = `${t("延迟分段阈值")}：${parsedLatency.error}`;
+      setReportSaveError(msg);
+      toast(msg, "error");
       return;
     }
     if (parsedSpeedDisplay.error) {
-      toast(`${t("速度分段阈值")}：${parsedSpeedDisplay.error}`, "error");
+      const msg = `${t("速度分段阈值")}：${parsedSpeedDisplay.error}`;
+      setReportSaveError(msg);
+      toast(msg, "error");
       return;
     }
     setSavingReport(true);
@@ -229,10 +270,10 @@ export function AdminReportRetentionTab({
       toast(t("默认报告外观已保存。"), "ok");
       await onReload();
     } catch (err) {
-      toast(
-        err instanceof Error ? err.message : t("保存默认外观失败"),
-        "error"
-      );
+      const msg =
+        err instanceof Error ? err.message : t("保存默认外观失败");
+      setReportSaveError(msg);
+      toast(msg, "error");
     } finally {
       setSavingReport(false);
     }
@@ -278,6 +319,7 @@ export function AdminReportRetentionTab({
       if (!ok) return;
     }
 
+    setRetError("");
     setRetSaving(true);
     try {
       const res = await apiPut<{ purged?: number }>(
@@ -293,7 +335,9 @@ export function AdminReportRetentionTab({
       );
       await Promise.all([onReload(), refreshSystem()]);
     } catch (e) {
-      toast(e instanceof Error ? e.message : t("保存留存策略失败"), "error");
+      const msg = e instanceof Error ? e.message : t("保存留存策略失败");
+      setRetError(msg);
+      toast(msg, "error");
     } finally {
       setRetSaving(false);
     }
@@ -309,6 +353,7 @@ export function AdminReportRetentionTab({
       danger: all,
     });
     if (!ok) return;
+    setRetError("");
     setPurging(true);
     try {
       const res = await apiPost<{ purged?: number }>(
@@ -318,7 +363,9 @@ export function AdminReportRetentionTab({
       toast(t("已清理 {0} 条记录。", res.purged ?? 0), "ok");
       await onReload();
     } catch (e) {
-      toast(e instanceof Error ? e.message : t("清理失败"), "error");
+      const msg = e instanceof Error ? e.message : t("清理失败");
+      setRetError(msg);
+      toast(msg, "error");
     } finally {
       setPurging(false);
     }
@@ -339,6 +386,9 @@ export function AdminReportRetentionTab({
         subtitle={t(
           "对全实例新生成的报告生效，用户个人偏好与 URL 参数优先级更高。"
         )}
+        actions={
+          reportDirty ? <Badge tone="warn">{t("未保存变更")}</Badge> : undefined
+        }
       >
         <form onSubmit={saveReportDefaults} className="space-y-4">
           <div className="space-y-1.5 text-xs font-medium text-[var(--ink-2)]">
@@ -495,7 +545,7 @@ export function AdminReportRetentionTab({
           />
 
           {/* Diagonal Watermark & Color Grading Settings */}
-          <div className="space-y-4 rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-4">
+          <div className="space-y-4 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-4">
             <div className="space-y-3">
               <Toggle
                 checked={Boolean(reportPrefs.watermark_enabled)}
@@ -614,15 +664,41 @@ export function AdminReportRetentionTab({
             />
           </div>
 
-          <div>
-            <button
-              type="submit"
-              disabled={savingReport}
-              className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
-            >
-              {savingReport && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              {t("保存默认外观")}
-            </button>
+          {reportSaveError && (
+            <AlertBanner tone="bad">{reportSaveError}</AlertBanner>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--line)] pt-4">
+            <span className="text-xs text-[var(--muted)]">
+              {reportDirty ? t("有未保存的修改") : t("配置已同步")}
+            </span>
+            <div className="flex items-center gap-2">
+              {reportDirty && (
+                <button
+                  type="button"
+                  disabled={savingReport}
+                  onClick={resetReportDefaults}
+                  className="btn-secondary rounded-lg px-3.5 py-1.5 text-xs font-medium"
+                >
+                  {t("放弃更改")}
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={
+                  savingReport ||
+                  !reportDirty ||
+                  Boolean(parsedLatency.error) ||
+                  Boolean(parsedSpeedDisplay.error)
+                }
+                className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold"
+              >
+                {savingReport && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                )}
+                {t("保存默认外观")}
+              </button>
+            </div>
           </div>
         </form>
       </Card>
@@ -684,6 +760,12 @@ export function AdminReportRetentionTab({
             retention?.stored_tasks ?? 0
           )}
         >
+          {retError && (
+            <div className="mb-4">
+              <AlertBanner tone="bad">{retError}</AlertBanner>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {RETENTION_TILES.map((tile) => {
               const active = retDays === tile.days;
@@ -693,9 +775,9 @@ export function AdminReportRetentionTab({
                   type="button"
                   disabled={retSaving}
                   onClick={() => saveRetention(tile.days)}
-                  className={`rounded-2xl border p-4 text-left transition-all ${
+                  className={`rounded-xl border p-4 text-left transition-colors ${
                     active
-                      ? "border-[var(--brand)] bg-[var(--brand-soft)]/75 shadow-[var(--shadow-xs)] ring-1 ring-inset ring-[var(--brand-line)]"
+                      ? "border-[var(--brand)] bg-[var(--brand-soft)]/75"
                       : tile.days === 0
                         ? "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--bad-line)]"
                         : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)]"
@@ -717,38 +799,54 @@ export function AdminReportRetentionTab({
             })}
           </div>
 
-          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[var(--line)] pt-4 text-xs">
-            <span className="font-medium text-[var(--ink-2)]">
-              {t("自定义保留天数（1–3650）")}：
-            </span>
-            <input
-              type="number"
-              min={1}
-              max={3650}
-              value={customDays}
-              onChange={(e) => setCustomDays(e.target.value)}
-              className="field-input w-28 py-1.5 text-xs tabular-nums"
-            />
-            <button
-              type="button"
-              disabled={retSaving}
-              onClick={() => {
-                const trimmed = customDays.trim();
-                if (!trimmed || !/^\d+$/.test(trimmed)) {
-                  toast(t("自定义保留天数需为 1–3650 之间的整数。"), "error");
-                  return;
-                }
-                const days = Number(trimmed);
-                if (!Number.isInteger(days) || days < 1 || days > 3650) {
-                  toast(t("自定义保留天数需为 1–3650 之间的整数。"), "error");
-                  return;
-                }
-                saveRetention(days);
-              }}
-              className="btn-secondary rounded-xl px-3 py-1.5 text-xs font-medium"
-            >
-              {t("应用天数")}
-            </button>
+          <div className="mt-4 space-y-2 border-t border-[var(--line)] pt-4 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium text-[var(--ink-2)]">
+                {t("自定义保留天数（1–3650）")}：
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={3650}
+                aria-invalid={Boolean(customDaysError)}
+                value={customDays}
+                onChange={(e) => {
+                  setCustomDays(e.target.value);
+                  if (customDaysError) setCustomDaysError("");
+                }}
+                className="field-input w-28 py-1.5 text-xs tabular-nums"
+              />
+              <button
+                type="button"
+                disabled={retSaving}
+                onClick={() => {
+                  const trimmed = customDays.trim();
+                  if (!trimmed || !/^\d+$/.test(trimmed)) {
+                    setCustomDaysError(
+                      t("自定义保留天数需为 1–3650 之间的整数。")
+                    );
+                    return;
+                  }
+                  const days = Number(trimmed);
+                  if (!Number.isInteger(days) || days < 1 || days > 3650) {
+                    setCustomDaysError(
+                      t("自定义保留天数需为 1–3650 之间的整数。")
+                    );
+                    return;
+                  }
+                  setCustomDaysError("");
+                  saveRetention(days);
+                }}
+                className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium"
+              >
+                {t("应用天数")}
+              </button>
+            </div>
+            {customDaysError && (
+              <p role="alert" className="text-xs font-medium text-[var(--bad)]">
+                {customDaysError}
+              </p>
+            )}
           </div>
         </Card>
 
@@ -765,7 +863,7 @@ export function AdminReportRetentionTab({
               {settings.geo!.map((g, i) => (
                 <div
                   key={i}
-                  className="rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-4 text-xs"
+                  className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-4 text-xs"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold uppercase text-[var(--ink)]">
@@ -812,7 +910,7 @@ export function AdminReportRetentionTab({
               type="button"
               disabled={purging}
               onClick={() => purgeTasks(false)}
-              className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
+              className="btn-secondary rounded-lg px-4 py-2 text-xs font-medium"
             >
               {t("立即清理过期记录")}
             </button>
@@ -820,7 +918,7 @@ export function AdminReportRetentionTab({
               type="button"
               disabled={purging}
               onClick={() => purgeTasks(true)}
-              className="btn-danger inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+              className="btn-danger inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
             >
               <Trash2 className="h-3.5 w-3.5" />
               {t("立即清空全部测试记录")}

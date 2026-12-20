@@ -165,12 +165,8 @@ export function SetupPage({ info }: { info: SetupStatus }) {
     );
   }
 
-  async function onSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!isLastStep) {
-      handleNext();
-      return;
-    }
+  async function completeSetup(skipIntegrations = false) {
+    if (submitting) return;
     setError("");
     setAccountTouched(true);
     const accountErr = validateAccountStep();
@@ -190,15 +186,17 @@ export function SetupPage({ info }: { info: SetupStatus }) {
         probe_preset_ids: selectedProbePacks,
         retention_days: retentionDays,
       };
-      if (tgToken.trim()) {
-        payload.telegram = { token: tgToken.trim() };
-      }
-      if (substoreUrl.trim()) {
-        payload.substore = {
-          base_url: substoreUrl.trim(),
-          target: "ClashMeta",
-          timeout_seconds: 30,
-        };
+      if (!skipIntegrations) {
+        if (tgToken.trim()) {
+          payload.telegram = { token: tgToken.trim() };
+        }
+        if (substoreUrl.trim()) {
+          payload.substore = {
+            base_url: substoreUrl.trim(),
+            target: "ClashMeta",
+            timeout_seconds: 30,
+          };
+        }
       }
       await apiPost("/v1/setup/complete", payload);
       await enterWorkspace();
@@ -211,6 +209,15 @@ export function SetupPage({ info }: { info: SetupStatus }) {
     }
   }
 
+  async function onSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!isLastStep) {
+      handleNext();
+      return;
+    }
+    await completeSetup(false);
+  }
+
   const selectedPresetNames = (info.target_presets || [])
     .filter((p) => selectedPresets.includes(p.id))
     .map((p) => p.name);
@@ -219,20 +226,20 @@ export function SetupPage({ info }: { info: SetupStatus }) {
     .map((p) => p.name);
 
   return (
-    <div className="min-h-screen bg-[var(--bg)] px-4 py-8 sm:py-10">
-      <div className="mx-auto max-w-2xl">
+    <div className="min-h-[100dvh] bg-[var(--bg)] px-4 py-8 sm:py-12">
+      <div className="mx-auto max-w-[720px]">
         {/* Top brand & utility header */}
-        <div className="mb-5 flex items-center justify-between gap-3">
+        <div className="mb-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <img
               src="/assets/mark.svg"
               alt=""
               width={36}
               height={36}
-              className="h-9 w-9 rounded-xl"
+              className="h-9 w-9 rounded-xl shadow-[var(--shadow-xs)]"
             />
             <div>
-              <h1 className="text-lg font-bold tracking-tight text-[var(--ink)] sm:text-xl">
+              <h1 className="text-lg font-semibold tracking-tight text-[var(--ink)] sm:text-xl">
                 {t("初始化汐音实例")}
               </h1>
               <p className="mt-0.5 text-xs text-[var(--muted)]">
@@ -263,44 +270,55 @@ export function SetupPage({ info }: { info: SetupStatus }) {
           </div>
         </div>
 
-        {/* Clean Stepper Bar */}
+        {/* Modern Stepper Indicator */}
         <nav
           aria-label={t("初始化步骤")}
-          className="mb-5 grid grid-cols-2 gap-1 rounded-xl bg-[var(--surface-2)]/70 p-1 sm:flex sm:items-center"
+          className="card-surface mb-5 rounded-xl p-1.5"
         >
-          {steps.map((st, idx) => {
-            const active = idx === stepIdx;
-            const passed = idx < stepIdx && st.done;
-            const blocked = idx > 0 && !accountReady;
-            return (
-              <button
-                key={st.id}
-                type="button"
-                aria-current={active ? "step" : undefined}
-                onClick={() => goToStep(idx)}
-                className={`inline-flex flex-1 items-center justify-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                  active
-                    ? "bg-[var(--surface)] font-semibold text-[var(--ink)] shadow-[var(--shadow-xs)]"
-                    : blocked
-                      ? "text-[var(--muted)] opacity-55 hover:opacity-80"
-                      : "text-[var(--muted)] hover:text-[var(--ink)]"
-                }`}
-              >
-                <span
-                  className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full text-[10.5px] font-bold tabular-nums ${
-                    passed
-                      ? "bg-[var(--ok)] text-white"
-                      : active
-                        ? "bg-[var(--brand)] text-[var(--brand-on)]"
-                        : "bg-[var(--surface-3)] text-[var(--muted)]"
-                  }`}
-                >
-                  {passed ? <Check className="h-2.5 w-2.5" /> : idx + 1}
-                </span>
-                <span className="truncate">{st.label}</span>
-              </button>
-            );
-          })}
+          <ol className="grid grid-cols-2 gap-1 sm:flex sm:items-center">
+            {steps.map((st, idx) => {
+              const active = idx === stepIdx;
+              const passed = idx < stepIdx && st.done;
+              const blocked = idx > 0 && !accountReady;
+              return (
+                <li key={st.id} className="flex min-w-0 flex-1 items-center">
+                  <button
+                    type="button"
+                    aria-current={active ? "step" : undefined}
+                    onClick={() => goToStep(idx)}
+                    className={`inline-flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
+                      active
+                        ? "bg-[var(--surface-2)] font-semibold text-[var(--ink)]"
+                        : blocked
+                          ? "text-[var(--muted)] opacity-55 hover:opacity-80"
+                          : "text-[var(--muted)] hover:bg-[var(--surface-2)]/60 hover:text-[var(--ink)]"
+                    }`}
+                  >
+                    <span
+                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums ${
+                        passed
+                          ? "bg-[var(--ok)] text-white"
+                          : active
+                            ? "bg-[var(--brand)] text-[var(--brand-on)]"
+                            : "bg-[var(--surface-3)] text-[var(--muted)]"
+                      }`}
+                    >
+                      {passed ? <Check className="h-3 w-3" /> : idx + 1}
+                    </span>
+                    <span className="truncate">{st.label}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+          <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
+            <div
+              className="tide-progress-bar h-full rounded-full"
+              style={{
+                width: `${Math.round(((stepIdx + 1) / steps.length) * 100)}%`,
+              }}
+            />
+          </div>
         </nav>
 
         <form onSubmit={onSubmit} noValidate className="space-y-4">
@@ -368,90 +386,113 @@ export function SetupPage({ info }: { info: SetupStatus }) {
                   />
                 </div>
 
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <label
-                      htmlFor="setup-password"
-                      className="block text-xs font-medium text-[var(--ink-2)]"
-                    >
-                      {t("密码（至少 8 位）")}
-                    </label>
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="setup-password"
+                    className="block text-xs font-medium text-[var(--ink-2)]"
+                  >
+                    {t("密码（至少 8 位）")}
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="setup-password"
+                      type={showPwd ? "text" : "password"}
+                      autoComplete="new-password"
+                      required
+                      minLength={8}
+                      aria-invalid={
+                        passwordTooShort || (accountTouched && passwordMissing)
+                      }
+                      value={password}
+                      onChange={(e) => {
+                        setPassword(e.target.value);
+                        if (error) setError("");
+                      }}
+                      className="field-input pr-16"
+                    />
                     <button
                       type="button"
+                      aria-pressed={showPwd}
+                      aria-label={showPwd ? t("隐藏") : t("显示")}
                       onClick={() => setShowPwd((v) => !v)}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                      className="absolute right-1.5 top-1/2 inline-flex -translate-y-1/2 items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
                     >
                       {showPwd ? (
                         <>
-                          <EyeOff className="h-3 w-3" />
-                          {t("隐藏")}
+                          <EyeOff className="h-3.5 w-3.5" />
+                          <span>{t("隐藏")}</span>
                         </>
                       ) : (
                         <>
-                          <Eye className="h-3 w-3" />
-                          {t("显示")}
+                          <Eye className="h-3.5 w-3.5" />
+                          <span>{t("显示")}</span>
                         </>
                       )}
                     </button>
                   </div>
-                  <input
-                    id="setup-password"
-                    type={showPwd ? "text" : "password"}
-                    autoComplete="new-password"
-                    required
-                    minLength={8}
-                    aria-invalid={
-                      passwordTooShort || (accountTouched && passwordMissing)
-                    }
-                    value={password}
-                    onChange={(e) => {
-                      setPassword(e.target.value);
-                      if (error) setError("");
-                    }}
-                    className="field-input"
-                  />
                   {passwordTooShort || (accountTouched && passwordMissing) ? (
-                    <p className="text-[11px] text-[var(--bad)]">
+                    <p className="text-xs text-[var(--bad)]">
                       {t("密码长度需至少 8 位。")}
                     </p>
                   ) : password.length >= 8 ? (
-                    <p className="inline-flex items-center gap-1 text-[11px] text-[var(--ok)]">
-                      <CheckCircle2 className="h-3 w-3" />
+                    <p className="inline-flex items-center gap-1 text-xs text-[var(--ok)]">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
                       {t("密码长度符合要求")}
                     </p>
                   ) : null}
                 </div>
 
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   <label
                     htmlFor="setup-confirm"
                     className="block text-xs font-medium text-[var(--ink-2)]"
                   >
                     {t("确认密码")}
                   </label>
-                  <input
-                    id="setup-confirm"
-                    type={showPwd ? "text" : "password"}
-                    autoComplete="new-password"
-                    required
-                    minLength={8}
-                    aria-invalid={
-                      passwordMismatch || (accountTouched && confirmMissing)
-                    }
-                    value={confirmPwd}
-                    onChange={(e) => {
-                      setConfirmPwd(e.target.value);
-                      if (error) setError("");
-                    }}
-                    className="field-input"
-                  />
+                  <div className="relative">
+                    <input
+                      id="setup-confirm"
+                      type={showPwd ? "text" : "password"}
+                      autoComplete="new-password"
+                      required
+                      minLength={8}
+                      aria-invalid={
+                        passwordMismatch || (accountTouched && confirmMissing)
+                      }
+                      value={confirmPwd}
+                      onChange={(e) => {
+                        setConfirmPwd(e.target.value);
+                        if (error) setError("");
+                      }}
+                      className="field-input pr-16"
+                    />
+                    <button
+                      type="button"
+                      aria-pressed={showPwd}
+                      aria-label={showPwd ? t("隐藏") : t("显示")}
+                      onClick={() => setShowPwd((v) => !v)}
+                      className="absolute right-1.5 top-1/2 inline-flex -translate-y-1/2 items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+                    >
+                      {showPwd ? (
+                        <>
+                          <EyeOff className="h-3.5 w-3.5" />
+                          <span>{t("隐藏")}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Eye className="h-3.5 w-3.5" />
+                          <span>{t("显示")}</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
                   {passwordMismatch ? (
-                    <p className="text-[11px] text-[var(--bad)]">
+                    <p className="text-xs text-[var(--bad)]">
                       {t("两次输入的密码不一致。")}
                     </p>
                   ) : confirmPwd.length >= 8 && password === confirmPwd ? (
-                    <p className="inline-flex items-center gap-1 text-[11px] text-[var(--ok)]">
-                      <CheckCircle2 className="h-3 w-3" />
+                    <p className="inline-flex items-center gap-1 text-xs text-[var(--ok)]">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
                       {t("密码输入一致")}
                     </p>
                   ) : null}
@@ -597,7 +638,7 @@ export function SetupPage({ info }: { info: SetupStatus }) {
                           type="button"
                           aria-pressed={active}
                           onClick={() => toggleProbePack(pack.id)}
-                          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
                             active
                               ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
                               : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:bg-[var(--surface-2)]"
@@ -802,12 +843,12 @@ export function SetupPage({ info }: { info: SetupStatus }) {
           )}
 
           {/* Wizard Navigation Footer */}
-          <div className="flex items-center justify-between gap-3 pt-2">
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
             <button
               type="button"
               onClick={handlePrev}
               disabled={isFirstStep || submitting}
-              className={`btn-secondary inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-medium ${
+              className={`btn-secondary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium ${
                 isFirstStep ? "invisible" : ""
               }`}
             >
@@ -816,18 +857,28 @@ export function SetupPage({ info }: { info: SetupStatus }) {
             </button>
 
             {isLastStep ? (
-              <button
-                type="submit"
-                disabled={submitting}
-                className="btn-primary inline-flex items-center justify-center gap-2 rounded-xl px-6 py-2.5 text-sm font-semibold"
-              >
-                {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-                {t("完成初始化并进入工作台")}
-              </button>
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => void completeSetup(true)}
+                  className="btn-secondary inline-flex items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium"
+                >
+                  {t("跳过可选集成并完成")}
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="btn-primary inline-flex items-center justify-center gap-2 rounded-lg px-5 py-2 text-sm font-semibold"
+                >
+                  {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                  {t("完成初始化并进入工作台")}
+                </button>
+              </div>
             ) : (
               <button
                 type="submit"
-                className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-6 py-2.5 text-sm font-semibold"
+                className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-5 py-2 text-sm font-semibold"
               >
                 {t("下一步")}
                 <ArrowRight className="h-4 w-4" />

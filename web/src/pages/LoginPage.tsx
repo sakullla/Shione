@@ -72,32 +72,35 @@ export function LoginPage() {
         </button>
       </div>
 
-      <div className="w-full max-w-sm">
-        <div className="mb-6 flex flex-col items-center gap-2.5 text-center">
-          <a href="/" className="inline-flex items-center gap-2.5">
+      <div className="w-full max-w-[400px]">
+        <div className="mb-6 flex flex-col items-center gap-3 text-center">
+          <a
+            href="/"
+            className="inline-flex items-center justify-center rounded-xl transition-transform hover:scale-[1.02]"
+          >
             <img
               src="/assets/mark.svg"
               alt=""
               width={40}
               height={40}
-              className="h-10 w-10 rounded-xl"
+              className="h-10 w-10 rounded-xl shadow-[var(--shadow-xs)]"
             />
           </a>
           <div>
-            <h1 className="text-xl font-bold tracking-tight text-[var(--ink)]">
+            <h1 className="text-xl font-semibold tracking-tight text-[var(--ink)]">
               {t("登录汐音")}
             </h1>
-            <p className="mt-0.5 text-xs text-[var(--muted)]">
+            <p className="mt-1 text-xs text-[var(--muted)]">
               {t("汐音工作台")}
             </p>
           </div>
         </div>
 
-        <div className="card-surface rounded-xl p-6">
+        <div className="card-surface rounded-xl p-6 sm:p-7">
           {loginHint && (
             <div
               role="status"
-              className="mb-4 rounded-lg border border-[var(--info-line)] bg-[var(--info-soft)] px-3 py-2 text-xs leading-relaxed text-[var(--ink)]"
+              className="mb-4 rounded-lg border border-[var(--info-line)] bg-[var(--info-soft)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--ink)]"
             >
               {loginHint}
             </div>
@@ -158,18 +161,19 @@ export function LoginPage() {
                 <button
                   type="button"
                   aria-pressed={showPwd}
+                  aria-label={showPwd ? t("隐藏") : t("显示")}
                   onClick={() => setShowPwd((v) => !v)}
-                  className="absolute right-1.5 top-1/2 inline-flex -translate-y-1/2 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+                  className="absolute right-1.5 top-1/2 inline-flex -translate-y-1/2 items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
                 >
                   {showPwd ? (
                     <>
                       <EyeOff className="h-3.5 w-3.5" />
-                      {t("隐藏")}
+                      <span>{t("隐藏")}</span>
                     </>
                   ) : (
                     <>
                       <Eye className="h-3.5 w-3.5" />
-                      {t("显示")}
+                      <span>{t("显示")}</span>
                     </>
                   )}
                 </button>
@@ -180,7 +184,7 @@ export function LoginPage() {
               <p
                 id="login-error"
                 role="alert"
-                className="rounded-lg border border-[var(--bad-line)] bg-[var(--bad-soft)] px-3 py-2 text-xs font-medium text-[var(--bad)]"
+                className="rounded-lg border border-[var(--bad-line)] bg-[var(--bad-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--bad)]"
               >
                 {error}
               </p>
@@ -196,7 +200,7 @@ export function LoginPage() {
             </button>
           </form>
 
-          <div className="mt-5 flex items-start gap-2 border-t border-[var(--line)] pt-4 text-[11.5px] leading-relaxed text-[var(--muted)]">
+          <div className="mt-5 flex items-start gap-2 border-t border-[var(--line)] pt-4 text-xs leading-relaxed text-[var(--muted)]">
             <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
             <span>
               {t("没有账号？")} {t("请联系实例管理员开通或重置密码。")}

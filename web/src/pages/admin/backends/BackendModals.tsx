@@ -181,7 +181,7 @@ export function CommandTabsPanel({
         : commands.shell;
 
   return (
-    <div className="space-y-3 rounded-2xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-4">
+    <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <SegmentedControl<CmdTab>
           size="sm"
@@ -204,7 +204,7 @@ export function CommandTabsPanel({
                 onCopyOrDownload?.();
                 toast(t("已下载 {0}", filename), "ok");
               }}
-              className="btn-secondary inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium"
+              className="btn-secondary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
             >
               <Download className="h-3.5 w-3.5" />
               {t("下载 compose.yaml")}
@@ -220,7 +220,7 @@ export function CommandTabsPanel({
                 ok ? "ok" : "error"
               );
             }}
-            className="btn-primary inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium"
+            className="btn-primary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
           >
             <Copy className="h-3.5 w-3.5" />
             {tab === "compose" ? t("复制 YAML") : t("复制命令")}
@@ -484,14 +484,14 @@ export function AddOrKoipyBackendModal({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
+                  className="btn-secondary rounded-lg px-4 py-2 text-xs font-medium"
                 >
                   {t("取消")}
                 </button>
                 <button
                   type="submit"
                   disabled={agentCreating}
-                  className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
                 >
                   {agentCreating ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -526,14 +526,14 @@ export function AddOrKoipyBackendModal({
                     setIssued(null);
                     setIssuedSaved(false);
                   }}
-                  className="btn-secondary rounded-xl px-3.5 py-2 text-xs font-medium"
+                  className="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium"
                 >
                   {t("再生成一个")}
                 </button>
                 <button
                   type="button"
                   onClick={onClose}
-                  className="btn-primary rounded-xl px-4 py-2 text-xs font-semibold"
+                  className="btn-primary rounded-lg px-4 py-2 text-xs font-semibold"
                 >
                   {t("完成")}
                 </button>
@@ -1633,14 +1633,14 @@ export function AddOrKoipyBackendModal({
                     <button
                       type="button"
                       onClick={onClose}
-                      className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
+                      className="btn-secondary rounded-lg px-4 py-2 text-xs font-medium"
                     >
                       {t("取消")}
                     </button>
                     <button
                       type="submit"
                       disabled={koipySaving}
-                      className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+                      className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
                     >
                       {koipySaving && (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1765,14 +1765,14 @@ export function AddOrKoipyBackendModal({
             <button
               type="button"
               onClick={onClose}
-              className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
+              className="btn-secondary rounded-lg px-4 py-2 text-xs font-medium"
             >
               {t("取消")}
             </button>
             <button
               type="submit"
               disabled={stdSaving}
-              className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+              className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
             >
               {stdSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {t("保存节点")}
@@ -1822,7 +1822,7 @@ export function StandardBackendEditModal({
           <button
             type="button"
             onClick={onClose}
-            className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
+            className="btn-secondary rounded-lg px-4 py-2 text-xs font-medium"
           >
             {t("取消")}
           </button>
@@ -1830,7 +1830,7 @@ export function StandardBackendEditModal({
             type="submit"
             form="std-edit-form"
             disabled={saving || !jsonValidation.valid}
-            className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+            className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
           >
             {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             {t("保存修改")}

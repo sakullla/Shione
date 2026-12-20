@@ -120,7 +120,7 @@ export function AdminAuditTab() {
         <div className="flex items-center gap-1.5">
           <button
             type="submit"
-            className="btn-primary shrink-0 whitespace-nowrap rounded-xl px-3.5 py-1.5 text-xs font-medium"
+            className="btn-primary shrink-0 whitespace-nowrap rounded-lg px-3.5 py-1.5 text-xs font-medium"
           >
             {t("查询")}
           </button>
@@ -235,7 +235,7 @@ export function AdminAuditTab() {
                   offset: Math.max(0, prev.offset - AUDIT_PAGE_SIZE),
                 }))
               }
-              className="btn-secondary inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium"
+              className="btn-secondary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
               {t("上一页")}
@@ -249,7 +249,7 @@ export function AdminAuditTab() {
                   offset: prev.offset + AUDIT_PAGE_SIZE,
                 }))
               }
-              className="btn-secondary inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium"
+              className="btn-secondary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
             >
               {t("下一页")}
               <ChevronRight className="h-3.5 w-3.5" />

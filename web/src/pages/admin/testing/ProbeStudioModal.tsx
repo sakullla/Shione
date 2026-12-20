@@ -140,6 +140,7 @@ export function ProbeStudioModal({
     partial: "",
   });
   const [probeSaving, setProbeSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
 
   // Live test state
   const [probeTestBackend, setProbeTestBackend] = useState("");
@@ -177,6 +178,7 @@ export function ProbeStudioModal({
     setTierTab("full");
     setProbeTestRes(null);
     setRawJsonOpen(false);
+    setSaveError("");
   }, [open, initialProbe]);
 
   function updateProbeTier(tier: TierKey, patch: Partial<ProbeMatch>) {
@@ -233,6 +235,7 @@ export function ProbeStudioModal({
 
   async function saveProbe(e: React.FormEvent) {
     e.preventDefault();
+    setSaveError("");
     setProbeSaving(true);
     try {
       const payload = buildProbePayload(false);
@@ -245,7 +248,9 @@ export function ProbeStudioModal({
       toast(t("自定义探测规则已保存并热生效。"), "ok");
       await onSaved();
     } catch (err) {
-      toast(err instanceof Error ? err.message : t("保存规则失败"), "error");
+      const msg = err instanceof Error ? err.message : t("保存规则失败");
+      setSaveError(msg);
+      toast(msg, "error");
     } finally {
       setProbeSaving(false);
     }
@@ -295,7 +300,7 @@ export function ProbeStudioModal({
           <button
             type="button"
             onClick={onClose}
-            className="btn-secondary rounded-xl px-4 py-2 text-xs font-medium"
+            className="btn-secondary rounded-lg px-4 py-2 text-xs font-medium"
           >
             {t("取消")}
           </button>
@@ -303,7 +308,7 @@ export function ProbeStudioModal({
             type="submit"
             form="probe-studio-form"
             disabled={probeSaving}
-            className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+            className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
           >
             {probeSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             {t("保存规则")}
@@ -324,6 +329,15 @@ export function ProbeStudioModal({
           ]}
         />
       </div>
+
+      {saveError && (
+        <div
+          role="alert"
+          className="mb-4 rounded-lg border border-[var(--bad-line)] bg-[var(--bad-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--bad)]"
+        >
+          {saveError}
+        </div>
+      )}
 
       <form id="probe-studio-form" onSubmit={saveProbe} className="space-y-4">
         {studioTab === "basic" && (
@@ -629,7 +643,7 @@ export function ProbeStudioModal({
               type="button"
               disabled={probeTesting || !probeForm.url.trim()}
               onClick={runProbeLiveTest}
-              className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium"
+              className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium"
             >
               {probeTesting ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />

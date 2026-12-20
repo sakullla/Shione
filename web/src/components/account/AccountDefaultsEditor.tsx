@@ -49,6 +49,7 @@ export function AccountDefaultsEditor({
   const [defaultItemSearch, setDefaultItemSearch] = useState("");
   const [itemsPickerOpen, setItemsPickerOpen] = useState(false);
   const [savingDefaults, setSavingDefaults] = useState(false);
+  const [saveError, setSaveError] = useState("");
 
   useEffect(() => {
     setDefaultItemsDraft([...(catalog?.preferences?.default_items || [])]);
@@ -167,6 +168,7 @@ export function AccountDefaultsEditor({
 
   async function savePersonalDefaults(e: React.FormEvent) {
     e.preventDefault();
+    setSaveError("");
     setSavingDefaults(true);
     try {
       const currentPrefs =
@@ -182,10 +184,10 @@ export function AccountDefaultsEditor({
       toast(t("已保存个人默认配置。"), "ok");
       await onReload();
     } catch (err) {
-      toast(
-        err instanceof Error ? err.message : t("保存默认配置失败"),
-        "error"
-      );
+      const msg =
+        err instanceof Error ? err.message : t("保存默认配置失败");
+      setSaveError(msg);
+      toast(msg, "error");
     } finally {
       setSavingDefaults(false);
     }
@@ -201,7 +203,7 @@ export function AccountDefaultsEditor({
             <button
               type="button"
               onClick={() => navigateTo("admin")}
-              className="btn-primary rounded-xl px-3.5 py-1.5 text-xs font-semibold"
+              className="btn-primary rounded-lg px-3.5 py-1.5 text-xs font-semibold"
             >
               {t("前往群空间管理")}
             </button>
@@ -285,9 +287,9 @@ export function AccountDefaultsEditor({
                 type="button"
                 aria-pressed={defaultBackendsDraft.length === 0}
                 onClick={() => setDefaultBackendsDraft([])}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-all ${
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
                   defaultBackendsDraft.length === 0
-                    ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand-line)]"
+                    ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
                     : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--ink)]"
                 }`}
               >
@@ -334,7 +336,7 @@ export function AccountDefaultsEditor({
                 <button
                   type="button"
                   onClick={() => setDefaultItemsDraft([])}
-                  className="btn-ghost inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                  className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   {t("恢复系统默认")}
@@ -344,7 +346,7 @@ export function AccountDefaultsEditor({
                 type="button"
                 aria-expanded={itemsPickerOpen}
                 onClick={() => setItemsPickerOpen((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium transition-colors ${
+                className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                   itemsPickerOpen
                     ? "border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
                     : "btn-secondary"
@@ -375,7 +377,7 @@ export function AccountDefaultsEditor({
                   onClick={() =>
                     setDefaultItemsDraft([...(preset.items || [])])
                   }
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--surface)] px-3 py-1 text-xs font-medium text-[var(--ink-2)] transition-colors hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)]/55 hover:text-[var(--brand-ink)]"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-2)] transition-colors hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)]/55 hover:text-[var(--brand-ink)]"
                 >
                   <span className="text-[var(--brand)]">
                     {presetIcon(preset.id)}
@@ -397,7 +399,7 @@ export function AccountDefaultsEditor({
                 return (
                   <span
                     key={id}
-                    className="inline-flex items-center gap-1 rounded-full bg-[var(--brand-soft)]/70 px-2.5 py-0.5 text-xs font-medium text-[var(--brand-ink)]"
+                    className="inline-flex items-center gap-1 rounded-md bg-[var(--brand-soft)]/70 px-2.5 py-0.5 text-xs font-medium text-[var(--brand-ink)]"
                   >
                     <span>{item?.label || id}</span>
                     <button
@@ -521,6 +523,10 @@ export function AccountDefaultsEditor({
           )}
         </div>
 
+        {saveError && (
+          <AlertBanner tone="bad">{saveError}</AlertBanner>
+        )}
+
         {/* Save Footer */}
         <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--line)] pt-4">
           <span className="text-xs text-[var(--muted)]">
@@ -535,8 +541,9 @@ export function AccountDefaultsEditor({
                 onClick={() => {
                   setDefaultItemsDraft([...savedDefaultItems]);
                   setDefaultBackendsDraft([...savedDefaultBackends]);
+                  setSaveError("");
                 }}
-                className="btn-secondary rounded-xl px-3.5 py-2 text-xs font-medium"
+                className="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium"
               >
                 {t("放弃更改")}
               </button>
@@ -544,7 +551,7 @@ export function AccountDefaultsEditor({
             <button
               type="submit"
               disabled={savingDefaults || !defaultsDirty}
-              className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+              className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
             >
               {savingDefaults ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
