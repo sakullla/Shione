@@ -1382,16 +1382,20 @@ func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW
 			}
 			c.rect(startX+1, secTop+sec.headerH-1, cardW-2, 1, secBotCol)
 
-			// Inset 2x18pt vertical accent pill
+			// Inset 3x18pt vertical accent pill (modern) or 2x18pt hairline (classic/minimal)
 			accentH := 18
 			accentY := secTop + (sec.headerH-accentH)/2
-			c.roundRect(startX+8, accentY, 2, accentH, 1, accentCol)
+			if pal.style == model.ReportStyleModern {
+				c.roundRectAlphaF(float64(startX+8), float64(accentY), 3, float64(accentH), 1.5, accentCol, 1.0)
+			} else {
+				c.roundRect(startX+8, accentY, 2, accentH, 1, accentCol)
+			}
 
 			// Soft #1 entry chip
 			badgeMaxW := min(160, cardW/3)
 			badgeText, bw := entryBadgeLayout(face, badgeMaxW, sec.entryTag)
 			bh := 20
-			bx := startX + 16
+			bx := startX + 17
 			by := secTop + (sec.headerH-bh)/2
 			if isUnknownEntry {
 				if pal.style == model.ReportStyleClassic {
@@ -1399,7 +1403,7 @@ func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW
 				} else if pal.style == model.ReportStyleMinimal {
 					c.roundRect(bx, by, bw, bh, 5, pal.badgeNeutral.bg)
 				} else {
-					c.roundRectBorder(bx, by, bw, bh, 5, pal.badgeNeutral.bg, pal.rule)
+					c.roundRectBorder(bx, by, bw, bh, 6, pal.badgeNeutral.bg, blendRGBA(pal.badgeNeutral.bg, pal.border, 0.78))
 				}
 				c.textCenterMidW(bx, bw, by, bh, 11, weightSemiBold, badgeText, pal.badgeNeutral.fg)
 			} else {
@@ -1408,7 +1412,7 @@ func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW
 				} else if pal.style == model.ReportStyleMinimal {
 					c.roundRect(bx, by, bw, bh, 5, pal.badgeEntry.bg)
 				} else {
-					c.roundRectBorder(bx, by, bw, bh, 5, pal.badgeEntry.bg, blendRGBA(pal.badgeEntry.bg, pal.badgeEntry.border, 0.65))
+					c.roundRectBorder(bx, by, bw, bh, 6, pal.badgeEntry.bg, blendRGBA(pal.badgeEntry.bg, pal.badgeEntry.border, 0.68))
 				}
 				c.textCenterMidW(bx, bw, by, bh, 11, weightBold, badgeText, pal.badgeEntry.fg)
 			}
@@ -1431,9 +1435,9 @@ func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW
 				c.textRightMidW(startX+cardW-12, secTop, sec.headerH, 11, weightMedium, sec.countTag, countInk)
 			default:
 				if sec.exitCount == 0 {
-					c.roundRect(pillX, pillY, pillW, pillH, 5, pal.surface)
+					c.roundRect(pillX, pillY, pillW, pillH, 6, pal.surface)
 				} else {
-					c.roundRectBorder(pillX, pillY, pillW, pillH, 5, pal.surface, pal.rule)
+					c.roundRectBorder(pillX, pillY, pillW, pillH, 6, pal.surface, blendRGBA(pal.surface, pal.border, 0.78))
 				}
 				c.textCenterMidW(pillX, pillW, pillY, pillH, 11, weightMedium, sec.countTag, countInk)
 			}
@@ -1495,7 +1499,7 @@ func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW
 						case model.ReportStyleMinimal:
 							c.textCenterMidW(cx, cw, py, ph, 11, weightMedium, val, pal.inkSecondary)
 						default:
-							c.roundRect(px, py, pw, ph, 5, pal.badgeNeutral.bg)
+							c.roundRectBorder(px, py, pw, ph, 6, pal.badgeNeutral.bg, blendRGBA(pal.badgeNeutral.bg, pal.badgeNeutral.border, 0.55))
 							c.textCenterMidW(px, pw, py, ph, 11, weightMedium, val, pal.badgeNeutral.fg)
 						}
 					} else {
@@ -1559,7 +1563,7 @@ func drawGroupedExitSections(c sheetCanvas, face *fontFace, startX, baseY, cardW
 				ny = top + 8
 				// Soft vertical guide rail marks grouped nodes while keeping all flags flush-aligned.
 				railH := max(12, blockH-2)
-				c.roundRect(cx+6, ny+1, 2, railH, 1, blendRGBA(pal.surface, pal.accent, 0.38))
+				c.roundRect(cx+6, ny+1, 2, railH, 1, blendRGBA(pal.surface, pal.accent, 0.44))
 			}
 			for _, nl := range row.nodeLines {
 				for _, line := range nl {

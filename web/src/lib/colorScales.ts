@@ -334,9 +334,9 @@ export function blendRGBA(bg: RGBA, fg: RGBA, alpha: number): RGBA {
 function surfaceSpecFor(theme: ReportTheme, style: ReportStyle): ThemeSurfaceSpec {
   switch (theme) {
     case "dark": {
-      const surface = rgba(0x11, 0x13, 0x17);
-      const subtle = rgba(0x17, 0x1a, 0x21);
-      const borderStrong = rgba(0x3a, 0x42, 0x52);
+      const surface = rgba(0x10, 0x13, 0x1a);
+      const subtle = rgba(0x16, 0x1a, 0x23);
+      const borderStrong = rgba(0x3b, 0x44, 0x59);
       const headerBg =
         style === "classic" ? blendRGBA(subtle, borderStrong, 0.22) : subtle;
       return {
@@ -349,9 +349,9 @@ function surfaceSpecFor(theme: ReportTheme, style: ReportStyle): ThemeSurfaceSpe
       };
     }
     case "ocean": {
-      const surface = rgba(0x0b, 0x1d, 0x27);
-      const subtle = rgba(0x10, 0x26, 0x33);
-      const borderStrong = rgba(0x2b, 0x5a, 0x72);
+      const surface = rgba(0x0a, 0x1b, 0x25);
+      const subtle = rgba(0x0f, 0x25, 0x33);
+      const borderStrong = rgba(0x2d, 0x5d, 0x76);
       const headerBg =
         style === "classic" ? blendRGBA(subtle, borderStrong, 0.22) : subtle;
       return {
@@ -359,14 +359,14 @@ function surfaceSpecFor(theme: ReportTheme, style: ReportStyle): ThemeSurfaceSpe
         dark: true,
         surface,
         headerBg,
-        tintBase: rgba(0x08, 0x24, 0x32), // #082432 deep ocean teal
+        tintBase: rgba(0x07, 0x22, 0x30), // #072230 deep ocean teal
         tintWeight: 0.26,
       };
     }
     case "paper": {
       const surface = rgba(0xff, 0xfd, 0xf9);
-      const subtle = rgba(0xf6, 0xf2, 0xea);
-      const border = rgba(0xe2, 0xda, 0xcd);
+      const subtle = rgba(0xf5, 0xf0, 0xe7);
+      const border = rgba(0xdf, 0xd7, 0xc8);
       const headerBg =
         style === "classic" ? blendRGBA(subtle, border, 0.35) : subtle;
       return {
@@ -380,8 +380,8 @@ function surfaceSpecFor(theme: ReportTheme, style: ReportStyle): ThemeSurfaceSpe
     }
     default: {
       const surface = rgba(0xff, 0xff, 0xff);
-      const subtle = rgba(0xf2, 0xf4, 0xf7);
-      const border = rgba(0xe1, 0xe5, 0xec);
+      const subtle = rgba(0xef, 0xf1, 0xf5);
+      const border = rgba(0xdd, 0xe2, 0xec);
       const headerBg =
         style === "classic" ? blendRGBA(subtle, border, 0.35) : subtle;
       return {
@@ -408,53 +408,53 @@ export function getThemeChrome(
       return {
         theme,
         dark: true,
-        paper: "#0B0C0E",
+        paper: "#090B0F",
         surface: rgbaToHex(surf.surface),
-        surfaceSubtle: "#171A21",
+        surfaceSubtle: "#161A23",
         headerBg: rgbaToHex(surf.headerBg),
-        rowStripe: "#14171D",
-        plotBg: "#0E1014",
-        rule: "#222731",
-        border: "#2A303D",
-        borderStrong: "#3A4252",
-        ink: "#F3F4F6",
-        inkSecondary: "#C9CFD9",
-        muted: "#9AA3B2",
+        rowStripe: "#131720",
+        plotBg: "#0C0F15",
+        rule: "#212734",
+        border: "#2A3142",
+        borderStrong: "#3B4459",
+        ink: "#F4F6FA",
+        inkSecondary: "#C5CCD9",
+        muted: "#9BA5B8",
         accent: "#38BDF8",
-        accent2: "#2DD4BF",
+        accent2: "#818CF8",
         success: "#34D399",
         partial: "#FBBF24",
         restricted: "#FB923C",
         failure: "#FB7185",
-        okBg: "#0E241E",
+        okBg: "#0D241D",
         okBorder: "#1B4A3C",
         okFg: "#6EE7B7",
-        dnsBg: "#0F212E",
-        dnsBorder: "#1E4660",
+        dnsBg: "#0E2130",
+        dnsBorder: "#1E4663",
         dnsFg: "#7DD3FC",
-        warnBg: "#261E0E",
+        warnBg: "#261E0D",
         warnBorder: "#523E17",
         warnFg: "#FCD34D",
-        restrictedBg: "#281810",
+        restrictedBg: "#28180F",
         restrictedBorder: "#57311B",
         restrictedFg: "#FDBA74",
-        badBg: "#2C121A",
-        badBorder: "#5D2134",
+        badBg: "#2C121B",
+        badBorder: "#5D2135",
         badFg: "#FB7185",
       };
     case "ocean":
       return {
         theme,
         dark: true,
-        paper: "#06131A",
+        paper: "#051118",
         surface: rgbaToHex(surf.surface),
-        surfaceSubtle: "#102633",
+        surfaceSubtle: "#0F2533",
         headerBg: rgbaToHex(surf.headerBg),
-        rowStripe: "#0D212D",
-        plotBg: "#081720",
-        rule: "#132F3E",
-        border: "#1C4053",
-        borderStrong: "#2B5A72",
+        rowStripe: "#0C202C",
+        plotBg: "#07161F",
+        rule: "#143040",
+        border: "#1D4256",
+        borderStrong: "#2D5D76",
         ink: "#F0FDFE",
         inkSecondary: "#C2EAFB",
         muted: "#97C6D9",
@@ -484,15 +484,15 @@ export function getThemeChrome(
       return {
         theme,
         dark: false,
-        paper: "#F4F0E8",
+        paper: "#F3EFE7",
         surface: rgbaToHex(surf.surface),
-        surfaceSubtle: "#F6F2EA",
+        surfaceSubtle: "#F5F0E7",
         headerBg: rgbaToHex(surf.headerBg),
         rowStripe: "#FAF7F1",
-        plotBg: "#F9F6F0",
-        rule: "#ECE6DC",
-        border: "#E2DACD",
-        borderStrong: "#CBC1B0",
+        plotBg: "#F8F5EE",
+        rule: "#EAE3D7",
+        border: "#DFD7C8",
+        borderStrong: "#C8BFA9",
         ink: "#1C1916",
         inkSecondary: "#423C34",
         muted: "#544C42",
@@ -522,20 +522,20 @@ export function getThemeChrome(
       return {
         theme: "light",
         dark: false,
-        paper: "#F7F8FA",
+        paper: "#F6F7F9",
         surface: rgbaToHex(surf.surface),
-        surfaceSubtle: "#F2F4F7",
+        surfaceSubtle: "#EFF1F5",
         headerBg: rgbaToHex(surf.headerBg),
-        rowStripe: "#FAFBFD",
-        plotBg: "#F8F9FB",
-        rule: "#EAEDF2",
-        border: "#E1E5EC",
-        borderStrong: "#CBD2DC",
-        ink: "#111318",
-        inkSecondary: "#38404E",
-        muted: "#566070",
-        accent: "#0F628B",
-        accent2: "#1D6FA5",
+        rowStripe: "#F9FAFC",
+        plotBg: "#F7F8FB",
+        rule: "#E8ECF2",
+        border: "#DDE2EC",
+        borderStrong: "#C5CDD9",
+        ink: "#0F172A",
+        inkSecondary: "#334155",
+        muted: "#526075",
+        accent: "#2563EB",
+        accent2: "#0EA5E9",
         success: "#0E7454",
         partial: "#9A5509",
         restricted: "#B84314",
@@ -543,9 +543,9 @@ export function getThemeChrome(
         okBg: "#ECF8F2",
         okBorder: "#BCE5CE",
         okFg: "#0B6347",
-        dnsBg: "#EDF5FA",
-        dnsBorder: "#C2DEEE",
-        dnsFg: "#0E5A7B",
+        dnsBg: "#ECF4FD",
+        dnsBorder: "#BBD7FA",
+        dnsFg: "#1D4ED8",
         warnBg: "#FCF6E8",
         warnBorder: "#EEDBA8",
         warnFg: "#8A4B08",
@@ -819,7 +819,7 @@ function synthesizePresetCell(
   bg = blendRGBA(surf.surface, bg, 0.42 + 0.58 * frac);
   if (style === "classic") {
     if (!surf.dark) {
-      fg = rgba(0x11, 0x13, 0x18); // #111318
+      fg = rgba(0x0f, 0x17, 0x2a); // #0F172A
       const alpha = kind === "speed" ? 0.18 + 0.32 * frac : 0.24 + 0.14 * frac;
       bg = blendRGBA(bg, bar, alpha);
       if (surf.tintWeight > 0) {
@@ -827,7 +827,7 @@ function synthesizePresetCell(
       }
       bg = ensureBgContrast(bg, fg, 4.5);
     } else {
-      fg = rgba(0xf3, 0xf4, 0xf6); // #F3F4F6
+      fg = rgba(0xf4, 0xf6, 0xfa); // #F4F6FA
       const alpha = kind === "speed" ? 0.2 + 0.18 * frac : 0.24 + 0.12 * frac;
       bg = blendRGBA(bg, bar, alpha);
       if (surf.tintWeight > 0) {
@@ -931,14 +931,14 @@ function buildMonoScale(
 
     if (style === "classic") {
       if (!surf.dark) {
-        fg = rgba(0x11, 0x13, 0x18);
+        fg = rgba(0x0f, 0x17, 0x2a);
         bg = blendRGBA(bg, bar, 0.15 + 0.28 * t);
         if (surf.tintWeight > 0) {
           bg = blendRGBA(bg, surf.tintBase, surf.tintWeight * 0.45);
         }
         bg = ensureBgContrast(bg, fg, 4.5);
       } else {
-        fg = rgba(0xf3, 0xf4, 0xf6);
+        fg = rgba(0xf4, 0xf6, 0xfa);
         bg = blendRGBA(bg, bar, 0.15 + 0.28 * t);
         if (surf.tintWeight > 0) {
           bg = blendRGBA(bg, surf.tintBase, surf.tintWeight * 0.45);
@@ -1475,7 +1475,7 @@ function ensureBgContrast(bg: RGBA, fg: RGBA, minCR: number): RGBA {
   };
 
   if (contrastRatioRGBA(fg, cand(1.0)) < minCR) {
-    return lightInk ? rgba(0x11, 0x13, 0x17) : rgba(0xf7, 0xf8, 0xfa);
+    return lightInk ? rgba(0x10, 0x13, 0x1a) : rgba(0xf6, 0xf7, 0xf9);
   }
 
   let lo = 0.0;

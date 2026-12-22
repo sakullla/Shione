@@ -520,7 +520,11 @@ func drawDiagnosticSummaryStrip(c sheetCanvas, y int, tiles []diagSummaryTile) i
 		if pal.style == model.ReportStyleClassic {
 			c.rect(tx+1, y+1, tw-2, 2, accent)
 		} else if pal.style != model.ReportStyleMinimal {
-			c.roundRectAlpha(tx+14, y+1, tw-28, 2, 1, accent, 0.45)
+			accentAlpha := 0.56
+			if pal.dark {
+				accentAlpha = 0.68
+			}
+			c.roundRectAlpha(tx+14, y+1, tw-28, 2, 1, accent, accentAlpha)
 		}
 		c.textMidW(tx+14, y+8, 17, 11, weightMedium, fitW(c.face, tile.label, 11, weightMedium, tw-28), pal.muted)
 		valSize := 19
@@ -801,8 +805,12 @@ func (b diagnosticBlock) drawEndpointBand(c sheetCanvas, x, y, w int) int {
 		bd := pal.rule
 		if i == len(tiles)-1 && b.endpointRTT != nil {
 			hc := pal.latencyHeatCell(*b.endpointRTT)
-			bg = blendRGBA(pal.surface, hc.bar, 0.08)
-			bd = blendRGBA(pal.border, hc.bar, 0.30)
+			tintA, bdA := 0.085, 0.30
+			if pal.dark {
+				tintA, bdA = 0.13, 0.36
+			}
+			bg = blendRGBA(pal.surface, hc.bar, tintA)
+			bd = blendRGBA(pal.border, hc.bar, bdA)
 		}
 		c.roundRectBorder(cx, y, tw, h, min(8, cardRadius(pal.style)), bg, bd)
 		c.textMidW(cx+12, y+6, 17, 11, weightMedium, fitW(c.face, tile.label, 11, weightMedium, tw-24), pal.muted)
@@ -851,15 +859,19 @@ func (b diagnosticBlock) drawChart(c sheetCanvas, y int) {
 			bg := pal.surfaceSubtle
 			bd := pal.rule
 			if ms, ok := parseDiagMs(f.value); ok {
+				tintA, bdA := 0.085, 0.28
+				if pal.dark {
+					tintA, bdA = 0.125, 0.34
+				}
 				if i < 2 {
 					col = pal.latencyTone(ms)
 					hc := pal.latencyHeatCell(ms)
-					bg = blendRGBA(pal.surface, hc.bar, 0.08)
-					bd = blendRGBA(pal.border, hc.bar, 0.28)
+					bg = blendRGBA(pal.surface, hc.bar, tintA)
+					bd = blendRGBA(pal.border, hc.bar, bdA)
 				} else {
 					col = pal.accent
-					bg = blendRGBA(pal.surface, pal.accent, 0.07)
-					bd = blendRGBA(pal.border, pal.accent, 0.25)
+					bg = blendRGBA(pal.surface, pal.accent, tintA*0.9)
+					bd = blendRGBA(pal.border, pal.accent, bdA*0.9)
 				}
 			} else if i == 2 {
 				col = pal.muted
@@ -918,8 +930,12 @@ func (b diagnosticBlock) drawChart(c sheetCanvas, y int) {
 		heroBd := pal.border
 		if b.deltaVal != nil {
 			heroCol = loadedDeltaColor(pal, *b.deltaVal)
-			heroBg = blendRGBA(pal.surface, heroCol, 0.085)
-			heroBd = blendRGBA(pal.border, heroCol, 0.30)
+			tintA, bdA := 0.09, 0.30
+			if pal.dark {
+				tintA, bdA = 0.13, 0.36
+			}
+			heroBg = blendRGBA(pal.surface, heroCol, tintA)
+			heroBd = blendRGBA(pal.border, heroCol, bdA)
 		}
 		c.roundRectBorder(left, y, heroW, boxH, min(8, cardRadius(pal.style)), heroBg, heroBd)
 		c.textMidW(left+16, y+10, 18, 12, weightMedium, b.en.pick("负载延迟增量 (负载 − 空闲)", "Latency Delta (Load − Idle)"), pal.inkSecondary)
@@ -980,13 +996,17 @@ func (b diagnosticBlock) drawChart(c sheetCanvas, y int) {
 	main := b.facts[chart.primary]
 
 	heroCol := pal.accent
-	heroBg := blendRGBA(pal.surface, pal.accent, 0.075)
+	heroBg := blendRGBA(pal.surface, pal.accent, 0.08)
 	heroBd := blendRGBA(pal.border, pal.accent, 0.28)
 	if ms, ok := parseDiagMs(main.value); ok {
 		heroCol = pal.latencyTone(ms)
 		hc := pal.latencyHeatCell(ms)
-		heroBg = blendRGBA(pal.surface, hc.bar, 0.09)
-		heroBd = blendRGBA(pal.border, hc.bar, 0.30)
+		tintA, bdA := 0.09, 0.30
+		if pal.dark {
+			tintA, bdA = 0.13, 0.36
+		}
+		heroBg = blendRGBA(pal.surface, hc.bar, tintA)
+		heroBd = blendRGBA(pal.border, hc.bar, bdA)
 	} else {
 		heroCol = pal.muted
 		heroBg = pal.surfaceSubtle
@@ -1134,8 +1154,12 @@ func (b diagnosticBlock) drawRoute(c sheetCanvas, y int) int {
 
 		// Subtle zebra striping; destination row gets a calm highlight wash
 		if dest {
-			c.rect(x+1, y, w-2, rh, blendRGBA(pal.surface, pal.accent, 0.065))
-			c.roundRect(x+5, y+6, 3, rh-12, 1, pal.accent)
+			destWash := 0.075
+			if pal.dark {
+				destWash = 0.11
+			}
+			c.rect(x+1, y, w-2, rh, blendRGBA(pal.surface, pal.accent, destWash))
+			c.roundRectAlphaF(float64(x+5), float64(y+6), 3, float64(rh-12), 1.5, pal.accent, 1.0)
 		} else if i%2 == 1 {
 			c.rect(x+1, y, w-2, rh, pal.rowStripe)
 		}

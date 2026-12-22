@@ -67,7 +67,15 @@ func (l matrixLayout) panels() []matrixLayout {
 		}
 		return groups
 	}
-	low, high := fixed, targetWidth
+	maxBlockTotal := fixed
+	for _, block := range blocks {
+		bw := 0
+		for _, col := range block {
+			bw += col.width
+		}
+		maxBlockTotal = max(maxBlockTotal, fixed+bw)
+	}
+	low, high := maxBlockTotal, max(targetWidth, maxBlockTotal)
 	num := len(partition(high))
 	for low < high {
 		mid := (low + high) / 2
@@ -82,6 +90,8 @@ func (l matrixLayout) panels() []matrixLayout {
 	for _, g := range groups {
 		width = max(width, g.width)
 	}
+	// Distribute spare width gently across columns while capping per-column
+	// stretch on wide unlock panels so compact service pills stay balanced.
 	for i := range groups {
 		g := &groups[i]
 		extra := width - g.width

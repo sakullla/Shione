@@ -190,9 +190,13 @@ func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 		drawStatusCapsule(c, bx, by, stateLabel, pc)
 	}
 
-	// Row 2: KPI strip separated by quiet "·" dots on left; right-aligned Backend + Sort pills.
+	// Row 2: Focused KPI summary capsules (modern) or quiet "·"-separated metrics
+	// (classic/minimal) on left; right-aligned Backend + Sort pills.
 	rightEdge := width - padX
-	const pillH = 20
+	pillH := 20
+	if headerH >= 64 && pal.style == model.ReportStyleModern {
+		pillH = 22
+	}
 	pillR := 6
 	if pal.style == model.ReportStyleClassic {
 		pillR = 4
@@ -204,7 +208,7 @@ func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 		case model.ReportStyleClassic:
 			c.roundRectBorder(px, py, pw, pillH, pillR, pal.badgeNeutral.bg, pal.badgeNeutral.border)
 		default:
-			c.roundRectBorder(px, py, pw, pillH, pillR, pal.badgeNeutral.bg, pal.rule)
+			c.roundRectBorder(px, py, pw, pillH, pillR, pal.badgeNeutral.bg, blendRGBA(pal.badgeNeutral.bg, pal.border, 0.80))
 		}
 		c.textCenterMidW(px, pw, py, pillH, 11, weightMedium, text, pal.badgeNeutral.fg)
 	}
@@ -240,32 +244,59 @@ func drawReportTopBar(c sheetCanvas, width int, info topBarInfo) int {
 				scope = "This page"
 			}
 			c.textMidW(cx, row2Y, row2H, 12, weightSemiBold, scope, pal.inkSecondary)
-			cx += int(math.Ceil(c.face.measureW(scope, 12, weightSemiBold))) + 12
+			cx += int(math.Ceil(c.face.measureW(scope, 12, weightSemiBold))) + 10
 		}
-		dotY := float64(row2Y) + float64(row2H)/2.0
-		for i, it := range info.kpis {
-			lblW := int(math.Ceil(c.face.measureW(it.label, 12, weightMedium)))
-			valW := int(math.Ceil(c.face.measureW(it.val, 14, weightBold)))
-			sepW := 0
-			if i > 0 {
-				sepW = 16
+		if pal.style == model.ReportStyleModern {
+			capH := pillH
+			capY := row2Y + (row2H-capH)/2
+			valFont := 13
+			if headerH < 58 {
+				valFont = 12
 			}
-			itemW := sepW + lblW + 5 + valW
-			if cx+itemW > padX+leftMaxW {
-				break
+			capBg := pal.surfaceSubtle
+			capBorder := blendRGBA(pal.surfaceSubtle, pal.border, 0.72)
+			for _, it := range info.kpis {
+				lblW := int(math.Ceil(c.face.measureW(it.label, 11, weightMedium)))
+				valW := int(math.Ceil(c.face.measureW(it.val, valFont, weightBold)))
+				capW := 8 + lblW + 5 + valW + 8
+				if cx+capW > padX+leftMaxW {
+					break
+				}
+				c.roundRectBorder(cx, capY, capW, capH, 6, capBg, capBorder)
+				c.textMidW(cx+8, capY, capH, 11, weightMedium, it.label, pal.muted)
+				valCol := it.col
+				if valCol.A == 0 {
+					valCol = pal.ink
+				}
+				c.textMidW(cx+8+lblW+5, capY, capH, valFont, weightBold, it.val, valCol)
+				cx += capW + 6
 			}
-			if i > 0 {
-				c.circle(float64(cx)+8.0, dotY, 1.3, pal.borderStrong)
-				cx += sepW
+		} else {
+			dotY := float64(row2Y) + float64(row2H)/2.0
+			for i, it := range info.kpis {
+				lblW := int(math.Ceil(c.face.measureW(it.label, 12, weightMedium)))
+				valW := int(math.Ceil(c.face.measureW(it.val, 14, weightBold)))
+				sepW := 0
+				if i > 0 {
+					sepW = 16
+				}
+				itemW := sepW + lblW + 5 + valW
+				if cx+itemW > padX+leftMaxW {
+					break
+				}
+				if i > 0 {
+					c.circle(float64(cx)+8.0, dotY, 1.3, pal.borderStrong)
+					cx += sepW
+				}
+				c.textMidW(cx, row2Y, row2H, 12, weightMedium, it.label, pal.muted)
+				cx += lblW + 5
+				valCol := it.col
+				if valCol.A == 0 {
+					valCol = pal.ink
+				}
+				c.textMidW(cx, row2Y, row2H, 14, weightBold, it.val, valCol)
+				cx += valW
 			}
-			c.textMidW(cx, row2Y, row2H, 12, weightMedium, it.label, pal.muted)
-			cx += lblW + 5
-			valCol := it.col
-			if valCol.A == 0 {
-				valCol = pal.ink
-			}
-			c.textMidW(cx, row2Y, row2H, 14, weightBold, it.val, valCol)
-			cx += valW
 		}
 	} else if info.plainSub != "" {
 		c.textMidW(padX, row2Y, row2H, 12, weightMedium, fitW(c.face, info.plainSub, 12, weightMedium, leftMaxW), pal.muted)

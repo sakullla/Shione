@@ -302,8 +302,15 @@ func sizeMatrix(face *fontFace, v model.ReportView, opts Options) matrixLayout {
 	}
 
 	colCount := len(cols)
+	serviceCount := 0
+	for _, col := range cols {
+		if strings.HasPrefix(col.itemID, "service.") {
+			serviceCount++
+		}
+	}
 	wide := colCount >= 6
 	ultraWide := colCount >= 12
+	denseUnlock := serviceCount >= 8
 
 	minColW := 88
 	maxColW := 210
@@ -321,12 +328,12 @@ func sizeMatrix(face *fontFace, v model.ReportView, opts Options) matrixLayout {
 		colPad = 14
 		seriesDefaultW = 90
 		speedMinW = 82
-	} else if ultraWide {
-		minColW = 78
-		maxColW = 148
+	} else if ultraWide || denseUnlock {
+		minColW = 76
+		maxColW = 146
 		maxNameW = 204
 		maxEntryW = 168
-		colPad = 16
+		colPad = 15
 		seriesDefaultW = 96
 		speedMinW = 86
 	} else if wide {
@@ -351,11 +358,15 @@ func sizeMatrix(face *fontFace, v model.ReportView, opts Options) matrixLayout {
 		default:
 			headerMin := minColW
 			headerMax := min(maxColW, 196)
-			if wide && strings.HasPrefix(col.itemID, "service.") {
-				headerMin = 76
-				headerMax = 138
+			pad := colPad
+			if (wide || denseUnlock) && strings.HasPrefix(col.itemID, "service.") {
+				headerMin = 72
+				headerMax = 132
+				if denseUnlock {
+					pad = 13
+				}
 			}
-			l.columns[i] = max(headerMin, min(headerMax, int(math.Ceil(face.measureW(col.label, 12, weightSemiBold)))+colPad))
+			l.columns[i] = max(headerMin, min(headerMax, int(math.Ceil(face.measureW(col.label, 12, weightSemiBold)))+pad))
 			if col.itemID == "topology.node_entry" {
 				l.columns[i] = max(144, l.columns[i])
 			}
@@ -376,13 +387,18 @@ func sizeMatrix(face *fontFace, v model.ReportView, opts Options) matrixLayout {
 				continue
 			}
 			valCap := maxColW
-			if wide && strings.HasPrefix(col.itemID, "service.") {
-				valCap = 156
+			pad := colPad
+			if (wide || denseUnlock) && strings.HasPrefix(col.itemID, "service.") {
+				valCap = 148
+				if denseUnlock {
+					valCap = 138
+					pad = 14
+				}
 			} else if col.itemID == "topology.exit_ip" || col.itemID == "topology.node_entry" {
 				valCap = max(maxColW, 172)
 			}
 			valStr := matrixCellValue(m, col.kind, maskIP, lang, speedUnit)
-			valW := int(math.Ceil(face.measureW(valStr, 12, weightSemiBold))) + colPad
+			valW := int(math.Ceil(face.measureW(valStr, 12, weightSemiBold))) + pad
 			l.columns[i] = max(l.columns[i], min(valCap, valW))
 		}
 	}
@@ -846,16 +862,18 @@ func (p preparedMatrix) drawTable(c sheetCanvas, v model.ReportView, y int, opts
 			return
 		}
 		gx := metricsStartX
+		sepQuiet := blendRGBA(pal.surface, pal.rule, 0.88)
+		sepGroup := blendRGBA(pal.surface, pal.border, 0.78)
 		for i, col := range l.cols {
 			if i == 0 {
 				// (a) Separator between fixed left columns and metrics
-				c.rect(gx, topY, 1, h, pal.rule)
+				c.rect(gx, topY, 1, h, sepQuiet)
 			} else if len(l.backends) > 1 && col.backendID != l.cols[i-1].backendID {
 				// (c) Separator between distinct backends
-				c.rect(gx, topY, 1, h, pal.border)
+				c.rect(gx, topY, 1, h, sepGroup)
 			} else if strings.HasPrefix(col.itemID, "service.") != strings.HasPrefix(l.cols[i-1].itemID, "service.") {
 				// (b) Separator between node-info/speed metrics and streaming unlock services
-				c.rect(gx, topY, 1, h, pal.rule)
+				c.rect(gx, topY, 1, h, sepQuiet)
 			}
 			gx += col.width
 		}
@@ -1113,7 +1131,7 @@ func (p preparedMatrix) drawTable(c sheetCanvas, v model.ReportView, y int, opts
 
 // drawMatrixGradedCell renders a calibrated numeric heat cell (latency, packet
 // loss, avg/max speed) according to the active visual style:
-//   - modern: borderless heat strip aligned on the numeric baseline
+//   - modern: rounded precision heat pill with subtle translucent hairline
 //   - classic: full-bleed cell fill with crisp high-contrast text
 //   - minimal: clean row surface + 2.5px tier indicator dot + crisp text
 func drawMatrixGradedCell(c sheetCanvas, face *fontFace, pal reportPalette, cellX, ry, cellW, rowFillH, rowH int, hc heatCell, lines []string, wt int) {
@@ -1131,7 +1149,12 @@ func drawMatrixGradedCell(c sheetCanvas, face *fontFace, pal reportPalette, cell
 			if cellW < 76 {
 				insetX = 2
 			}
-			c.roundRect(cellX+insetX, ry+3, max(2, cellW-2*insetX), max(2, rowFillH-6), 4, hc.bg)
+			borderAlpha := 0.16
+			if pal.dark {
+				borderAlpha = 0.22
+			}
+			pillBorder := blendRGBA(hc.bg, hc.bar, borderAlpha)
+			c.roundRectBorder(cellX+insetX, ry+3, max(2, cellW-2*insetX), max(2, rowFillH-6), 6, hc.bg, pillBorder)
 		}
 		drawMatrixCellLines(c, face, cellX, cellW, ry, rowH, lines, 12, wt, hc.fg)
 	}
@@ -1139,11 +1162,11 @@ func drawMatrixGradedCell(c sheetCanvas, face *fontFace, pal reportPalette, cell
 
 // drawMatrixStatusCell renders a non-unknown unlock/status/NAT/IP-risk badge
 // cell according to the active visual style:
-//   - modern: tint exceptions and keep successful service rows quiet
+//   - modern: crisp rounded semantic pill with restrained translucent hairline
 //   - classic: full-bleed semantic fill
 //   - minimal: clean surface + 2.5px semantic status dot + colored text
 func drawMatrixStatusCell(c sheetCanvas, face *fontFace, pal reportPalette, cellX, ry, cellW, rowFillH, rowH int, m model.MetricView, lines []string) {
-	bg, _, fg := pal.metricBadge(m)
+	bg, border, fg := pal.metricBadge(m)
 	switch pal.style {
 	case model.ReportStyleClassic:
 		c.rect(cellX, ry, cellW, rowFillH, bg)
@@ -1151,13 +1174,16 @@ func drawMatrixStatusCell(c sheetCanvas, face *fontFace, pal reportPalette, cell
 	case model.ReportStyleMinimal:
 		drawMatrixMinimalDotLines(c, face, cellX, cellW, ry, rowFillH, lines, 12, weightSemiBold, pal.metricDotColor(m), fg)
 	default: // modern
-		if m.Status != model.StatusSuccess || m.ItemID == "network.ip_risk" || hasSTUNNATType(m) {
-			insetX := 3
-			if cellW < 76 {
-				insetX = 2
-			}
-			c.roundRect(cellX+insetX, ry+3, max(2, cellW-2*insetX), max(2, rowFillH-6), 4, bg)
+		insetX := 3
+		if cellW < 76 {
+			insetX = 2
 		}
+		borderAlpha := 0.56
+		if pal.dark {
+			borderAlpha = 0.62
+		}
+		pillBorder := blendRGBA(bg, border, borderAlpha)
+		c.roundRectBorder(cellX+insetX, ry+3, max(2, cellW-2*insetX), max(2, rowFillH-6), 6, bg, pillBorder)
 		drawMatrixCellLines(c, face, cellX, cellW, ry, rowH, lines, 12, weightSemiBold, fg)
 	}
 }

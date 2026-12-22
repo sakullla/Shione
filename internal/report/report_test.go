@@ -1446,25 +1446,25 @@ func TestTopologyEntryBadgeDynamicWidthAndFit(t *testing.T) {
 
 func TestTidePaletteTokensAndTimestampFormat(t *testing.T) {
 	light := lightPalette()
-	if light.dark || light.paper != (color.RGBA{0xf7, 0xf8, 0xfa, 0xff}) {
-		t.Fatalf("light paper = %#v (dark=%v), want #f7f8fa", light.paper, light.dark)
+	if light.dark || light.paper != (color.RGBA{0xf6, 0xf7, 0xf9, 0xff}) {
+		t.Fatalf("light paper = %#v (dark=%v), want #f6f7f9", light.paper, light.dark)
 	}
 	if light.surface != (color.RGBA{0xff, 0xff, 0xff, 0xff}) {
 		t.Fatalf("light surface = %#v, want #ffffff", light.surface)
 	}
-	if light.accent != (color.RGBA{0x0f, 0x62, 0x8b, 0xff}) {
-		t.Fatalf("light accent = %#v, want #0f628b", light.accent)
+	if light.accent != (color.RGBA{0x25, 0x63, 0xeb, 0xff}) {
+		t.Fatalf("light accent = %#v, want #2563eb", light.accent)
 	}
 	if light.flagBorder.A < 55 {
 		t.Fatalf("light flagBorder alpha = %d, want >= 55 for crisp white-field flags", light.flagBorder.A)
 	}
 
 	dark := darkPalette()
-	if !dark.dark || dark.paper != (color.RGBA{0x0b, 0x0c, 0x0e, 0xff}) {
-		t.Fatalf("dark paper = %#v (dark=%v), want #0b0c0e", dark.paper, dark.dark)
+	if !dark.dark || dark.paper != (color.RGBA{0x09, 0x0b, 0x0f, 0xff}) {
+		t.Fatalf("dark paper = %#v (dark=%v), want #090b0f", dark.paper, dark.dark)
 	}
-	if dark.surface != (color.RGBA{0x11, 0x13, 0x17, 0xff}) {
-		t.Fatalf("dark surface = %#v, want #111317", dark.surface)
+	if dark.surface != (color.RGBA{0x10, 0x13, 0x1a, 0xff}) {
+		t.Fatalf("dark surface = %#v, want #10131a", dark.surface)
 	}
 	if dark.accent != (color.RGBA{0x38, 0xbd, 0xf8, 0xff}) {
 		t.Fatalf("dark accent = %#v, want #38bdf8", dark.accent)
@@ -1474,11 +1474,11 @@ func TestTidePaletteTokensAndTimestampFormat(t *testing.T) {
 	}
 
 	ocean := oceanPalette()
-	if !ocean.dark || ocean.paper != (color.RGBA{0x06, 0x13, 0x1a, 0xff}) {
-		t.Fatalf("ocean paper = %#v (dark=%v), want #06131a", ocean.paper, ocean.dark)
+	if !ocean.dark || ocean.paper != (color.RGBA{0x05, 0x11, 0x18, 0xff}) {
+		t.Fatalf("ocean paper = %#v (dark=%v), want #051118", ocean.paper, ocean.dark)
 	}
-	if ocean.surface != (color.RGBA{0x0b, 0x1d, 0x27, 0xff}) {
-		t.Fatalf("ocean surface = %#v, want #0b1d27", ocean.surface)
+	if ocean.surface != (color.RGBA{0x0a, 0x1b, 0x25, 0xff}) {
+		t.Fatalf("ocean surface = %#v, want #0a1b25", ocean.surface)
 	}
 	if ocean.accent != (color.RGBA{0x2d, 0xd4, 0xbf, 0xff}) {
 		t.Fatalf("ocean accent = %#v, want #2dd4bf", ocean.accent)
@@ -1488,8 +1488,8 @@ func TestTidePaletteTokensAndTimestampFormat(t *testing.T) {
 	}
 
 	paper := paperPalette()
-	if paper.dark || paper.paper != (color.RGBA{0xf4, 0xf0, 0xe8, 0xff}) {
-		t.Fatalf("paper canvas = %#v (dark=%v), want #f4f0e8", paper.paper, paper.dark)
+	if paper.dark || paper.paper != (color.RGBA{0xf3, 0xef, 0xe7, 0xff}) {
+		t.Fatalf("paper canvas = %#v (dark=%v), want #f3efe7", paper.paper, paper.dark)
 	}
 	if paper.surface != (color.RGBA{0xff, 0xfd, 0xf9, 0xff}) {
 		t.Fatalf("paper surface = %#v, want #fffdf9", paper.surface)
@@ -2675,6 +2675,153 @@ func TestPrecisionMinimalistVisualInvariantsAndBandedEquivalence(t *testing.T) {
 			checkBanded(t, theme+"/"+style+"/topology", pal, pt.width, th, func(dst *image.RGBA) {
 				pt.draw(dst, face, topoView, pal, 1, opts)
 			})
+		}
+	}
+}
+
+func TestModernPrecisionHeaderCapsulesAndWideUnlockCompactMatrix(t *testing.T) {
+	face, err := loadedFont()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 22, 13, 0, 0, 0, time.UTC)
+
+	services := []struct {
+		id    string
+		label string
+	}{
+		{"service.netflix", "Netflix"},
+		{"service.youtube", "YouTube"},
+		{"service.chatgpt", "ChatGPT"},
+		{"service.claude", "Claude"},
+		{"service.custom.gemini", "Google Gemini"},
+		{"service.custom.perplexity", "Perplexity"},
+		{"service.custom.sora", "OpenAI Sora"},
+		{"service.custom.primevideo", "Amazon Prime Video"},
+		{"service.custom.hbomax", "Max (HBO Max)"},
+		{"service.custom.bahamut", "巴哈姆特动画疯"},
+		{"service.custom.abema", "AbemaTV"},
+		{"service.custom.steam", "Steam 区域定价"},
+	}
+
+	makeNode := func(id, name string, dns bool) model.NodeView {
+		ms := []model.MetricView{
+			{ItemID: "latency.tcp", BackendID: "b1", Label: "TCP 延迟", Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 36, DisplayValue: "36.00 ms"},
+		}
+		for i, svc := range services {
+			m := model.MetricView{
+				ItemID: svc.id, BackendID: "b1", Label: svc.label, Kind: model.MetricService,
+				Status: model.StatusSuccess, UnlockLevel: model.UnlockFull,
+				ServiceRegion: "US", ExitRegion: "US", UnlockRelation: model.UnlockRelationNative,
+				Summary: "解锁 🇺🇸 US",
+			}
+			if dns && i%2 == 0 {
+				m.ServiceRegion = "JP"
+				m.UnlockRelation = model.UnlockRelationCrossRegion
+				m.Summary = "解锁 🇯🇵 JP · DNS?"
+			} else if i == len(services)-1 {
+				m.ServiceRegion = "JPY"
+				m.Summary = "解锁 JPY"
+			} else if i == 3 {
+				m.Status = model.StatusRestricted
+				m.UnlockLevel = model.UnlockRestricted
+				m.Summary = "地区受限"
+			}
+			ms = append(ms, m)
+		}
+		return model.NodeView{NodeID: id, Name: name, Protocol: "vless", State: model.StatusSuccess, Metrics: ms}
+	}
+
+	view := model.ReportView{
+		Title:        defaultReportTitle,
+		State:        model.TaskCompleted,
+		BackendNames: map[string]string{"b1": "本机"},
+		Page:         model.NewPage(0, 20, 2),
+		GeneratedAt:  at,
+		Nodes: []model.NodeView{
+			makeNode("n1", "🇺🇸 US-Native-01", false),
+			makeNode("n2", "🇯🇵 JP-DNS-02", true),
+		},
+	}
+
+	// 1. Wide unlock matrix keeps service columns compact (<= 138px each before panel balancing)
+	//    and English mode has zero CJK across all expanded preset labels.
+	enView := applyViewOptions(view, Options{Lang: model.ReportLangEN})
+	for _, n := range enView.Nodes {
+		for _, m := range n.Metrics {
+			if containsCJK(m.Label) || containsCJK(m.Summary) {
+				t.Fatalf("EN wide unlock metric %s leaked CJK: label=%q summary=%q", m.ItemID, m.Label, m.Summary)
+			}
+		}
+	}
+	ml := sizeMatrix(face, enView, Options{Lang: model.ReportLangEN})
+	for _, col := range ml.cols {
+		if strings.HasPrefix(col.itemID, "service.") && col.width > 138 {
+			t.Errorf("wide unlock service column %s width=%d > 138 compact cap", col.itemID, col.width)
+		}
+	}
+
+	// 2. Modern top bar renders focused KPI capsules (surfaceSubtle pills in row 2) and
+	//    distinct native vs DNS full unlock pills, while maintaining 64px banded parity across all 4 themes x 3 styles.
+	for _, theme := range model.ReportThemes() {
+		for _, style := range model.ReportStyles() {
+			opts := Options{Theme: theme, Style: style, Lang: model.ReportLangEN, Scale: 1}
+			pal := paletteForOptions(opts)
+			pm := preparePanels(face, enView, false, opts)
+			h := pm.draw(nil, face, enView, pal, 1, opts)
+
+			full := image.NewRGBA(image.Rect(0, 0, pm.layout.width, h))
+			for y := 0; y < h; y++ {
+				for x := 0; x < pm.layout.width; x++ {
+					full.SetRGBA(x, y, pal.paper)
+				}
+			}
+			pm.draw(full, face, enView, pal, 1, opts)
+
+			banded := image.NewRGBA(image.Rect(0, 0, pm.layout.width, h))
+			for y0 := 0; y0 < h; y0 += 64 {
+				y1 := min(h, y0+64)
+				band := banded.SubImage(image.Rect(0, y0, pm.layout.width, y1)).(*image.RGBA)
+				for y := y0; y < y1; y++ {
+					for x := 0; x < pm.layout.width; x++ {
+						band.SetRGBA(x, y, pal.paper)
+					}
+				}
+				pm.draw(band, face, enView, pal, 1, opts)
+			}
+			if !bytes.Equal(full.Pix, banded.Pix) {
+				t.Fatalf("theme=%s style=%s wide unlock matrix diverged under 64px banding", theme, style)
+			}
+
+			if style == model.ReportStyleModern {
+				// Focused KPI capsules fill pal.surfaceSubtle inside row 2 (y in [40..62]).
+				kpiCapsulePx := 0
+				for y := 41; y < 61; y++ {
+					for x := matrixMargin; x < pm.layout.width/2; x++ {
+						if full.RGBAAt(x, y) == pal.surfaceSubtle {
+							kpiCapsulePx++
+						}
+					}
+				}
+				if kpiCapsulePx < 400 {
+					t.Errorf("theme=%s modern header expected focused KPI capsules (surfaceSubtle px=%d < 400)", theme, kpiCapsulePx)
+				}
+				// Distinct native (badgeSuccess.bg) and DNS cross-region (badgeDNSUnlock.bg) unlock pills appear in modern table body.
+				nativePx, dnsPx := 0, 0
+				for y := matrixHeaderH + reportTopGap + pm.headerRowH; y < h-footerMinH; y++ {
+					for x := matrixMargin; x < pm.layout.width-matrixMargin; x++ {
+						px := full.RGBAAt(x, y)
+						if px == pal.badgeSuccess.bg {
+							nativePx++
+						} else if px == pal.badgeDNSUnlock.bg {
+							dnsPx++
+						}
+					}
+				}
+				if nativePx < 300 || dnsPx < 300 {
+					t.Errorf("theme=%s modern unlock pills missing distinction: nativePx=%d dnsPx=%d", theme, nativePx, dnsPx)
+				}
+			}
 		}
 	}
 }

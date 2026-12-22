@@ -23,27 +23,27 @@ export const REPORT_THEMES: ReportThemeOption[] = [
     id: "light",
     label: "晨雾白",
     desc: "清透高对比",
-    canvas: "#f7f8fa",
+    canvas: "#f6f7f9",
     surface: "#ffffff",
-    border: "#e1e5ec",
-    ribbonFrom: "#0f628b",
-    ribbonTo: "#1d6fa5",
-    ink: "#111318",
-    muted: "#566070",
-    accent: "#0f628b",
+    border: "#dde2ec",
+    ribbonFrom: "#2563eb",
+    ribbonTo: "#0ea5e9",
+    ink: "#0f172a",
+    muted: "#526075",
+    accent: "#2563eb",
     ok: "#0e7454",
   },
   {
     id: "dark",
     label: "暗夜深蓝",
     desc: "护眼深邃感",
-    canvas: "#0b0c0e",
-    surface: "#111317",
-    border: "#2a303d",
+    canvas: "#090b0f",
+    surface: "#10131a",
+    border: "#2a3142",
     ribbonFrom: "#38bdf8",
-    ribbonTo: "#2dd4bf",
-    ink: "#f3f4f6",
-    muted: "#9aa3b2",
+    ribbonTo: "#818cf8",
+    ink: "#f4f6fa",
+    muted: "#9ba5b8",
     accent: "#38bdf8",
     ok: "#34d399",
   },
@@ -51,9 +51,9 @@ export const REPORT_THEMES: ReportThemeOption[] = [
     id: "ocean",
     label: "潮汐青",
     desc: "深海青墨质感",
-    canvas: "#06131a",
-    surface: "#0b1d27",
-    border: "#1c4053",
+    canvas: "#051118",
+    surface: "#0a1b25",
+    border: "#1d4256",
     ribbonFrom: "#2dd4bf",
     ribbonTo: "#22d3ee",
     ink: "#f0fdfe",
@@ -65,9 +65,9 @@ export const REPORT_THEMES: ReportThemeOption[] = [
     id: "paper",
     label: "暖纸白",
     desc: "暖调杂志排版",
-    canvas: "#f4f0e8",
+    canvas: "#f3efe7",
     surface: "#fffdf9",
-    border: "#e2dacd",
+    border: "#dfd7c8",
     ribbonFrom: "#0f6b6b",
     ribbonTo: "#1d6b85",
     ink: "#1c1916",
@@ -128,61 +128,73 @@ export function ReportThemePicker({
                 : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)] hover:bg-[var(--surface-2)]/60"
             }`}
           >
-            {/* Miniature precision report swatch */}
-            <div
-              className="relative w-full overflow-hidden rounded-lg border"
-              style={{
-                backgroundColor: item.canvas,
-                borderColor: item.border,
-                height: compact ? "38px" : "48px",
-              }}
-            >
+              {/* Miniature precision report swatch */}
               <div
-                className="flex items-center justify-between gap-1 border-b px-1.5 py-1"
+                className="relative w-full overflow-hidden rounded-lg border"
                 style={{
-                  backgroundColor: item.surface,
+                  backgroundColor: item.canvas,
                   borderColor: item.border,
+                  height: compact ? "38px" : "48px",
                 }}
               >
-                <div className="flex items-center gap-1">
-                  <span
-                    className="h-2.5 w-[2.5px] shrink-0 rounded-full"
-                    style={{ backgroundColor: item.accent }}
-                  />
-                  <span
-                    className="h-1.5 w-9 rounded-full opacity-85"
-                    style={{ backgroundColor: item.ink }}
-                  />
-                </div>
-                <span
-                  className="h-1.5 w-3.5 rounded-full"
-                  style={{ backgroundColor: item.ok }}
-                />
-              </div>
-              <div className="px-1.5 py-1">
                 <div
-                  className="flex items-center justify-between gap-1 rounded-md border px-1.5 py-1"
+                  className="flex items-center justify-between gap-1 border-b px-1.5 py-1"
                   style={{
                     backgroundColor: item.surface,
                     borderColor: item.border,
                   }}
                 >
+                  <div className="flex items-center gap-1">
+                    <span
+                      className="h-2.5 w-[2.5px] shrink-0 rounded-full"
+                      style={{
+                        background: `linear-gradient(180deg, ${item.ribbonFrom}, ${item.ribbonTo})`,
+                      }}
+                    />
+                    <span
+                      className="h-1.5 w-9 rounded-full opacity-90"
+                      style={{ backgroundColor: item.ink }}
+                    />
+                  </div>
                   <span
-                    className="h-1 w-7 rounded-full opacity-55"
-                    style={{ backgroundColor: item.muted }}
-                  />
-                  <span
-                    className="h-1 w-6 rounded-full"
-                    style={{ backgroundColor: item.accent }}
+                    className="h-1.5 w-4 rounded-full"
+                    style={{ backgroundColor: item.ok }}
                   />
                 </div>
+                <div className="px-1.5 py-1">
+                  <div
+                    className="flex items-center justify-between gap-1 rounded-md border px-1.5 py-1"
+                    style={{
+                      backgroundColor: item.surface,
+                      borderColor: item.border,
+                      boxShadow:
+                        item.id === "dark" || item.id === "ocean"
+                          ? "inset 0 1px 0 rgba(255,255,255,0.08)"
+                          : undefined,
+                    }}
+                  >
+                    <span
+                      className="h-1 w-7 rounded-full opacity-55"
+                      style={{ backgroundColor: item.muted }}
+                    />
+                    <span className="flex items-center gap-0.5">
+                      <span
+                        className="h-1 w-3 rounded-full opacity-70"
+                        style={{ backgroundColor: item.ok }}
+                      />
+                      <span
+                        className="h-1 w-4 rounded-full"
+                        style={{ backgroundColor: item.accent }}
+                      />
+                    </span>
+                  </div>
+                </div>
+                {selected && (
+                  <span className="absolute right-1.5 top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--brand)] text-[var(--brand-on)] shadow-sm">
+                    <Check className="h-2.5 w-2.5 stroke-[3]" />
+                  </span>
+                )}
               </div>
-              {selected && (
-                <span className="absolute right-1.5 top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--brand)] text-[var(--brand-on)] shadow-sm">
-                  <Check className="h-2.5 w-2.5 stroke-[3]" />
-                </span>
-              )}
-            </div>
 
             <div className="mt-2 flex items-center justify-between gap-1 px-0.5">
               <div className="min-w-0">

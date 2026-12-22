@@ -166,7 +166,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 			} else if pal.style == model.ReportStyleClassic {
 				c.roundRectBorder(bx, row2Y, bw, row2PillH, pillR, pal.badgeNeutral.bg, pal.badgeNeutral.border)
 			} else {
-				c.roundRectBorder(bx, row2Y, bw, row2PillH, pillR, pal.badgeNeutral.bg, pal.rule)
+				c.roundRectBorder(bx, row2Y, bw, row2PillH, pillR, pal.badgeNeutral.bg, blendRGBA(pal.badgeNeutral.bg, pal.border, 0.80))
 			}
 			c.textCenterMidW(bx, bw, row2Y, row2PillH, 11, weightMedium, fittedB, pal.badgeNeutral.fg)
 			rightEdge = bx - 8
@@ -187,7 +187,7 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 			} else if pal.style == model.ReportStyleClassic {
 				c.roundRectBorder(metaX, row2Y, pw, 19, pillR, pal.badgeNeutral.bg, pal.badgeNeutral.border)
 			} else {
-				c.roundRectBorder(metaX, row2Y, pw, 19, pillR, pal.badgeNeutral.bg, pal.rule)
+				c.roundRectBorder(metaX, row2Y, pw, 19, pillR, pal.badgeNeutral.bg, blendRGBA(pal.badgeNeutral.bg, pal.border, 0.80))
 			}
 			c.textCenterMidW(metaX, pw, row2Y, 19, 11, weightSemiBold, protoStr, pal.badgeNeutral.fg)
 			metaX += pw + 8
@@ -472,7 +472,11 @@ func drawNodeSheet(img *image.RGBA, face *fontFace, v model.ReportView, width in
 					if pal.style == model.ReportStyleMinimal {
 						border = pal.rule
 					} else if pal.style != model.ReportStyleClassic {
-						border = blendRGBA(bg, border, 0.68)
+						borderAlpha := 0.60
+						if pal.dark {
+							borderAlpha = 0.66
+						}
+						border = blendRGBA(bg, border, borderAlpha)
 					}
 					badgeR := 6
 					if pal.style == model.ReportStyleClassic {
@@ -712,14 +716,18 @@ func niceAxisCeil(peak float64) float64 {
 // crisp anti-aliased vector download (↓) or upload (↑) arrow.
 func drawDirectionBadge(c sheetCanvas, x, y int, isUpload bool, col color.RGBA, bg color.RGBA) {
 	const sz = 24
-	r := 6
+	r := 7
 	if c.pal.style == model.ReportStyleClassic {
 		r = 4
 	}
 	if c.pal.style == model.ReportStyleMinimal {
 		c.roundRect(x, y, sz, sz, r, bg)
 	} else {
-		c.roundRectBorder(x, y, sz, sz, r, bg, blendRGBA(bg, col, 0.22))
+		borderAlpha := 0.24
+		if c.pal.dark {
+			borderAlpha = 0.30
+		}
+		c.roundRectBorder(x, y, sz, sz, r, bg, blendRGBA(bg, col, borderAlpha))
 	}
 	cx := float64(x) + float64(sz)/2.0
 	cy := float64(y) + float64(sz)/2.0
@@ -998,9 +1006,9 @@ func (c sheetCanvas) speedPanel(x, y, w, h int, m model.MetricView, opts Options
 	innerH := 84
 	baseLineY := float64(innerY + innerH)
 
-	majorGridA, minorGridA := 0.30, 0.14
+	majorGridA, minorGridA := 0.26, 0.12
 	if pal.dark {
-		majorGridA, minorGridA = 0.36, 0.18
+		majorGridA, minorGridA = 0.34, 0.16
 	}
 	drawDashedHLine(c, innerX, innerY, innerW, pal.borderStrong, majorGridA, 2, 4)
 	drawDashedHLine(c, innerX, innerY+innerH/4, innerW, pal.borderStrong, minorGridA, 2, 5)
