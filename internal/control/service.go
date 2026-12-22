@@ -79,6 +79,8 @@ type Controller struct {
 	configMu              sync.RWMutex
 	settingsMu            sync.RWMutex
 	applier               SettingsApplier
+	telegramNotifier      TelegramNotifier
+	terminalObserved      sync.Map
 	slaveMu               sync.RWMutex
 	dynamicSlaveSupports  map[string]func(itemID string) bool
 
@@ -320,6 +322,13 @@ func (c *Controller) Start() {
 				c.geo.Run(ctx)
 			}()
 		}
+
+		// 6. Cron-driven subscription inspection scheduler loop.
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.scheduleLoop(ctx)
+		}()
 	})
 }
 
@@ -1669,6 +1678,8 @@ func (c *Controller) Status(ctx context.Context, actorID, taskID string) (model.
 type TaskStatusView struct {
 	model.TaskStatus
 	DiagnosticMode string       `json:"diagnostic_mode,omitempty"`
+	SubscriptionID string       `json:"subscription_id,omitempty"`
+	ScheduleID     string       `json:"schedule_id,omitempty"`
 	BackendRuns    []BackendRun `json:"backend_runs,omitempty"`
 	// Estimate is the sum of every backend's quota estimate frozen at
 	// confirmation (read-only). It is omitted when the task has no budget.
@@ -1704,6 +1715,8 @@ func (c *Controller) StatusView(ctx context.Context, actorID, taskID string) (Ta
 		return view, nil
 	}
 	view.DiagnosticMode = rec.Params.Diagnostic
+	view.SubscriptionID = rec.SubscriptionID
+	view.ScheduleID = rec.ScheduleID
 	view.CanExportNodes = c.canExportNodes(ctx, actorID, rec, status.Ephemeral)
 	if view.BackendRuns, err = c.backendRuns(rec); err != nil {
 		return TaskStatusView{}, err
@@ -1837,6 +1850,7 @@ func (c *Controller) Result(ctx context.Context, actorID, taskID string) (TaskRe
 		return TaskResult{}, err
 	}
 	result := TaskResult{StartedAt: rec.Task.Progress.StartedAt, NodeKeys: keys, ActorID: rec.Task.UserID, GroupID: rec.GroupID, CreatedAt: rec.Task.CreatedAt, SortBy: rec.Params.SortBy,
+		SubscriptionID: rec.SubscriptionID, ScheduleID: rec.ScheduleID,
 		ResultSet: model.ResultSet{
 			BackendNames: c.backendNames(ctx, rec.Task.Backends), TaskID: taskID, State: rec.Task.State, NodeOrder: nodeOrder, NodeNames: nodeNames, NodeProtocols: nodeProtocols,
 			SelectedItems: append([]string(nil), rec.Task.Selection.Selected...),
@@ -2122,25 +2136,35 @@ func (c *Controller) RetestWithOptions(ctx context.Context, actorID, taskID stri
 		Params:       &params,
 		RuleID:       rec.RuleID,
 	}
-	if !req.FailedOnly {
+	if !req.FailedOnly && len(req.NodeIDs) == 0 {
 		return c.submit(ctx, actorID, submitReq, rec.Task.ID)
 	}
 	if len(rec.Nodes) == 0 {
 		return model.TaskStatus{}, requestError(CodeNotFound, "task node snapshots are not available for retest")
 	}
-	measurements, err := c.store.loadMeasurements(rec.Task.ID)
-	if err != nil {
-		return model.TaskStatus{}, err
+	candidates := rec.Nodes
+	if req.FailedOnly {
+		measurements, err := c.store.loadMeasurements(rec.Task.ID)
+		if err != nil {
+			return model.TaskStatus{}, err
+		}
+		for i := range measurements {
+			model.ReviewServiceEvidence(&measurements[i])
+		}
+		candidates = selectFailedNodes(rec.Nodes, measurements, len(rec.Task.Selection.Selected)*len(rec.Task.Backends))
+		if len(candidates) == 0 {
+			return model.TaskStatus{}, requestError(CodeInvalid, "no failed nodes to retest")
+		}
 	}
-	for i := range measurements {
-		model.ReviewServiceEvidence(&measurements[i])
-	}
-	failedNodes := selectFailedNodes(rec.Nodes, measurements, len(rec.Task.Selection.Selected)*len(rec.Task.Backends))
-	if len(failedNodes) == 0 {
-		return model.TaskStatus{}, requestError(CodeInvalid, "no failed nodes to retest")
+	if len(req.NodeIDs) > 0 {
+		selected, err := filterSelectedNodes(candidates, req.NodeIDs)
+		if err != nil {
+			return model.TaskStatus{}, err
+		}
+		candidates = selected
 	}
 	inRef := rec.Task.Input
-	return c.submitDirectWithNodes(ctx, actorID, submitReq, rec.Task.ID, false, failedNodes, &inRef, rec.Resolver)
+	return c.submitDirectWithNodes(ctx, actorID, submitReq, rec.Task.ID, false, candidates, &inRef, rec.Resolver)
 }
 
 func selectFailedNodes(nodes []model.ProxyNode, measurements []model.Measurement, expectedPerNode int) []model.ProxyNode {
@@ -2335,9 +2359,12 @@ func (c *Controller) ApplyReceipt(ctx context.Context, receipt Receipt) (bool, e
 	}
 	unlock := c.lockTask(receipt.TaskID)
 	applied, err := c.applyReceiptLocked(ctx, receipt)
-	var signalPipeline bool
+	var (
+		signalPipeline bool
+		terminalSnap   *terminalTaskSnapshot
+	)
 	if err == nil && applied {
-		err = c.aggregateTaskLocked(ctx, receipt.TaskID)
+		terminalSnap, err = c.aggregateTaskLocked(ctx, receipt.TaskID)
 		if err == nil {
 			if receipt.Final {
 				signalPipeline = true
@@ -2362,6 +2389,9 @@ func (c *Controller) ApplyReceipt(ctx context.Context, receipt Receipt) (bool, e
 			c.publishTaskMeasurements(receipt.TaskID, receipt.BackendID, receipt.Measurements)
 		}
 		c.publishTaskStatus(ctx, receipt.TaskID)
+		if terminalSnap != nil {
+			c.dispatchTerminalObservation(ctx, terminalSnap)
+		}
 	}
 	return applied, nil
 }
@@ -2511,26 +2541,26 @@ func observationCompleted(m model.Measurement) bool {
 	return false
 }
 
-func (c *Controller) aggregateTaskLocked(ctx context.Context, taskID string) error {
+func (c *Controller) aggregateTaskLocked(ctx context.Context, taskID string) (*terminalTaskSnapshot, error) {
 	rec, err := c.store.loadTask(taskID)
 	if err != nil {
 		if IsCode(err, CodeNotFound) {
 			if _, ok := c.getEphemeral(taskID); ok {
-				return nil
+				return nil, nil
 			}
 		}
-		return err
+		return nil, err
 	}
 	if rec.Task.State.Terminal() {
-		return nil
+		return nil, nil
 	}
 	runs, err := c.store.loadBackendRuns(taskID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	measurements, err := c.store.loadMeasurements(taskID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	selected := rec.Task.Selection.Selected
 	plannedPerBackend := len(rec.Nodes) * len(selected)
@@ -2645,12 +2675,19 @@ func (c *Controller) aggregateTaskLocked(ctx context.Context, taskID string) err
 		rec.Task.Failure = nil
 	}
 	if err := c.store.updateTask(rec, rec.Task.UpdatedAt); err != nil {
-		return err
+		return nil, err
 	}
-	if rec.Task.State.Terminal() && (c.isEphemeralPending(taskID) || c.RetentionDays(ctx) == 0) {
-		return c.finalizeEphemeralLocked(ctx, taskID)
+	var terminalSnap *terminalTaskSnapshot
+	if rec.Task.State.Terminal() {
+		isEphemeral := c.isEphemeralPending(taskID) || c.RetentionDays(ctx) == 0
+		terminalSnap = c.buildTerminalTaskSnapshot(rec, measurements, isEphemeral)
+		if isEphemeral {
+			if err := c.finalizeEphemeralLocked(ctx, taskID); err != nil {
+				return nil, err
+			}
+		}
 	}
-	return nil
+	return terminalSnap, nil
 }
 
 // clampBackendProgress keeps Done+Failed+Skipped within Total (a duplicate or

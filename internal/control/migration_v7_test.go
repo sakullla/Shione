@@ -15,8 +15,8 @@ import (
 func TestFreshDatabaseIsSchemaV7(t *testing.T) {
 	env := newTestEnv(t, false)
 	db := env.ctrl.store.db
-	if v := schemaVersion(t, db); v != currentSchemaVersion || currentSchemaVersion != 11 {
-		t.Fatalf("fresh schema version %d (current %d), want 11", v, currentSchemaVersion)
+	if v := schemaVersion(t, db); v != currentSchemaVersion || currentSchemaVersion != 12 {
+		t.Fatalf("fresh schema version %d (current %d), want 12", v, currentSchemaVersion)
 	}
 	var tbl string
 	if err := db.QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name='user_preferences'").Scan(&tbl); err != nil || tbl != "user_preferences" {
@@ -99,8 +99,8 @@ PRAGMA foreign_keys = ON;
 
 	ctrl := env.reopen(false)
 	db := ctrl.store.db
-	if v := schemaVersion(t, db); v != 11 {
-		t.Fatalf("upgraded schema version = %d, want 11", v)
+	if v := schemaVersion(t, db); v != 12 {
+		t.Fatalf("upgraded schema version = %d, want 12", v)
 	}
 
 	// Verify a pre-upgrade backup snapshot was written alongside the DB file.

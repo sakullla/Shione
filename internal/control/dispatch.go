@@ -39,12 +39,23 @@ func (c *Controller) Cancel(ctx context.Context, actor, id string) (model.TaskSt
 	removedFromQueue, remainingQueued := c.scheduler.removeQueued(id)
 	unlock := c.lockTask(id)
 	err := c.cancelState(ctx, id)
-	if err == nil && (c.isEphemeralPending(id) || c.RetentionDays(ctx) == 0) {
-		_ = c.finalizeEphemeralLocked(ctx, id)
+	var terminalSnap *terminalTaskSnapshot
+	if err == nil {
+		isEphemeral := c.isEphemeralPending(id) || c.RetentionDays(ctx) == 0
+		if rec, lErr := c.store.loadTask(id); lErr == nil && rec.Task.State.Terminal() {
+			measurements, _ := c.store.loadMeasurements(id)
+			terminalSnap = c.buildTerminalTaskSnapshot(rec, measurements, isEphemeral)
+		}
+		if isEphemeral {
+			_ = c.finalizeEphemeralLocked(ctx, id)
+		}
 	}
 	unlock()
 	if err != nil {
 		return model.TaskStatus{}, err
+	}
+	if terminalSnap != nil {
+		c.dispatchTerminalObservation(ctx, terminalSnap)
 	}
 	c.clearPipelineSignals(id)
 	if removedFromQueue {
@@ -185,7 +196,19 @@ func (c *Controller) DispatchTask(ctx context.Context, id string) error {
 	}
 	// Revoke new admissions only. A previously accepted attempt still needs
 	// reconciliation even when the owner no longer has testing privileges.
+	// Scheduled group inspections fall back to persisted group grants if the
+	// Telegram Bot membership verifier is temporarily offline.
 	_, g, authErr := c.scopeActor(ctx, rec.Task.UserID, rec.GroupID, false)
+	if authErr != nil && rec.ScheduleID != "" && rec.GroupID != "" && errors.Is(authErr, ErrMembershipUnavailable) {
+		if persisted, gErr := c.Group(ctx, rec.GroupID); gErr == nil {
+			if persisted.Enabled && persisted.Policy.Enabled && (persisted.Policy.SchedulesEnabled == nil || *persisted.Policy.SchedulesEnabled) {
+				g = persisted
+				authErr = nil
+			} else {
+				authErr = requestError(CodeForbidden, "group is disabled")
+			}
+		}
+	}
 	runOne := func(backendID string, run BackendRun) error {
 		if run.State == RunPending {
 			if authErr != nil && (errors.Is(authErr, ErrMembershipUnavailable) || !IsCode(authErr, CodeForbidden) && !IsCode(authErr, CodeUnauthorized) && !IsCode(authErr, CodeNotFound)) {
@@ -235,9 +258,12 @@ func (c *Controller) DispatchTask(ctx context.Context, id string) error {
 				all = append(all, e)
 			}
 			unlockMid := c.lockTask(id)
-			_ = c.aggregateTaskLocked(ctx, id)
+			midSnap, _ := c.aggregateTaskLocked(ctx, id)
 			unlockMid()
 			c.publishTaskStatus(ctx, id)
+			if midSnap != nil {
+				c.dispatchTerminalObservation(ctx, midSnap)
+			}
 		}
 	case mode == model.BackendModePipeline && len(rec.Task.Backends) > 1:
 		sigs := c.initPipelineSignals(id, rec.Task.Backends)
@@ -305,9 +331,12 @@ func (c *Controller) DispatchTask(ctx context.Context, id string) error {
 		}
 	}
 	unlock := c.lockTask(id)
-	aggErr := c.aggregateTaskLocked(ctx, id)
+	terminalSnap, aggErr := c.aggregateTaskLocked(ctx, id)
 	unlock()
 	c.publishTaskStatus(ctx, id)
+	if terminalSnap != nil {
+		c.dispatchTerminalObservation(ctx, terminalSnap)
+	}
 	return errors.Join(append(all, aggErr)...)
 }
 
@@ -563,11 +592,15 @@ func (c *Controller) settleDeletedBackendRun(ctx context.Context, id, bid string
 	if run.Attempt <= 0 || run.State == RunPending {
 		failure := deletedBackendFailure(id, bid, agent, false)
 		err = c.skip(ctx, id, bid, failure.Code, failure.Message, failure.Owner, RunFailed)
+		var terminalSnap *terminalTaskSnapshot
 		if err == nil {
-			err = c.aggregateTaskLocked(ctx, id)
+			terminalSnap, err = c.aggregateTaskLocked(ctx, id)
 		}
 		unlock()
 		c.publishTaskStatus(ctx, id)
+		if terminalSnap != nil {
+			c.dispatchTerminalObservation(ctx, terminalSnap)
+		}
 		return err
 	}
 	attempt := run.Attempt

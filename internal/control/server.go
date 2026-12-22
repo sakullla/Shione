@@ -64,6 +64,9 @@ func (s *Server) Handler() http.Handler {
 	s.agentRoutes(mux)
 	s.shareRoutes(mux)
 	s.tokenRoutes(mux)
+	s.subscriptionRoutes(mux)
+	s.scheduleRoutes(mux)
+	s.notificationRoutes(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})

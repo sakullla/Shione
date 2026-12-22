@@ -378,8 +378,10 @@ type SubmitRequest struct {
 	Backends           []string            `json:"backends"`
 	Params             *Params             `json:"params,omitempty"`
 	// RuleID is internal: rule submission records which rule produced the task.
-	RuleID    string `json:"rule_id,omitempty"`
-	Ephemeral bool   `json:"ephemeral,omitempty"`
+	RuleID         string `json:"rule_id,omitempty"`
+	SubscriptionID string `json:"subscription_id,omitempty"`
+	ScheduleID     string `json:"-"`
+	Ephemeral      bool   `json:"ephemeral,omitempty"`
 	// Direct enables atomic one-step launch without a throwaway draft:
 	// omitted backends auto-select default online backends, and empty nodes,
 	// all-offline backends, unavailable items, capability restrictions or
@@ -413,14 +415,16 @@ type ConcurrencyLimitExceeded struct {
 	Source         string `json:"source"`
 }
 
-// RetestRequest optionally scopes a task retest to only previously failed nodes.
+// RetestRequest optionally scopes a task retest to previously failed nodes,
+// a single diagnostic node, or an explicit subset of node instance IDs.
 type RetestRequest struct {
 	DiagnosticVersions map[string]string `json:"diagnostic_versions,omitempty"`
 	// Only the in-process Telegram adapter can bind a diagnostic to a launch.
-	ContinuationID string `json:"-"`
-	Diagnostic     string `json:"diagnostic,omitempty"`
-	NodeID         string `json:"node_id,omitempty"`
-	FailedOnly     bool   `json:"failed_only,omitempty"`
+	ContinuationID string   `json:"-"`
+	Diagnostic     string   `json:"diagnostic,omitempty"`
+	NodeID         string   `json:"node_id,omitempty"`
+	NodeIDs        []string `json:"node_ids,omitempty"`
+	FailedOnly     bool     `json:"failed_only,omitempty"`
 }
 
 // RuleSubmitRequest executes a saved rule with an input and optional per-run
@@ -514,6 +518,8 @@ type TaskResult struct {
 	ExpiresAt        *time.Time        `json:"expires_at,omitempty"`
 	CanExportNodes   bool              `json:"can_export_nodes,omitempty"`
 	SortBy           string            `json:"sort_by,omitempty"`
+	SubscriptionID   string            `json:"subscription_id,omitempty"`
+	ScheduleID       string            `json:"schedule_id,omitempty"`
 	model.ResultSet
 	BackendRuns []BackendRun      `json:"backend_runs,omitempty"`
 	ScriptRuns  []model.ScriptRun `json:"script_runs,omitempty"`

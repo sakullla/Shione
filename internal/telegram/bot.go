@@ -295,6 +295,31 @@ func (b *Bot) Close() {
 	b.wg.Wait()
 }
 
+// SendNotification delivers a controlled operational notification (such as a
+// scheduled inspection alert) to a private or group chat via the Bot client.
+func (b *Bot) SendNotification(ctx context.Context, chatID int64, text string) error {
+	if b == nil || b.client == nil {
+		return errors.New("telegram: bot is not running")
+	}
+	if chatID == 0 {
+		return errors.New("telegram: chat id is required")
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return errors.New("telegram: notification text is empty")
+	}
+	b.closeMu.RLock()
+	closed := b.closed
+	b.closeMu.RUnlock()
+	if closed {
+		return errors.New("telegram: bot is closed")
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_, err := b.client.SendMessage(sendCtx, chatID, text)
+	return err
+}
+
 func (b *Bot) startBackground(fn func(ctx context.Context)) bool {
 	b.closeMu.RLock()
 	if b.closed || b.watchCtx == nil || b.watchCtx.Err() != nil {

@@ -456,6 +456,9 @@ func (a *App) ApplyTelegram(_ context.Context, cfg control.TelegramSettings) err
 		oldCancel()
 	}
 	if oldBot != nil {
+		if a.ctrl != nil {
+			a.ctrl.SetTelegramNotifier(nil)
+		}
 		oldBot.Close()
 	}
 	if oldDone != nil {
@@ -503,6 +506,9 @@ func (a *App) ApplyTelegram(_ context.Context, cfg control.TelegramSettings) err
 	a.telegramToken = token
 	a.telegramErr = ""
 	a.rtMu.Unlock()
+	if a.ctrl != nil {
+		a.ctrl.SetTelegramNotifier(bot)
+	}
 
 	a.wg.Add(1)
 	go func() {

@@ -92,6 +92,16 @@ func transferTaskHistory(ctx context.Context, tx *sql.Tx, oldID, newID string) e
 	if err := moveBackendQuotas(ctx, tx, oldID, newID); err != nil {
 		return err
 	}
+	// Transfer personal subscriptions, schedules and trend metrics ownership.
+	if _, err := tx.ExecContext(ctx, "UPDATE subscriptions SET user_id=? WHERE user_id=? AND group_id=''", newID, oldID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE schedules SET user_id=? WHERE user_id=? AND group_id=''", newID, oldID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE subscription_metrics SET user_id=? WHERE user_id=? AND group_id=''", newID, oldID); err != nil {
+		return err
+	}
 	// Preserve user preferences when linking a Telegram identity to a Web
 	// account if the destination account does not yet have saved preferences.
 	var oldPrefs string

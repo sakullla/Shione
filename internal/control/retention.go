@@ -508,21 +508,22 @@ func (c *Controller) PurgeExpiredTasks(ctx context.Context) (int, error) {
 	rows.Close()
 
 	purged := 0
-	if len(ids) > 0 {
-		tx, err := c.store.db.BeginTx(ctx, nil)
-		if err != nil {
+	tx, err := c.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	for _, id := range ids {
+		if err := rollupAndDeleteTaskTx(ctx, tx, id); err != nil {
 			return 0, err
 		}
-		defer tx.Rollback()
-		for _, id := range ids {
-			if err := rollupAndDeleteTaskTx(ctx, tx, id); err != nil {
-				return 0, err
-			}
-			purged++
-		}
-		if err := tx.Commit(); err != nil {
-			return 0, err
-		}
+		purged++
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM subscription_metrics WHERE recorded_at < ?", cutoff); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
 	}
 	c.ephemeralMu.Lock()
 	c.lastCleanupAt = now
@@ -568,6 +569,9 @@ func (c *Controller) PurgeAllTasks(ctx context.Context, actor string) (int, Rete
 			return 0, RetentionStatus{}, err
 		}
 		purged++
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM subscription_metrics"); err != nil {
+		return 0, RetentionStatus{}, err
 	}
 	if err := auditIdentity(tx, c.now().UnixNano(), actor, "", "tasks.purge_all", fmt.Sprintf("%d", purged)); err != nil {
 		return 0, RetentionStatus{}, err
@@ -889,6 +893,12 @@ func (c *Controller) DeleteRule(ctx context.Context, actor, id string) error {
 	}
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, "DELETE FROM rules WHERE id=?", id); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE subscriptions SET default_rule_id='' WHERE default_rule_id=?", id); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE schedules SET rule_id='' WHERE rule_id=?", id); err != nil {
 		return err
 	}
 	if err = clearDefaultRuleRefsTx(ctx, tx, id, now); err != nil {

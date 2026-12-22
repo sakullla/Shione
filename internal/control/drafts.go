@@ -704,9 +704,37 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 		}
 	}
 
-	canonicalActor, g, err := c.scopeActor(ctx, actor, req.GroupID, false)
+	var (
+		canonicalActor string
+		g              Group
+		err            error
+	)
+	if isScheduledGroupExecution(ctx, req.GroupID) {
+		canonicalActor = actor
+		if validTelegramID(canonicalActor) {
+			if resolved, rErr := c.ResolveTelegram(ctx, canonicalActor); rErr == nil {
+				canonicalActor = resolved
+			}
+		}
+		g, err = c.Group(ctx, req.GroupID)
+		if err == nil && (!g.Enabled || !g.Policy.Enabled) {
+			err = requestError(CodeForbidden, "group is disabled")
+		}
+	} else {
+		canonicalActor, g, err = c.scopeActor(ctx, actor, req.GroupID, false)
+	}
 	if err != nil {
 		return none, err
+	}
+	if subID := strings.TrimSpace(req.SubscriptionID); subID != "" && req.ScheduleID == "" {
+		subRow, _, _, _, sErr := c.authorizeSubscription(ctx, canonicalActor, subID, false)
+		if sErr != nil {
+			return none, sErr
+		}
+		if subRow.sub.GroupID != req.GroupID {
+			return none, requestError(CodeForbidden, "subscription belongs to a different space")
+		}
+		req.SubscriptionID = subRow.sub.ID
 	}
 	if err := req.Filter.Validate(); err != nil {
 		return none, requestError(CodeInvalid, "invalid filter: %s", err.Error())
@@ -921,15 +949,17 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 	now := c.now()
 	taskID := newID("task")
 	rec := &taskRecord{
-		GroupID:      p.GroupID,
-		RuleID:       d.RuleID,
-		RetryOf:      d.RetryOf,
-		Params:       p.Params,
-		Nodes:        d.Nodes,
-		Resolver:     d.Resolver,
-		Input:        d.Request.Input,
-		Scripts:      frozenScripts(scripts, p.Selection),
-		PerNodeLimit: d.Request.PerNodeLimit,
+		GroupID:        p.GroupID,
+		RuleID:         d.RuleID,
+		RetryOf:        d.RetryOf,
+		SubscriptionID: req.SubscriptionID,
+		ScheduleID:     req.ScheduleID,
+		Params:         p.Params,
+		Nodes:          d.Nodes,
+		Resolver:       d.Resolver,
+		Input:          d.Request.Input,
+		Scripts:        frozenScripts(scripts, p.Selection),
+		PerNodeLimit:   d.Request.PerNodeLimit,
 		Task: model.Task{
 			ID: taskID, UserID: canonicalActor, Input: p.Input, Filter: p.Filter,
 			Items: taskSelection.Selected, Backends: p.SelectedBackends, Selection: taskSelection,
@@ -998,16 +1028,25 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 		return none, err
 	}
 	isEphemeral := req.Ephemeral || c.RetentionDays(ctx) == 0
+	var terminalSnap *terminalTaskSnapshot
+	if rec.Task.State.Terminal() {
+		terminalSnap = c.buildTerminalTaskSnapshot(rec, nil, isEphemeral)
+	}
 	if isEphemeral {
 		c.markEphemeralPending(taskID)
 		if rec.Task.State.Terminal() {
 			unlock := c.lockTask(taskID)
 			_ = c.finalizeEphemeralLocked(ctx, taskID)
 			unlock()
+			if terminalSnap != nil {
+				c.dispatchTerminalObservation(ctx, terminalSnap)
+			}
 			if entry, ok := c.getEphemeral(taskID); ok {
 				return entry.Status, nil
 			}
 		}
+	} else if terminalSnap != nil {
+		c.dispatchTerminalObservation(ctx, terminalSnap)
 	}
 	if rec.Task.State == model.TaskPending && c.cfg.AutoDispatch {
 		c.enqueueTask(rec)

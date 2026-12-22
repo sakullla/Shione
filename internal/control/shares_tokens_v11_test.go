@@ -44,8 +44,8 @@ PRAGMA user_version = 10;
 	}
 
 	ctrl := env.reopen(false)
-	if v := schemaVersion(t, ctrl.store.db); v != 11 {
-		t.Fatalf("schema version after v10->v11 = %d, want 11", v)
+	if v := schemaVersion(t, ctrl.store.db); v != 12 {
+		t.Fatalf("schema version after v10->v12 = %d, want 12", v)
 	}
 	// Existing task survived migration intact.
 	if st, err := ctrl.Status(ctx, "alice", task.TaskID); err != nil || st.TaskID != task.TaskID {
@@ -62,8 +62,8 @@ PRAGMA user_version = 10;
 	}
 
 	ctrl2 := env.reopen(false)
-	if v := schemaVersion(t, ctrl2.store.db); v != 11 {
-		t.Fatalf("reopened v11 version = %d", v)
+	if v := schemaVersion(t, ctrl2.store.db); v != 12 {
+		t.Fatalf("reopened v12 version = %d", v)
 	}
 	if _, err := ctrl2.ShareView(ctx, share.Token); err != nil {
 		t.Fatalf("share lost after reopen: %v", err)

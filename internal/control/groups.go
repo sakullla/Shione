@@ -59,6 +59,12 @@ type GroupPolicy struct {
 	// for tasks, PNG exports, shares and Telegram images belonging to this group.
 	// Nil inherits instance defaults without change.
 	ReportPrefs *model.ReportPreferences `json:"report_prefs,omitempty"`
+	// SchedulesEnabled controls whether scheduled inspections are permitted in
+	// this group. Nil inherits the instance setting (enabled by default).
+	SchedulesEnabled *bool `json:"schedules_enabled,omitempty"`
+	// MaxSchedules optionally caps the number of scheduled inspections in this
+	// group (0 inherits the instance default).
+	MaxSchedules int `json:"max_schedules,omitempty"`
 }
 
 // DirectImageEnabled reports whether the policy explicitly enables direct
@@ -391,7 +397,7 @@ func (c *Controller) ConfigureGroup(ctx context.Context, actor, id string, in Gr
 	if _, err := c.RequireGroup(ctx, actor, id, true); err != nil {
 		return Group{}, err
 	}
-	if !validLimits(in.Limits) || in.MaxConcurrency < 0 {
+	if !validLimits(in.Limits) || in.MaxConcurrency < 0 || in.MaxSchedules < 0 {
 		return Group{}, requestError(CodeInvalid, "invalid group limits")
 	}
 	if in.ReportPrefs != nil {

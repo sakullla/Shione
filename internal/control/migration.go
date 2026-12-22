@@ -16,7 +16,7 @@ const identitySchemaVersion = 1
 
 // currentSchemaVersion is the newest layout this build writes. Older builds
 // refuse to open a newer file, so upgrades are one-way without a backup.
-const currentSchemaVersion = 11
+const currentSchemaVersion = 12
 
 // Built-in Cloudflare bandwidth preset endpoints (legacy fixed-size / 100 MiB
 // chunk vs. 50 MiB duration-driven sustained testing under Cloudflare's
@@ -43,6 +43,9 @@ func (s *Store) migrate() error {
 	}
 	if version == currentSchemaVersion {
 		return nil
+	}
+	if version == 11 {
+		return s.upgradeTaskSchema(v12SubscriptionsAndSchedulesSchema)
 	}
 	if version == 10 {
 		return s.upgradeTaskSchema(v11ShareAndAPITokensSchema)
@@ -557,6 +560,119 @@ CREATE TABLE IF NOT EXISTS user_api_tokens (
 CREATE INDEX IF NOT EXISTS user_api_tokens_user_idx ON user_api_tokens(user_id, created_at);
 INSERT OR REPLACE INTO migration_history VALUES(11,unixepoch(),0);
 PRAGMA user_version=11;
+`)
+	if err != nil {
+		return err
+	}
+	return v12SubscriptionsAndSchedulesSchema(tx)
+}
+
+// v12SubscriptionsAndSchedulesSchema (v12) adds the AES-256-GCM encrypted
+// subscription library, cron-driven inspection schedules, subscription trend
+// metrics, and optional subscription/schedule foreign references on tasks.
+func v12SubscriptionsAndSchedulesSchema(tx *sql.Tx) error {
+	if _, err := tx.Exec(`
+CREATE TABLE IF NOT EXISTS subscriptions (
+	id TEXT PRIMARY KEY,
+	user_id TEXT NOT NULL,
+	group_id TEXT NOT NULL DEFAULT '',
+	name TEXT NOT NULL,
+	note TEXT NOT NULL DEFAULT '',
+	tags_json TEXT NOT NULL DEFAULT '[]',
+	source_kind TEXT NOT NULL,
+	source_cipher BLOB NOT NULL,
+	source_preview TEXT NOT NULL DEFAULT '',
+	default_rule_id TEXT NOT NULL DEFAULT '',
+	default_preset_id TEXT NOT NULL DEFAULT '',
+	default_items_json TEXT NOT NULL DEFAULT '[]',
+	default_backends_json TEXT NOT NULL DEFAULT '[]',
+	sub_info_json TEXT NOT NULL DEFAULT '',
+	sub_info_updated_at INTEGER NOT NULL DEFAULT 0,
+	last_task_id TEXT NOT NULL DEFAULT '',
+	last_run_at INTEGER NOT NULL DEFAULT 0,
+	last_summary_json TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS subscriptions_scope_idx ON subscriptions(user_id, group_id, updated_at);
+CREATE INDEX IF NOT EXISTS subscriptions_group_idx ON subscriptions(group_id, updated_at);
+
+CREATE TABLE IF NOT EXISTS schedules (
+	id TEXT PRIMARY KEY,
+	user_id TEXT NOT NULL,
+	group_id TEXT NOT NULL DEFAULT '',
+	subscription_id TEXT NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	cron_expr TEXT NOT NULL,
+	enabled INTEGER NOT NULL DEFAULT 1,
+	backends_json TEXT NOT NULL DEFAULT '[]',
+	items_json TEXT NOT NULL DEFAULT '[]',
+	rule_id TEXT NOT NULL DEFAULT '',
+	filter_json TEXT NOT NULL DEFAULT '{}',
+	params_json TEXT NOT NULL DEFAULT '{}',
+	alert_config_json TEXT NOT NULL DEFAULT '{}',
+	consecutive_failures INTEGER NOT NULL DEFAULT 0,
+	paused_reason TEXT NOT NULL DEFAULT '',
+	last_run_at INTEGER NOT NULL DEFAULT 0,
+	last_task_id TEXT NOT NULL DEFAULT '',
+	last_status TEXT NOT NULL DEFAULT '',
+	next_run_at INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS schedules_due_idx ON schedules(enabled, next_run_at);
+CREATE INDEX IF NOT EXISTS schedules_sub_idx ON schedules(subscription_id);
+CREATE INDEX IF NOT EXISTS schedules_scope_idx ON schedules(group_id, user_id, updated_at);
+
+CREATE TABLE IF NOT EXISTS subscription_metrics (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	subscription_id TEXT NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+	schedule_id TEXT NOT NULL DEFAULT '',
+	task_id TEXT NOT NULL DEFAULT '',
+	group_id TEXT NOT NULL DEFAULT '',
+	user_id TEXT NOT NULL DEFAULT '',
+	recorded_at INTEGER NOT NULL,
+	state TEXT NOT NULL,
+	nodes_total INTEGER NOT NULL DEFAULT 0,
+	nodes_healthy INTEGER NOT NULL DEFAULT 0,
+	nodes_failed INTEGER NOT NULL DEFAULT 0,
+	pass_rate REAL NOT NULL DEFAULT 0,
+	avg_latency_ms REAL NOT NULL DEFAULT 0,
+	min_latency_ms REAL NOT NULL DEFAULT 0,
+	avg_download_mbps REAL NOT NULL DEFAULT 0,
+	peak_download_mbps REAL NOT NULL DEFAULT 0,
+	avg_upload_mbps REAL NOT NULL DEFAULT 0,
+	peak_upload_mbps REAL NOT NULL DEFAULT 0,
+	unlock_hits INTEGER NOT NULL DEFAULT 0,
+	unlock_summary_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS subscription_metrics_sub_time_idx ON subscription_metrics(subscription_id, recorded_at);
+CREATE INDEX IF NOT EXISTS subscription_metrics_recorded_idx ON subscription_metrics(recorded_at);
+`); err != nil {
+		return err
+	}
+	for _, col := range []struct {
+		name string
+		ddl  string
+	}{
+		{"subscription_id", "ALTER TABLE tasks ADD COLUMN subscription_id TEXT NOT NULL DEFAULT ''"},
+		{"schedule_id", "ALTER TABLE tasks ADD COLUMN schedule_id TEXT NOT NULL DEFAULT ''"},
+	} {
+		var count int
+		if err := tx.QueryRow("SELECT count(*) FROM pragma_table_info('tasks') WHERE name=?", col.name).Scan(&count); err != nil {
+			return err
+		}
+		if count == 0 {
+			if _, err := tx.Exec(col.ddl); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := tx.Exec(`
+CREATE INDEX IF NOT EXISTS tasks_subscription_idx ON tasks(subscription_id, created_at);
+CREATE INDEX IF NOT EXISTS tasks_schedule_idx ON tasks(schedule_id, created_at);
+INSERT OR REPLACE INTO migration_history VALUES(12,unixepoch(),0);
+PRAGMA user_version=12;
 `)
 	return err
 }

@@ -530,12 +530,14 @@ func (s *Store) listScripts() ([]Script, error) {
 // taskRecord is the internal, fully materialized task snapshot. Restricted
 // fields (raw input, node configs) never leave this package.
 type taskRecord struct {
-	ReportNumber int64
-	Task         model.Task
-	RuleID       string
-	RetryOf      string
-	Input        InputRequest
-	Nodes        []model.ProxyNode
+	ReportNumber   int64
+	Task           model.Task
+	RuleID         string
+	RetryOf        string
+	SubscriptionID string
+	ScheduleID     string
+	Input          InputRequest
+	Nodes          []model.ProxyNode
 	// Resolver is the subscription's hosts/dns settings frozen with Nodes.
 	Resolver     *model.ResolverProfile
 	Scripts      []Script
@@ -550,11 +552,11 @@ func (s *Store) insertTask(tx *sql.Tx, rec *taskRecord, at time.Time) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`INSERT INTO tasks(id, group_id, user_id, rule_id, retry_of, state, input_kind, input_ref, input_file,
+	_, err = tx.Exec(`INSERT INTO tasks(id, group_id, user_id, rule_id, retry_of, subscription_id, schedule_id, state, input_kind, input_ref, input_file,
 			filter_json, items_json, backends_json, selection_json, params_json, progress_json, failure_json,
 			recognized, valid, filtered, created_at, updated_at)
-		VALUES(?, ?, `+canonicalUserSQL+`, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		task.ID, rec.GroupID, task.UserID, task.UserID, rec.RuleID, rec.RetryOf, string(task.State), string(task.Input.Kind), task.Input.Value,
+		VALUES(?, ?, `+canonicalUserSQL+`, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		task.ID, rec.GroupID, task.UserID, task.UserID, rec.RuleID, rec.RetryOf, rec.SubscriptionID, rec.ScheduleID, string(task.State), string(task.Input.Kind), task.Input.Value,
 		task.Input.FileName, filter, items, backends, selection, params, progress, failure,
 		task.RecognizedNodes, task.ValidNodes, task.FilteredNodes, task.CreatedAt.UnixNano(), at.UnixNano())
 	if err != nil {
@@ -672,7 +674,7 @@ func nonNilStrings(in []string) []string {
 }
 
 func (s *Store) loadTask(id string) (*taskRecord, error) {
-	row := s.reader().QueryRow(`SELECT (SELECT number FROM tasks_links WHERE resource=tasks.id),id, group_id, user_id, rule_id, retry_of, state, input_kind, input_ref, input_file,
+	row := s.reader().QueryRow(`SELECT (SELECT number FROM tasks_links WHERE resource=tasks.id),id, group_id, user_id, rule_id, retry_of, subscription_id, schedule_id, state, input_kind, input_ref, input_file,
 		filter_json, items_json, backends_json, selection_json, params_json, progress_json, failure_json,
 		recognized, valid, filtered, created_at, updated_at
 		FROM tasks WHERE id = ?`, id)
@@ -684,7 +686,7 @@ func (s *Store) loadTask(id string) (*taskRecord, error) {
 		createdAt, updatedAt                    int64
 	)
 	task := model.Task{}
-	err := row.Scan(&rec.ReportNumber, &task.ID, &rec.GroupID, &task.UserID, &rec.RuleID, &rec.RetryOf, &state, &task.Input.Kind,
+	err := row.Scan(&rec.ReportNumber, &task.ID, &rec.GroupID, &task.UserID, &rec.RuleID, &rec.RetryOf, &rec.SubscriptionID, &rec.ScheduleID, &state, &task.Input.Kind,
 		&task.Input.Value, &task.Input.FileName, &filterJSON, &itemsJSON, &backendsJSON, &selectionJSON,
 		&paramsJSON, &progressJSON, &failureJSON, &task.RecognizedNodes, &task.ValidNodes, &task.FilteredNodes,
 		&createdAt, &updatedAt)
@@ -862,7 +864,7 @@ func (s *Store) updateTask(rec *taskRecord, at time.Time) error {
 
 func (s *Store) listTaskStatuses(userID string, admin bool, group string) ([]TaskStatusView, error) {
 	query := `SELECT id, state, progress_json, failure_json, updated_at, user_id,created_at,group_id,selection_json,filtered,(SELECT number FROM tasks_links WHERE resource=tasks.id),
-		coalesce(json_extract(params_json,'$.diagnostic'),'') FROM tasks WHERE group_id=?`
+		coalesce(json_extract(params_json,'$.diagnostic'),''), subscription_id, schedule_id FROM tasks WHERE group_id=?`
 	args := []any{group}
 	if !admin {
 		query += ` AND user_id = ?`
@@ -886,7 +888,7 @@ func (s *Store) listTaskStatuses(userID string, admin bool, group string) ([]Tas
 			selection string
 			filtered  int
 		)
-		if err := rows.Scan(&status.TaskID, &state, &progress, &failure, &updatedAt, &status.ActorID, &createdAt, &status.GroupID, &selection, &filtered, &status.ReportNumber, &status.DiagnosticMode); err != nil {
+		if err := rows.Scan(&status.TaskID, &state, &progress, &failure, &updatedAt, &status.ActorID, &createdAt, &status.GroupID, &selection, &filtered, &status.ReportNumber, &status.DiagnosticMode, &status.SubscriptionID, &status.ScheduleID); err != nil {
 			return nil, err
 		}
 		status.CreatedAt = time.Unix(0, createdAt)

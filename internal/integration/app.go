@@ -254,6 +254,9 @@ func (a *App) startTelegram(ctx context.Context) error {
 		return fmt.Errorf("start telegram bot: %w", err)
 	}
 	a.bot = bot
+	if a.ctrl != nil {
+		a.ctrl.SetTelegramNotifier(bot)
+	}
 	a.wg.Add(1)
 	go func() {
 		defer a.wg.Done()
@@ -689,6 +692,9 @@ func (a *App) Close() error {
 			botCancel()
 		}
 		if bot != nil {
+			if a.ctrl != nil {
+				a.ctrl.SetTelegramNotifier(nil)
+			}
 			bot.Close()
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
