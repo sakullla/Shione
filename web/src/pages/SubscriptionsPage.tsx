@@ -258,6 +258,8 @@ export function SubscriptionsPage({
 
   const reqSeqRef = useRef(0);
   const trendReqRef = useRef(0);
+  const editReqSeqRef = useRef(0);
+  const formKindManualRef = useRef(false);
   const handledInitialRef = useRef("");
 
   const activeSpaceName = useMemo(
@@ -306,6 +308,8 @@ export function SubscriptionsPage({
   }, [activeGroup]);
 
   useEffect(() => {
+    editReqSeqRef.current += 1;
+    setLoadingSource(false);
     setActiveTag("");
     setSearch("");
     setTrendSub(null);
@@ -315,6 +319,7 @@ export function SubscriptionsPage({
     return () => {
       reqSeqRef.current += 1;
       trendReqRef.current += 1;
+      editReqSeqRef.current += 1;
     };
   }, [loadData]);
 
@@ -419,7 +424,15 @@ export function SubscriptionsPage({
     [catalog]
   );
 
+  function closeEditorModal() {
+    editReqSeqRef.current += 1;
+    setLoadingSource(false);
+    setEditorOpen(false);
+  }
+
   function openCreateModal() {
+    editReqSeqRef.current += 1;
+    formKindManualRef.current = false;
     setEditingSub(null);
     setFormName("");
     setFormNote("");
@@ -435,6 +448,8 @@ export function SubscriptionsPage({
   }
 
   async function openEditModal(sub: Subscription) {
+    const seq = ++editReqSeqRef.current;
+    formKindManualRef.current = false;
     setEditingSub(sub);
     setFormName(sub.name);
     setFormNote(sub.note || "");
@@ -451,12 +466,15 @@ export function SubscriptionsPage({
       const full = await api<Subscription>(
         `/v1/subscriptions/${encodeURIComponent(sub.id)}?include_source=1`
       );
+      if (seq !== editReqSeqRef.current) return;
       setFormSource(full.source || "");
       setFormKind(full.source_kind || sub.source_kind || "url");
     } catch {
       // Allow metadata-only edit even if source decrypt fails
     } finally {
-      setLoadingSource(false);
+      if (seq === editReqSeqRef.current) {
+        setLoadingSource(false);
+      }
     }
   }
 
@@ -508,6 +526,12 @@ export function SubscriptionsPage({
         source_kind: formKind,
         default_rule_id: formRuleId || undefined,
         default_preset_id: formRuleId ? undefined : formPresetId || undefined,
+        default_items:
+          editingSub &&
+          formRuleId === (editingSub.default_rule_id || "") &&
+          formPresetId === (editingSub.default_preset_id || "")
+            ? editingSub.default_items
+            : undefined,
         default_backends: formBackends,
       };
       if (formSource.trim()) {
@@ -529,7 +553,7 @@ export function SubscriptionsPage({
       if (trendSub?.id === saved.id) {
         setTrendSub(saved);
       }
-      setEditorOpen(false);
+      closeEditorModal();
       toast(
         editingSub
           ? t("已更新订阅「{0}」。", saved.name)
@@ -1274,7 +1298,7 @@ export function SubscriptionsPage({
       {/* Add / Edit Subscription Modal */}
       <Modal
         open={editorOpen}
-        onClose={() => !saving && setEditorOpen(false)}
+        onClose={() => !saving && closeEditorModal()}
         title={editingSub ? t("编辑订阅源") : t("新增订阅源")}
         subtitle={t(
           "原始订阅链接与节点配置将在服务端经 AES-256-GCM 静态加密保存，列表页绝不暴露明文凭证。"
@@ -1285,7 +1309,7 @@ export function SubscriptionsPage({
             <button
               type="button"
               disabled={saving}
-              onClick={() => setEditorOpen(false)}
+              onClick={closeEditorModal}
               className="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium"
             >
               {t("取消")}
@@ -1330,7 +1354,10 @@ export function SubscriptionsPage({
               <Select
                 ariaLabel={t("来源类型")}
                 value={formKind}
-                onChange={(v) => setFormKind(v as SubscriptionSourceKind)}
+                onChange={(v) => {
+                  formKindManualRef.current = true;
+                  setFormKind(v as SubscriptionSourceKind);
+                }}
                 options={[
                   { value: "url", label: t("订阅链接 (HTTP/HTTPS)") },
                   { value: "share_links", label: t("分享链接集合") },
@@ -1385,12 +1412,14 @@ export function SubscriptionsPage({
               onChange={(e) => {
                 const val = e.target.value;
                 setFormSource(val);
-                if (!editingSub && val.trim()) {
+                if (!editingSub && !formKindManualRef.current && val.trim()) {
                   const trimmed = val.trim();
                   if (/^https?:\/\/\S+$/i.test(trimmed) && !trimmed.includes("\n")) {
                     setFormKind("url");
                   } else if (/^\s*proxies\s*:/m.test(trimmed)) {
                     setFormKind("native_yaml");
+                  } else {
+                    setFormKind("share_links");
                   }
                 }
               }}

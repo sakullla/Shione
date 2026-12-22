@@ -165,10 +165,13 @@ function guessSubscriptionName(raw: string, fileName: string): string {
   return "";
 }
 
-function guessSubscriptionKind(raw: string): SubscriptionSourceKind {
+function guessSubscriptionKind(
+  raw: string,
+  httpKind: "auto" | "share_links" = "auto"
+): SubscriptionSourceKind {
   const trimmed = raw.trim();
   if (/^https?:\/\/\S+$/i.test(trimmed) && !trimmed.includes("\n")) {
-    return "url";
+    return httpKind === "share_links" ? "share_links" : "url";
   }
   if (/^\s*proxies\s*:/m.test(trimmed)) {
     return "native_yaml";
@@ -390,6 +393,7 @@ export function WorkbenchPage({
   }, []);
 
   const workspaceRequest = useRef(0);
+  const subLoadRequest = useRef(0);
   const previewRequest = useRef(0);
   const previewLock = useRef(false);
   const launchLock = useRef(false);
@@ -439,6 +443,8 @@ export function WorkbenchPage({
 
   const loadSubscriptionIntoWorkbench = useCallback(
     async (sub: Subscription, catOverride?: CatalogView | null) => {
+      const wsReq = workspaceRequest.current;
+      const subReq = ++subLoadRequest.current;
       const cat = catOverride ?? catalog;
       setLaunchError("");
       setDiagnostics(null);
@@ -453,11 +459,13 @@ export function WorkbenchPage({
       setCandidateNotice("");
 
       if (!sub.can_edit) {
+        setLoadingSubId(null);
         setLinkedSubscription(sub);
         setLinkedSourceText("");
         setProtectedSubscription(true);
         setInputText("");
         setFileName("");
+        setHttpKind("auto");
         setDiagnostic("");
         setDiagnosticOpen(false);
         setSubInfo(sub.sub_info || null);
@@ -472,24 +480,41 @@ export function WorkbenchPage({
         const full = await api<Subscription>(
           `/v1/subscriptions/${encodeURIComponent(sub.id)}?include_source=1`
         );
+        if (
+          wsReq !== workspaceRequest.current ||
+          subReq !== subLoadRequest.current
+        ) {
+          return;
+        }
         const src = full.source || "";
         setLinkedSubscription(full);
         setLinkedSourceText(src);
         setProtectedSubscription(false);
         setInputText(src);
         setFileName("");
-        setHttpKind("auto");
+        setHttpKind(full.source_kind === "share_links" ? "share_links" : "auto");
         setSubInfo(full.sub_info || null);
         setSubInfoSource(full.source_preview || "");
         applySubscriptionDefaults(full, cat);
         toast(t("已载入订阅「{0}」。", full.name), "ok");
       } catch (err) {
+        if (
+          wsReq !== workspaceRequest.current ||
+          subReq !== subLoadRequest.current
+        ) {
+          return;
+        }
         toast(
           err instanceof Error ? err.message : t("无法载入该订阅源内容。"),
           "error"
         );
       } finally {
-        setLoadingSubId(null);
+        if (
+          wsReq === workspaceRequest.current &&
+          subReq === subLoadRequest.current
+        ) {
+          setLoadingSubId(null);
+        }
       }
     },
     [applySubscriptionDefaults, catalog, toast]
@@ -497,6 +522,9 @@ export function WorkbenchPage({
 
   const loadData = useCallback(async () => {
     const request = ++workspaceRequest.current;
+    subLoadRequest.current++;
+    setLoadingSubId(null);
+    setHttpKind("auto");
     previewRequest.current++;
     previewLock.current = false;
     setPreviewing(false);
@@ -624,7 +652,9 @@ export function WorkbenchPage({
               setProtectedSubscription(false);
               setInputText(src);
               setFileName("");
-              setHttpKind("auto");
+              setHttpKind(
+                full.source_kind === "share_links" ? "share_links" : "auto"
+              );
               setSubInfo(full.sub_info || null);
               setSubInfoSource(full.source_preview || "");
               applySubscriptionDefaults(full, cat);
@@ -657,6 +687,7 @@ export function WorkbenchPage({
     loadData();
     return () => {
       workspaceRequest.current++;
+      subLoadRequest.current++;
       previewRequest.current++;
     };
   }, [loadData]);
@@ -1864,7 +1895,7 @@ export function WorkbenchPage({
         name: cleanName,
         note: saveSubNote.trim(),
         tags: parseCommaList(saveSubTags),
-        source_kind: guessSubscriptionKind(raw),
+        source_kind: guessSubscriptionKind(raw, httpKind),
         source: raw,
         default_rule_id: editingRuleId || undefined,
         default_preset_id: !editingRuleId && activePresetId ? activePresetId : undefined,
@@ -1898,19 +1929,10 @@ export function WorkbenchPage({
           `/v1/groups/${encodeURIComponent(activeGroup)}/policy`
         );
         const policy: GroupPolicy = {
-          enabled: current.policy.enabled,
+          ...current.policy,
           backends: current.policy.backends || [],
-          limits: current.policy.limits,
-          max_concurrency: current.policy.max_concurrency,
-          listed_only: current.policy.listed_only,
-          telegram_users: current.policy.telegram_users,
-          private_details: current.policy.private_details,
-          ...(typeof current.policy.direct_image === "boolean"
-            ? { direct_image: current.policy.direct_image }
-            : {}),
           default_items: selectedItems,
           default_backends: nextDefaultBackends,
-          allow_public_share: Boolean(current.policy.allow_public_share),
         };
         await apiPut(
           `/v1/groups/${encodeURIComponent(activeGroup)}/policy`,
@@ -2307,6 +2329,8 @@ export function WorkbenchPage({
                 <InputCanvas
                   inputText={inputText}
                   onInputTextChange={(val) => {
+                    subLoadRequest.current++;
+                    setLoadingSubId(null);
                     setInputText(val);
                     if (fileName) setFileName("");
                     if (linkedSubscription && val !== linkedSourceText) {
@@ -2322,12 +2346,16 @@ export function WorkbenchPage({
                   }}
                   fileName={fileName}
                   onFileSelected={(file) => {
+                    subLoadRequest.current++;
+                    setLoadingSubId(null);
                     setLinkedSubscription(null);
                     setLinkedSourceText("");
                     setProtectedSubscription(false);
                     handleFile(file);
                   }}
                   onPasteClipboard={() => {
+                    subLoadRequest.current++;
+                    setLoadingSubId(null);
                     setLinkedSubscription(null);
                     setLinkedSourceText("");
                     setProtectedSubscription(false);
@@ -2343,8 +2371,11 @@ export function WorkbenchPage({
                   }}
                   subInfoLoading={subInfoLoading}
                   onClear={() => {
+                    subLoadRequest.current++;
+                    setLoadingSubId(null);
                     setInputText("");
                     setFileName("");
+                    setHttpKind("auto");
                     setLinkedSubscription(null);
                     setLinkedSourceText("");
                     setProtectedSubscription(false);
@@ -2366,6 +2397,8 @@ export function WorkbenchPage({
                     void loadSubscriptionIntoWorkbench(sub);
                   }}
                   onClearSubscription={() => {
+                    subLoadRequest.current++;
+                    setLoadingSubId(null);
                     setLinkedSubscription(null);
                     setLinkedSourceText("");
                     if (protectedSubscription) {

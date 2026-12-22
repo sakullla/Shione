@@ -153,6 +153,7 @@ export function SchedulesPage({
   const [cronPreviewLoading, setCronPreviewLoading] = useState(false);
   const cronSeqRef = useRef(0);
   const reqSeqRef = useRef(0);
+  const prevGroupRef = useRef(activeGroup);
 
   const activeSpaceName = useMemo(
     () =>
@@ -181,10 +182,21 @@ export function SchedulesPage({
         api<CatalogView>(`/v1/catalog${qs}`).catch(() => null),
       ]);
       if (seq !== reqSeqRef.current) return;
-      setSchedules(Array.isArray(schedRes.schedules) ? schedRes.schedules : []);
-      setSubscriptions(
-        Array.isArray(subRes.subscriptions) ? subRes.subscriptions : []
-      );
+      const nextSchedules = Array.isArray(schedRes.schedules)
+        ? schedRes.schedules
+        : [];
+      const nextSubs = Array.isArray(subRes.subscriptions)
+        ? subRes.subscriptions
+        : [];
+      setSchedules(nextSchedules);
+      setSubscriptions(nextSubs);
+      setFilterSubId((prev) => {
+        if (!prev) return "";
+        const exists =
+          nextSubs.some((s) => s.id === prev) ||
+          nextSchedules.some((sc) => sc.subscription_id === prev);
+        return exists ? prev : "";
+      });
       setCatalog(catRes);
       setMeta({
         canManage: Boolean(schedRes.can_manage),
@@ -211,6 +223,10 @@ export function SchedulesPage({
   }, [initialSubscriptionId]);
 
   useEffect(() => {
+    if (prevGroupRef.current !== activeGroup) {
+      prevGroupRef.current = activeGroup;
+      setFilterSubId("");
+    }
     setSearch("");
     setStatusFilter("all");
     setEditorOpen(false);
@@ -219,7 +235,7 @@ export function SchedulesPage({
       reqSeqRef.current += 1;
       cronSeqRef.current += 1;
     };
-  }, [loadData]);
+  }, [activeGroup, loadData]);
 
   // Debounced Cron preview while modal is open
   useEffect(() => {
