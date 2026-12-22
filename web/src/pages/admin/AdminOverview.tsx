@@ -1,11 +1,15 @@
 import React from "react";
 import {
   ArrowRight,
+  BellRing,
+  CalendarClock,
   CheckCircle2,
   CircleAlert,
   Clock,
   Database,
   Globe,
+  Layers,
+  PauseCircle,
   Radio,
   Server,
   Shield,
@@ -13,15 +17,21 @@ import {
 import { t } from "@/i18n";
 import { formatDateTime, retentionLabel } from "@/lib/format";
 import { navigateTo } from "@/lib/router";
-import { Badge, Card, MetricStat } from "@/components/ui";
-import type { AdminBackendDetail, SystemSettingsView } from "@/types/api";
+import { AlertBanner, Badge, Card, MetricStat } from "@/components/ui";
+import type {
+  AdminBackendDetail,
+  NotificationSettingsView,
+  SystemSettingsView,
+} from "@/types/api";
 
 export function AdminOverview({
   settings,
   backends,
+  notificationSettings,
 }: {
   settings: SystemSettingsView;
   backends: AdminBackendDetail[];
+  notificationSettings?: NotificationSettingsView | null;
 }) {
   const onlineCount = backends.filter((b) => b.state === "online").length;
   const offlineCount = backends.length - onlineCount;
@@ -50,6 +60,16 @@ export function AdminOverview({
   const retention = settings.retention;
   const storedTasks = retention?.stored_tasks ?? 0;
   const ephemeralTasks = retention?.ephemeral_tasks ?? 0;
+
+  const schedStats = notificationSettings?.stats;
+  const schedulesGlobalOn = notificationSettings?.schedules_enabled ?? true;
+  const webhookActive = Boolean(
+    notificationSettings?.webhook_enabled && notificationSettings?.has_webhook_url
+  );
+  const tgNotifyActive = Boolean(
+    notificationSettings?.telegram_enabled &&
+      (schedStats?.telegram_bot_running || tgReady)
+  );
 
   const checklist = [
     {
@@ -172,6 +192,9 @@ export function AdminOverview({
             <Badge dot tone={settings.runtime?.telegram_running ? "ok" : "neutral"}>
               Telegram
             </Badge>
+            <Badge dot tone={webhookActive ? "ok" : "neutral"}>
+              Webhook
+            </Badge>
             <Badge dot tone={settings.runtime?.compat_running ? "ok" : "neutral"}>
               Koipy
             </Badge>
@@ -185,6 +208,142 @@ export function AdminOverview({
           </div>
         </div>
       </div>
+
+      {/* Subscriptions & Scheduled Inspections Runtime Overview */}
+      {notificationSettings && (
+        <Card
+          title={
+            <span className="inline-flex items-center gap-2">
+              <CalendarClock className="h-4 w-4 text-[var(--brand)]" />
+              {t("订阅库与定时巡检运行概览")}
+            </span>
+          }
+          subtitle={t(
+            "全实例订阅源数量、周期巡检调度状态、连续失败熔断统计与异常告警通道就绪情况。"
+          )}
+          actions={
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge dot tone={schedulesGlobalOn ? "ok" : "warn"}>
+                {schedulesGlobalOn
+                  ? t("全局巡检调度运行中")
+                  : t("全局巡检已暂停")}
+              </Badge>
+              <button
+                type="button"
+                onClick={() => navigateTo("admin/integrations/notifications")}
+                className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+              >
+                {t("通知与巡检治理")}
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          }
+        >
+          <div className="space-y-3.5">
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/45 px-3.5 py-3">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--muted)]">
+                  <Layers className="h-3.5 w-3.5 text-[var(--brand)]" />
+                  <span>{t("已保存订阅源")}</span>
+                </div>
+                <div className="mt-1.5 text-xl font-semibold tracking-tight tabular-nums text-[var(--ink)]">
+                  {schedStats?.subscriptions_total ?? 0}
+                </div>
+                <div className="mt-0.5 text-[11px] text-[var(--muted)]">
+                  {t("个人与群空间合计")}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/45 px-3.5 py-3">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--muted)]">
+                  <CalendarClock className="h-3.5 w-3.5 text-[var(--ok)]" />
+                  <span>{t("运行中巡检计划")}</span>
+                </div>
+                <div className="mt-1.5 text-xl font-semibold tracking-tight tabular-nums text-[var(--ink)]">
+                  {schedStats?.schedules_enabled ?? 0}
+                  <span className="ml-1 text-xs font-normal text-[var(--muted)]">
+                    / {schedStats?.schedules_total ?? 0}
+                  </span>
+                </div>
+                <div className="mt-0.5 text-[11px] tabular-nums text-[var(--muted)]">
+                  {t(
+                    "最小间隔 {0} 分钟",
+                    notificationSettings.min_cron_interval_minutes || 15
+                  )}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/45 px-3.5 py-3">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--muted)]">
+                  <PauseCircle
+                    className={`h-3.5 w-3.5 ${
+                      (schedStats?.schedules_paused ?? 0) > 0
+                        ? "text-[var(--warn)]"
+                        : "text-[var(--muted)]"
+                    }`}
+                  />
+                  <span>{t("熔断暂停计划")}</span>
+                </div>
+                <div
+                  className={`mt-1.5 text-xl font-semibold tracking-tight tabular-nums ${
+                    (schedStats?.schedules_paused ?? 0) > 0
+                      ? "text-[var(--warn)]"
+                      : "text-[var(--ink)]"
+                  }`}
+                >
+                  {schedStats?.schedules_paused ?? 0}
+                </div>
+                <div className="mt-0.5 text-[11px] tabular-nums text-[var(--muted)]">
+                  {t(
+                    "连续失败 {0} 次自动熔断",
+                    notificationSettings.max_consecutive_failures || 3
+                  )}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/45 px-3.5 py-3">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--muted)]">
+                  <BellRing className="h-3.5 w-3.5 text-[var(--brand)]" />
+                  <span>{t("异常告警通道")}</span>
+                </div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  <Badge dot tone={tgNotifyActive ? "ok" : "neutral"}>
+                    Telegram
+                  </Badge>
+                  <Badge dot tone={webhookActive ? "ok" : "neutral"}>
+                    Webhook
+                  </Badge>
+                </div>
+                <div className="mt-1.5 text-[11px] text-[var(--muted)]">
+                  {tgNotifyActive || webhookActive
+                    ? t("异常告警通道已就绪")
+                    : t("暂未开启外部告警通道")}
+                </div>
+              </div>
+            </div>
+
+            {(schedStats?.schedules_paused ?? 0) > 0 && (
+              <AlertBanner
+                tone="warn"
+                actions={
+                  <button
+                    type="button"
+                    onClick={() => navigateTo("schedules")}
+                    className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium"
+                  >
+                    {t("查看定时巡检")}
+                  </button>
+                }
+              >
+                {t(
+                  "当前有 {0} 条定时巡检因连续失败或额度耗尽已自动熔断暂停，请检查后端连通性与配额后恢复。",
+                  schedStats?.schedules_paused ?? 0
+                )}
+              </AlertBanner>
+            )}
+          </div>
+        </Card>
+      )}
 
       {/* Getting Started Checklist */}
       <Card

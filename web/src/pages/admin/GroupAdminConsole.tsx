@@ -210,6 +210,12 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
         default_items: [...(g.policy.default_items ?? [])],
         default_backends: [...(g.policy.default_backends ?? [])],
         allow_public_share: Boolean(g.policy.allow_public_share),
+        schedules_enabled: g.policy.schedules_enabled !== false,
+        max_schedules:
+          typeof g.policy.max_schedules === "number" &&
+          g.policy.max_schedules > 0
+            ? g.policy.max_schedules
+            : 0,
       };
       const nextUsers = (g.policy.telegram_users || []).join(", ");
       setPolicy(nextPolicy);
@@ -307,6 +313,18 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
       return;
     }
 
+    if (
+      typeof policy.max_schedules === "number" &&
+      (!Number.isInteger(policy.max_schedules) ||
+        policy.max_schedules < 0 ||
+        policy.max_schedules > 200)
+    ) {
+      const msg = t("请输入 {0}–{1} 之间的整数", 0, 200);
+      setSaveError(msg);
+      toast(msg, "error");
+      return;
+    }
+
     const enabledSet = new Set(policy.backends);
     const cleanedDefaultBackends = (policy.default_backends ?? []).filter(
       (id) => enabledSet.has(id)
@@ -327,7 +345,14 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
       default_items: [...(policy.default_items ?? [])],
       default_backends: cleanedDefaultBackends,
       allow_public_share: Boolean(policy.allow_public_share),
+      schedules_enabled: policy.schedules_enabled !== false,
     };
+    if (
+      typeof policy.max_schedules === "number" &&
+      policy.max_schedules > 0
+    ) {
+      payload.max_schedules = Math.floor(policy.max_schedules);
+    }
     if (
       typeof policy.max_concurrency === "number" &&
       policy.max_concurrency > 0
@@ -559,6 +584,11 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
 
   const hasInvalidAllowlist =
     policy.listed_only && parsedAllowlist.invalid.length > 0;
+  const maxSchedulesValue = policy.max_schedules ?? 0;
+  const hasInvalidMaxSchedules =
+    !Number.isInteger(maxSchedulesValue) ||
+    maxSchedulesValue < 0 ||
+    maxSchedulesValue > 200;
 
   function discardDraft() {
     if (!savedSnapshot) return;
@@ -712,6 +742,49 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                   "开启后，本群任务发起人与实例管理员可创建脱敏只读分享链接；关闭将立即令已创建的群分享失效。"
                 )}
               />
+            </div>
+
+            {/* Group Scheduled Inspection Governance */}
+            <div className="flex flex-col gap-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/30 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+              <Toggle
+                checked={policy.schedules_enabled !== false}
+                onChange={(v) =>
+                  setPolicy((p) => (p ? { ...p, schedules_enabled: v } : p))
+                }
+                label={t("允许本群运行定时巡检")}
+                description={t(
+                  "关闭后将阻止本群新建或触发定时巡检计划，不影响已有历史记录。"
+                )}
+              />
+              {policy.schedules_enabled !== false && (
+                <label className="w-full shrink-0 space-y-1 text-xs font-medium text-[var(--ink-2)] sm:w-52">
+                  <span>{t("本群巡检计划上限 (0=跟随全局)")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={200}
+                    aria-invalid={hasInvalidMaxSchedules}
+                    value={policy.max_schedules ?? 0}
+                    onChange={(e) => {
+                      const raw = Number(e.target.value);
+                      setPolicy((p) =>
+                        p
+                          ? {
+                              ...p,
+                              max_schedules: Number.isFinite(raw) ? raw : 0,
+                            }
+                          : p
+                      );
+                    }}
+                    className="field-input py-1.5 text-xs tabular-nums"
+                  />
+                  {hasInvalidMaxSchedules && (
+                    <span className="block text-[11px] font-normal text-[var(--bad)]">
+                      {t("请输入 {0}–{1} 之间的整数", 0, 200)}
+                    </span>
+                  )}
+                </label>
+              )}
             </div>
 
             {/* 3-State Result Visibility Selector */}
@@ -1513,7 +1586,12 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
               )}
               <button
                 type="submit"
-                disabled={saving || !dirty || hasInvalidAllowlist}
+                disabled={
+                  saving ||
+                  !dirty ||
+                  hasInvalidAllowlist ||
+                  hasInvalidMaxSchedules
+                }
                 className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
               >
                 {saving ? (

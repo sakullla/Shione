@@ -48,7 +48,18 @@ export function SetupPage({ info }: { info: SetupStatus }) {
   const [expandedPresetUrls, setExpandedPresetUrls] = useState<
     Record<string, boolean>
   >({});
-  const [selectedProbePacks, setSelectedProbePacks] = useState<string[]>([]);
+  const recommendedProbePackIds = useMemo(
+    () =>
+      (info.probe_preset_packs || [])
+        .filter((p) => p.recommended || p.id === "featured_unlock")
+        .map((p) => p.id),
+    [info.probe_preset_packs]
+  );
+  const [selectedProbePacks, setSelectedProbePacks] = useState<string[]>(() =>
+    (info.probe_preset_packs || [])
+      .filter((p) => p.recommended || p.id === "featured_unlock")
+      .map((p) => p.id)
+  );
 
   // Step 3: Retention
   const [retentionDays, setRetentionDays] = useState<number>(
@@ -226,18 +237,28 @@ export function SetupPage({ info }: { info: SetupStatus }) {
     .map((p) => p.name);
 
   return (
-    <div className="min-h-[100dvh] bg-[var(--bg)] px-4 py-8 sm:py-12">
-      <div className="mx-auto max-w-[720px]">
+    <div className="relative min-h-[100dvh] overflow-hidden bg-[var(--bg)] px-4 py-8 sm:py-12">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-56 opacity-35"
+        style={{
+          background:
+            "radial-gradient(60% 100% at 50% 0%, var(--brand-soft), transparent 72%)",
+        }}
+      />
+      <div className="relative z-10 mx-auto max-w-[760px]">
         {/* Top brand & utility header */}
         <div className="mb-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <img
-              src="/assets/mark.svg"
-              alt=""
-              width={36}
-              height={36}
-              className="h-9 w-9 rounded-xl shadow-[var(--shadow-xs)]"
-            />
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--line-strong)] bg-[var(--surface)] shadow-[var(--shadow-xs)]">
+              <img
+                src="/assets/mark.svg"
+                alt=""
+                width={26}
+                height={26}
+                className="h-6.5 w-6.5 rounded-md"
+              />
+            </div>
             <div>
               <h1 className="text-lg font-semibold tracking-tight text-[var(--ink)] sm:text-xl">
                 {t("初始化汐音实例")}
@@ -618,39 +639,133 @@ export function SetupPage({ info }: { info: SetupStatus }) {
               )}
 
               {hasProbes && (
-                <div className="space-y-2 border-t border-[var(--line)] pt-4">
-                  <div>
-                    <div className="text-xs font-semibold text-[var(--ink-2)]">
-                      {t("可选区域流媒体 / AI 预设包")}
+                <div className="space-y-3 border-t border-[var(--line)] pt-4">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold text-[var(--ink-2)]">
+                        {t("流媒体与 AI 预设探测包")}
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-[var(--muted)]">
+                        {t(
+                          "已默认预选精选高频解锁包，可一键取消或按需增选其他区域包；初始化后随时可在后台「检测能力」调整。"
+                        )}
+                      </p>
                     </div>
-                    <p className="mt-0.5 text-[11px] text-[var(--muted)]">
-                      {t(
-                        "按需勾选，初始化后也可随时在后台「检测能力」调整。"
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {selectedProbePacks.length > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedProbePacks([])}
+                          className="btn-ghost rounded-lg px-2.5 py-1 text-[11px] font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                        >
+                          {t("一键取消预设包")}
+                        </button>
+                      ) : (
+                        recommendedProbePackIds.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSelectedProbePacks([...recommendedProbePackIds])
+                            }
+                            className="btn-ghost rounded-lg px-2.5 py-1 text-[11px] font-medium text-[var(--brand-ink)]"
+                          >
+                            {t("恢复推荐预选")}
+                          </button>
+                        )
                       )}
-                    </p>
+                    </div>
                   </div>
-                  <div className="flex flex-wrap gap-2">
-                    {(info.probe_preset_packs || []).map((pack) => {
+
+                  {/* Highlighted Recommended Pack(s) */}
+                  {(info.probe_preset_packs || [])
+                    .filter(
+                      (pack) => pack.recommended || pack.id === "featured_unlock"
+                    )
+                    .map((pack) => {
                       const active = selectedProbePacks.includes(pack.id);
                       return (
-                        <button
+                        <div
                           key={pack.id}
-                          type="button"
-                          aria-pressed={active}
-                          onClick={() => toggleProbePack(pack.id)}
-                          className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                          className={`rounded-xl border p-3.5 transition-all ${
                             active
-                              ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                              : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:bg-[var(--surface-2)]"
+                              ? "border-[var(--brand)] bg-[var(--brand-soft)]/70"
+                              : "border-[var(--line-strong)] bg-[var(--surface)] hover:border-[var(--brand-line)]"
                           }`}
                         >
-                          {active && <Check className="h-3 w-3" />}
-                          <span>
-                            {pack.name} ({pack.probes.length})
-                          </span>
-                        </button>
+                          <button
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => toggleProbePack(pack.id)}
+                            className="flex w-full items-start justify-between gap-3 text-left"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-sm font-semibold text-[var(--ink)]">
+                                  {pack.name}
+                                </span>
+                                <Badge tone="brand">{t("默认推荐")}</Badge>
+                                <Badge tone="neutral" className="tabular-nums">
+                                  {t("{0} 项探测", pack.probes.length)}
+                                </Badge>
+                              </div>
+                              {pack.description && (
+                                <p className="mt-1 text-xs leading-relaxed text-[var(--muted)]">
+                                  {pack.description}
+                                </p>
+                              )}
+                              <div className="mt-2 flex flex-wrap gap-1">
+                                {pack.probes.map((probe) => (
+                                  <span
+                                    key={probe.id}
+                                    className="rounded-md border border-[var(--line)] bg-[var(--surface)]/90 px-2 py-0.5 text-[11px] font-medium text-[var(--ink-2)]"
+                                  >
+                                    {probe.name}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                            <span
+                              className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
+                                active
+                                  ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
+                                  : "border-[var(--line-strong)] bg-[var(--surface)]"
+                              }`}
+                            >
+                              {active && <Check className="h-3.5 w-3.5" />}
+                            </span>
+                          </button>
+                        </div>
                       );
                     })}
+
+                  {/* Additional Regional / Category Packs */}
+                  <div className="flex flex-wrap gap-2">
+                    {(info.probe_preset_packs || [])
+                      .filter(
+                        (pack) =>
+                          !pack.recommended && pack.id !== "featured_unlock"
+                      )
+                      .map((pack) => {
+                        const active = selectedProbePacks.includes(pack.id);
+                        return (
+                          <button
+                            key={pack.id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => toggleProbePack(pack.id)}
+                            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                              active
+                                ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                                : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:bg-[var(--surface-2)]"
+                            }`}
+                          >
+                            {active && <Check className="h-3 w-3" />}
+                            <span>
+                              {pack.name} ({pack.probes.length})
+                            </span>
+                          </button>
+                        );
+                      })}
                   </div>
                 </div>
               )}
@@ -715,7 +830,7 @@ export function SetupPage({ info }: { info: SetupStatus }) {
               {retentionDays === 0 && (
                 <AlertBanner tone="warn">
                   {t(
-                    "零存留模式下，任务报告仅保留在内存中供临时查看与导出，不写入数据库历史记录。"
+                    "零存留模式下，任务报告仅保留在内存中供临时查看与导出，不写入数据库历史记录，也不会持久化订阅趋势数据。"
                   )}
                 </AlertBanner>
               )}

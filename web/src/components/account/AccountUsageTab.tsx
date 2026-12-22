@@ -4,6 +4,7 @@ import {
   ArrowDownToLine,
   ArrowUpFromLine,
   Loader2,
+  RefreshCw,
   Server,
   SlidersHorizontal,
 } from "lucide-react";
@@ -130,6 +131,10 @@ export function AccountUsageTab({
       limitNum: usage.limits.tasks,
       reservedText:
         usage.reserved.tasks > 0 ? t("预占 {0}", usage.reserved.tasks) : "",
+      remainingText:
+        usage.limits.tasks < 0
+          ? t("不限")
+          : String(Math.max(0, usage.remaining.tasks)),
       used: String(usage.used.tasks),
       limit: usage.limits.tasks < 0 ? t("不限") : String(usage.limits.tasks),
     },
@@ -142,6 +147,10 @@ export function AccountUsageTab({
         usage.reserved.download_bytes > 0
           ? t("预占 {0}", formatBytes(usage.reserved.download_bytes))
           : "",
+      remainingText:
+        usage.limits.download_bytes < 0
+          ? t("不限")
+          : formatBytes(Math.max(0, usage.remaining.download_bytes)),
       used: formatBytes(usage.used.download_bytes),
       limit: formatBytes(usage.limits.download_bytes),
     },
@@ -154,6 +163,10 @@ export function AccountUsageTab({
         usage.reserved.upload_bytes > 0
           ? t("预占 {0}", formatBytes(usage.reserved.upload_bytes))
           : "",
+      remainingText:
+        usage.limits.upload_bytes < 0
+          ? t("不限")
+          : formatBytes(Math.max(0, usage.remaining.upload_bytes)),
       used: formatBytes(usage.used.upload_bytes),
       limit: formatBytes(usage.limits.upload_bytes),
     },
@@ -162,6 +175,27 @@ export function AccountUsageTab({
   return (
     <>
       <div className="space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
+            <Badge tone="neutral" className="font-mono tabular-nums">
+              {usage.period}
+            </Badge>
+            <span>
+              {activeGroup
+                ? t("当前展示本群空间本月配额与各后端用量。")
+                : t("当前展示个人空间本月配额与各后端用量。")}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void onReload()}
+            className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            {t("刷新")}
+          </button>
+        </div>
+
         {usage.pending_reconciliation > 0 && (
           <AlertBanner tone="info">
             {t(
@@ -223,12 +257,20 @@ export function AccountUsageTab({
                   )}
                 </div>
 
-                {item.reservedText && (
-                  <div className="mt-2.5 flex items-center gap-1.5 text-xs tabular-nums text-[var(--muted)]">
-                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--info)]" aria-hidden="true" />
-                    <span>{item.reservedText}</span>
-                  </div>
-                )}
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums text-[var(--muted)]">
+                  <span>
+                    {t("剩余")}：{item.remainingText}
+                  </span>
+                  {item.reservedText && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span
+                        className="h-1.5 w-1.5 rounded-full bg-[var(--info)]"
+                        aria-hidden="true"
+                      />
+                      <span>{item.reservedText}</span>
+                    </span>
+                  )}
+                </div>
               </Card>
             );
           })}

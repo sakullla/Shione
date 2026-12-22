@@ -248,6 +248,9 @@ export function AdminGroupsTab({
                       {g.enabled && g.policy && !g.policy.enabled && (
                         <Badge tone="warn">{t("群内已暂停")}</Badge>
                       )}
+                      {g.policy?.schedules_enabled === false && (
+                        <Badge tone="neutral">{t("巡检已停用")}</Badge>
+                      )}
                       {defItemsCount > 0 && (
                         <Badge tone="brand">
                           {t("群默认项 {0} 个", defItemsCount)}

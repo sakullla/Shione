@@ -411,31 +411,44 @@ export function AccountProfileTab() {
         )}
       >
         {account?.telegram_id ? (
-          <div className="flex flex-col gap-3 rounded-xl border border-[var(--ok-line)] bg-[var(--ok-soft)]/70 p-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex min-w-0 items-center gap-3">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--surface)] text-[var(--ok)] shadow-[var(--shadow-xs)]">
-                <CheckCircle2 className="h-4 w-4" />
-              </span>
-              <div className="min-w-0">
-                <div className="text-sm font-semibold text-[var(--ink)]">
-                  {t("已绑定 Telegram")}
-                </div>
-                <div className="mt-0.5 break-all font-mono text-xs text-[var(--muted)] tabular-nums">
-                  ID: {account.telegram_id}
+          <div className="space-y-3">
+            <div className="flex flex-col gap-3 rounded-xl border border-[var(--ok-line)] bg-[var(--ok-soft)]/70 p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex min-w-0 items-center gap-3">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--surface)] text-[var(--ok)] shadow-[var(--shadow-xs)]">
+                  <CheckCircle2 className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-[var(--ink)]">
+                    {t("已绑定 Telegram")}
+                  </div>
+                  <div className="mt-0.5 break-all font-mono text-xs text-[var(--muted)] tabular-nums">
+                    ID: {account.telegram_id}
+                  </div>
                 </div>
               </div>
+              {authSource === "password" && (
+                <button
+                  type="button"
+                  disabled={tgBusy}
+                  onClick={unlinkTelegram}
+                  className="btn-secondary inline-flex shrink-0 items-center gap-1.5 self-start whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium text-[var(--bad)] sm:self-auto"
+                >
+                  <Unlink className="h-3.5 w-3.5" />
+                  {t("解除绑定")}
+                </button>
+              )}
             </div>
-            {authSource === "password" && (
-              <button
-                type="button"
-                disabled={tgBusy}
-                onClick={unlinkTelegram}
-                className="btn-secondary inline-flex shrink-0 items-center gap-1.5 self-start whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium text-[var(--bad)] sm:self-auto"
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3.5 py-2.5 text-xs">
+              <span className="text-[var(--ink-2)]">
+                {t("巡检异常告警已支持通过 Telegram 私聊送达此绑定账号。")}
+              </span>
+              <a
+                href="#schedules"
+                className="font-medium text-[var(--brand-ink)] hover:underline"
               >
-                <Unlink className="h-3.5 w-3.5" />
-                {t("解除绑定")}
-              </button>
-            )}
+                {t("前往定时巡检")}
+              </a>
+            </div>
           </div>
         ) : authSource !== "password" ? (
           <AlertBanner tone="info">

@@ -30,6 +30,8 @@ import type {
 export const EMPTY_PROBE: CustomProbe = {
   id: "",
   name: "",
+  name_en: "",
+  group: "",
   description: "",
   enabled: true,
   order: 0,
@@ -42,6 +44,9 @@ export const EMPTY_PROBE: CustomProbe = {
   restricted: {},
   full: { status_codes: [200] },
   partial: {},
+  restricted_url_regex: "",
+  full_url_regex: "",
+  partial_url_regex: "",
   partial_label: "",
   region_regex: "",
   region_source: "body",
@@ -205,10 +210,12 @@ export function ProbeStudioModal({
     const partialCodes = parseStatusCodes(statusDrafts.partial);
 
     return {
-      // Spread probeForm first to preserve restricted_url_regex / full_url_regex / partial_url_regex & all optional fields
+      // Spread probeForm first to preserve optional fields cleanly
       ...probeForm,
       id: probeForm.id.trim() || (fallbackForTest ? "live_test" : ""),
       name: probeForm.name.trim() || (fallbackForTest ? "Live Test" : ""),
+      name_en: (probeForm.name_en || "").trim(),
+      group: (probeForm.group || "").trim(),
       description: (probeForm.description || "").trim(),
       order: Number.isFinite(Number(probeForm.order))
         ? Number(probeForm.order)
@@ -230,6 +237,11 @@ export function ProbeStudioModal({
         ...(probeForm.partial || {}),
         status_codes: partialCodes.length > 0 ? partialCodes : undefined,
       },
+      restricted_url_regex: (probeForm.restricted_url_regex || "").trim(),
+      full_url_regex: (probeForm.full_url_regex || "").trim(),
+      partial_url_regex: (probeForm.partial_url_regex || "").trim(),
+      partial_label: (probeForm.partial_label || "").trim(),
+      region_regex: (probeForm.region_regex || "").trim(),
     };
   }
 
@@ -281,8 +293,34 @@ export function ProbeStudioModal({
   }
 
   const currentTierMatch = probeForm[tierTab] || {};
+  const tierTopUrlKey:
+    | "full_url_regex"
+    | "restricted_url_regex"
+    | "partial_url_regex" =
+    tierTab === "restricted"
+      ? "restricted_url_regex"
+      : tierTab === "partial"
+        ? "partial_url_regex"
+        : "full_url_regex";
   const showBodyField =
     (probeForm.method || "GET") === "POST" || Boolean(probeForm.body);
+
+  function hasTierRule(tier: TierKey): boolean {
+    const m = probeForm[tier] || {};
+    const topKey =
+      tier === "restricted"
+        ? "restricted_url_regex"
+        : tier === "partial"
+          ? "partial_url_regex"
+          : "full_url_regex";
+    return Boolean(
+      parseStatusCodes(statusDrafts[tier]).length > 0 ||
+        (m.body_regex || "").trim() ||
+        (m.header_regex || "").trim() ||
+        (m.url_regex || "").trim() ||
+        (probeForm[topKey] || "").trim()
+    );
+  }
 
   return (
     <Modal
@@ -368,6 +406,35 @@ export function ProbeStudioModal({
                   }
                   placeholder="My Streaming Service"
                   className="field-input"
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                <span>{t("英文名称（可选，用于英文报告）")}</span>
+                <input
+                  type="text"
+                  maxLength={64}
+                  value={probeForm.name_en || ""}
+                  onChange={(e) =>
+                    setProbeForm((p) => ({ ...p, name_en: e.target.value }))
+                  }
+                  placeholder="My Streaming Service"
+                  className="field-input"
+                />
+              </label>
+              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                <span>{t("分组标识（可选）")}</span>
+                <input
+                  type="text"
+                  maxLength={32}
+                  value={probeForm.group || ""}
+                  onChange={(e) =>
+                    setProbeForm((p) => ({ ...p, group: e.target.value }))
+                  }
+                  placeholder={t("例如：ai / global / jp / tw")}
+                  className="field-input font-mono text-xs"
                 />
               </label>
             </div>
@@ -496,63 +563,114 @@ export function ProbeStudioModal({
               value={tierTab}
               onChange={setTierTab}
               options={[
-                { value: "full", label: t("完整解锁") },
-                { value: "restricted", label: t("地区受限") },
-                { value: "partial", label: t("部分解锁") },
+                {
+                  value: "full",
+                  label: t("完整解锁"),
+                  badge: hasTierRule("full") ? "✓" : undefined,
+                },
+                {
+                  value: "restricted",
+                  label: t("地区受限"),
+                  badge: hasTierRule("restricted") ? "✓" : undefined,
+                },
+                {
+                  value: "partial",
+                  label: t("部分解锁"),
+                  badge: hasTierRule("partial") ? "✓" : undefined,
+                },
               ]}
             />
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("匹配 HTTP 状态码（逗号分隔）")}</span>
+            <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/30 p-3.5">
+              <div className="text-[11px] font-semibold text-[var(--muted)]">
+                {t("组合判定条件（以下非空字段需同时满足 AND）")}
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("匹配 HTTP 状态码（逗号分隔）")}</span>
+                  <input
+                    type="text"
+                    value={statusDrafts[tierTab]}
+                    onChange={(e) =>
+                      setStatusDrafts((prev) => ({
+                        ...prev,
+                        [tierTab]: e.target.value,
+                      }))
+                    }
+                    onBlur={() => commitStatusDraft(tierTab)}
+                    placeholder="200, 204"
+                    className="field-input font-mono text-xs"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("响应体正则 (body_regex)")}</span>
+                  <input
+                    type="text"
+                    value={currentTierMatch.body_regex || ""}
+                    onChange={(e) =>
+                      updateProbeTier(tierTab, { body_regex: e.target.value })
+                    }
+                    placeholder={`"available":true`}
+                    className="field-input font-mono text-xs"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("响应头正则 (header_regex)")}</span>
+                  <input
+                    type="text"
+                    value={currentTierMatch.header_regex || ""}
+                    onChange={(e) =>
+                      updateProbeTier(tierTab, { header_regex: e.target.value })
+                    }
+                    className="field-input font-mono text-xs"
+                  />
+                </label>
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("组合最终 URL 正则 (url_regex)")}</span>
+                  <input
+                    type="text"
+                    value={currentTierMatch.url_regex || ""}
+                    onChange={(e) =>
+                      updateProbeTier(tierTab, { url_regex: e.target.value })
+                    }
+                    className="field-input font-mono text-xs"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="space-y-1.5 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-3.5">
+              <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>{t("顶层独立 URL 正则（OR 命中）")}</span>
+                  <code className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--brand-ink)]">
+                    {tierTopUrlKey}
+                  </code>
+                </div>
                 <input
                   type="text"
-                  value={statusDrafts[tierTab]}
+                  value={probeForm[tierTopUrlKey] || ""}
                   onChange={(e) =>
-                    setStatusDrafts((prev) => ({
-                      ...prev,
-                      [tierTab]: e.target.value,
+                    setProbeForm((p) => ({
+                      ...p,
+                      [tierTopUrlKey]: e.target.value,
                     }))
                   }
-                  onBlur={() => commitStatusDraft(tierTab)}
-                  placeholder="200, 204"
-                  className="field-input font-mono text-xs"
-                />
-              </label>
-              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("响应体正则 (body_regex)")}</span>
-                <input
-                  type="text"
-                  value={currentTierMatch.body_regex || ""}
-                  onChange={(e) =>
-                    updateProbeTier(tierTab, { body_regex: e.target.value })
-                  }
-                  placeholder={`"available":true`}
-                  className="field-input font-mono text-xs"
-                />
-              </label>
-              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("响应头正则 (header_regex)")}</span>
-                <input
-                  type="text"
-                  value={currentTierMatch.header_regex || ""}
-                  onChange={(e) =>
-                    updateProbeTier(tierTab, { header_regex: e.target.value })
+                  placeholder={
+                    tierTab === "restricted"
+                      ? "(?i)/not-available|/unsupported|/geo-block"
+                      : tierTab === "partial"
+                        ? "(?i)/preview|/lite"
+                        : "(?i)/app|/watch"
                   }
                   className="field-input font-mono text-xs"
                 />
               </label>
-              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("最终 URL 正则 (url_regex)")}</span>
-                <input
-                  type="text"
-                  value={currentTierMatch.url_regex || ""}
-                  onChange={(e) =>
-                    updateProbeTier(tierTab, { url_regex: e.target.value })
-                  }
-                  className="field-input font-mono text-xs"
-                />
-              </label>
+              <p className="text-[11px] leading-relaxed text-[var(--muted)]">
+                {t(
+                  "独立于上方组合条件：只要最终跳转 URL 匹配此正则即直接判定为当前级别，无需同时满足状态码或响应体条件。"
+                )}
+              </p>
             </div>
 
             {tierTab === "partial" && (

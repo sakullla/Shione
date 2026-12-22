@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  BellRing,
+  CalendarClock,
   ChevronDown,
   ChevronUp,
   Copy,
@@ -17,7 +19,7 @@ import {
 } from "lucide-react";
 import { t } from "@/i18n";
 import { useToast } from "@/context/ToastContext";
-import { apiPost, apiPut } from "@/lib/api";
+import { api, apiPost, apiPut } from "@/lib/api";
 import { copyText, formatDateTime } from "@/lib/format";
 import {
   AlertBanner,
@@ -32,9 +34,12 @@ import type {
   CompatReverseClientStatus,
   CompatReverseTarget,
   CompatSettings,
+  NotificationSettings,
+  NotificationSettingsView,
   SubStoreSettings,
   SystemSettingsView,
   TelegramSettings,
+  TestNotificationResult,
 } from "@/types/api";
 
 function cloneReverseTargetsForEdit(
@@ -51,18 +56,59 @@ function cloneReverseTargetsForEdit(
   }));
 }
 
-type IntegrationTab = "all" | "telegram" | "substore" | "compat";
+type IntegrationTab = "all" | "telegram" | "notifications" | "substore" | "compat";
+
+const DEFAULT_NOTIF_SETTINGS: NotificationSettings = {
+  schedules_enabled: true,
+  min_cron_interval_minutes: 15,
+  max_schedules_per_user: 10,
+  max_schedules_per_group: 10,
+  max_consecutive_failures: 3,
+  telegram_enabled: true,
+  public_base_url: "",
+  webhook_enabled: false,
+  webhook_url: "",
+  clear_webhook_url: false,
+  webhook_secret: "",
+  clear_webhook_secret: false,
+};
+
+function makeNotifEditState(
+  view?: NotificationSettingsView | null
+): NotificationSettings {
+  if (!view) return { ...DEFAULT_NOTIF_SETTINGS };
+  return {
+    schedules_enabled: Boolean(view.schedules_enabled),
+    min_cron_interval_minutes: view.min_cron_interval_minutes || 15,
+    max_schedules_per_user: view.max_schedules_per_user ?? 10,
+    max_schedules_per_group: view.max_schedules_per_group ?? 10,
+    max_consecutive_failures: view.max_consecutive_failures || 3,
+    telegram_enabled: Boolean(view.telegram_enabled),
+    public_base_url: view.public_base_url || "",
+    webhook_enabled: Boolean(view.webhook_enabled),
+    webhook_url: "",
+    clear_webhook_url: false,
+    has_webhook_url: Boolean(view.has_webhook_url),
+    webhook_url_hint: view.webhook_url_hint || "",
+    webhook_secret: "",
+    clear_webhook_secret: false,
+    has_webhook_secret: Boolean(view.has_webhook_secret),
+    webhook_secret_hint: view.webhook_secret_hint || "",
+  };
+}
 
 export function AdminIntegrations({
   subTab = "",
   settings,
   backends,
+  notificationSettings,
   onReload,
   onSubTabChange,
 }: {
   subTab?: string;
   settings: SystemSettingsView;
   backends: AdminBackendDetail[];
+  notificationSettings?: NotificationSettingsView | null;
   onReload: () => Promise<void>;
   onSubTabChange?: (nextSub: string) => void;
 }) {
@@ -71,11 +117,13 @@ export function AdminIntegrations({
   const activeTab: IntegrationTab =
     subTab === "all"
       ? "all"
-      : subTab === "substore"
-        ? "substore"
-        : subTab === "compat"
-          ? "compat"
-          : "telegram";
+      : subTab === "notifications"
+        ? "notifications"
+        : subTab === "substore"
+          ? "substore"
+          : subTab === "compat"
+            ? "compat"
+            : "telegram";
 
   // Telegram Bot state
   const [tg, setTg] = useState<TelegramSettings>({
@@ -86,6 +134,34 @@ export function AdminIntegrations({
   const [tgAdv, setTgAdv] = useState(false);
   const [tgSaving, setTgSaving] = useState(false);
   const [tgSaveError, setTgSaveError] = useState("");
+
+  // Notifications & Scheduled Inspections Governance state
+  const [loadedNotif, setLoadedNotif] =
+    useState<NotificationSettingsView | null>(notificationSettings ?? null);
+  const effectiveNotifView = notificationSettings ?? loadedNotif;
+  const notifBase = useMemo<NotificationSettings>(
+    () => makeNotifEditState(effectiveNotifView),
+    [effectiveNotifView]
+  );
+  const [notif, setNotif] = useState<NotificationSettings>(notifBase);
+  const [notifSaving, setNotifSaving] = useState(false);
+  const [notifSaveError, setNotifSaveError] = useState("");
+  const [notifTesting, setNotifTesting] = useState<"" | "webhook" | "telegram">(
+    ""
+  );
+  const [testTgChatId, setTestTgChatId] = useState("");
+  const [notifTestResult, setNotifTestResult] =
+    useState<TestNotificationResult | null>(null);
+
+  useEffect(() => {
+    if (notificationSettings !== undefined) {
+      setLoadedNotif(notificationSettings);
+      return;
+    }
+    api<NotificationSettingsView>("/v1/admin/settings/notifications")
+      .then((res) => setLoadedNotif(res))
+      .catch(() => {});
+  }, [notificationSettings]);
 
   // Sub-Store state
   const [sub, setSub] = useState<SubStoreSettings>({ ...settings.substore });
@@ -151,7 +227,9 @@ export function AdminIntegrations({
     setSubSaveError("");
     setCompat(compatBase);
     setCompatSaveError("");
-  }, [tgBase, subBase, compatBase]);
+    setNotif(notifBase);
+    setNotifSaveError("");
+  }, [tgBase, subBase, compatBase, notifBase]);
 
   const tgDirty = useMemo(
     () => JSON.stringify(tg) !== JSON.stringify(tgBase),
@@ -165,6 +243,45 @@ export function AdminIntegrations({
     () => JSON.stringify(compat) !== JSON.stringify(compatBase),
     [compat, compatBase]
   );
+  const notifDirty = useMemo(
+    () => JSON.stringify(notif) !== JSON.stringify(notifBase),
+    [notif, notifBase]
+  );
+
+  const notifFieldErrors = useMemo(() => {
+    const errs: Record<string, string> = {};
+    const minInt = Number(notif.min_cron_interval_minutes);
+    if (!Number.isInteger(minInt) || minInt < 1 || minInt > 1440) {
+      errs.min_cron_interval_minutes = t("请输入 {0}–{1} 之间的整数", 1, 1440);
+    }
+    const maxUser = Number(notif.max_schedules_per_user);
+    if (!Number.isInteger(maxUser) || maxUser < 0 || maxUser > 200) {
+      errs.max_schedules_per_user = t("请输入 {0}–{1} 之间的整数", 0, 200);
+    }
+    const maxGroup = Number(notif.max_schedules_per_group);
+    if (!Number.isInteger(maxGroup) || maxGroup < 0 || maxGroup > 200) {
+      errs.max_schedules_per_group = t("请输入 {0}–{1} 之间的整数", 0, 200);
+    }
+    const maxFail = Number(notif.max_consecutive_failures);
+    if (!Number.isInteger(maxFail) || maxFail < 1 || maxFail > 20) {
+      errs.max_consecutive_failures = t("请输入 {0}–{1} 之间的整数", 1, 20);
+    }
+    const pubUrl = (notif.public_base_url || "").trim();
+    if (pubUrl && !/^https?:\/\//i.test(pubUrl)) {
+      errs.public_base_url = t("URL 需以 http:// 或 https:// 开头。");
+    }
+    const hookUrl = (notif.webhook_url || "").trim();
+    if (hookUrl && !/^https?:\/\//i.test(hookUrl)) {
+      errs.webhook_url = t("URL 需以 http:// 或 https:// 开头。");
+    } else if (
+      notif.webhook_enabled &&
+      !hookUrl &&
+      (!notif.has_webhook_url || notif.clear_webhook_url)
+    ) {
+      errs.webhook_url = t("启用 Webhook 时请填写回调地址。");
+    }
+    return errs;
+  }, [notif]);
 
   const tgFieldErrors = useMemo(() => {
     const errs: Record<string, string> = {};
@@ -407,7 +524,117 @@ export function AdminIntegrations({
     }
   }
 
+  async function saveNotifications(e: React.FormEvent) {
+    e.preventDefault();
+    setNotifSaveError("");
+    if (Object.keys(notifFieldErrors).length > 0) {
+      const msg = Object.values(notifFieldErrors)[0];
+      setNotifSaveError(msg);
+      toast(msg, "error");
+      return;
+    }
+    setNotifSaving(true);
+    try {
+      const saved = await apiPut<NotificationSettingsView>(
+        "/v1/admin/settings/notifications",
+        {
+          schedules_enabled: Boolean(notif.schedules_enabled),
+          min_cron_interval_minutes: Math.floor(
+            Number(notif.min_cron_interval_minutes)
+          ),
+          max_schedules_per_user: Math.floor(
+            Number(notif.max_schedules_per_user)
+          ),
+          max_schedules_per_group: Math.floor(
+            Number(notif.max_schedules_per_group)
+          ),
+          max_consecutive_failures: Math.floor(
+            Number(notif.max_consecutive_failures)
+          ),
+          telegram_enabled: Boolean(notif.telegram_enabled),
+          public_base_url: (notif.public_base_url || "").trim(),
+          webhook_enabled: Boolean(notif.webhook_enabled),
+          webhook_url: notif.clear_webhook_url
+            ? ""
+            : (notif.webhook_url || "").trim(),
+          clear_webhook_url: Boolean(notif.clear_webhook_url),
+          webhook_secret: notif.clear_webhook_secret
+            ? ""
+            : (notif.webhook_secret || "").trim(),
+          clear_webhook_secret: Boolean(notif.clear_webhook_secret),
+        }
+      );
+      setLoadedNotif(saved);
+      toast(t("告警通知与巡检治理配置已保存并热生效。"), "ok");
+      await onReload();
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : t("保存通知与巡检配置失败");
+      setNotifSaveError(msg);
+      toast(msg, "error");
+    } finally {
+      setNotifSaving(false);
+    }
+  }
+
+  async function sendTestNotification(channel: "webhook" | "telegram") {
+    setNotifTesting(channel);
+    setNotifTestResult(null);
+    try {
+      const payload: Record<string, unknown> = { channel };
+      if (channel === "webhook") {
+        const draftUrl = (notif.webhook_url || "").trim();
+        const draftSecret = (notif.webhook_secret || "").trim();
+        if (draftUrl) payload.webhook_url = draftUrl;
+        if (draftSecret) payload.webhook_secret = draftSecret;
+      } else {
+        const rawChat = testTgChatId.trim();
+        if (rawChat) {
+          const parsedChat = Number(rawChat);
+          if (!Number.isSafeInteger(parsedChat) || parsedChat === 0) {
+            toast(t("请输入有效的数字 Telegram Chat ID。"), "error");
+            setNotifTesting("");
+            return;
+          }
+          payload.telegram_chat_id = parsedChat;
+        }
+      }
+      const res = await apiPost<TestNotificationResult>(
+        "/v1/admin/settings/notifications/test",
+        payload
+      );
+      setNotifTestResult(res);
+      if (res.ok) {
+        toast(
+          channel === "webhook"
+            ? t(
+                "Webhook 测试通知发送成功（HTTP {0} · {1} ms）。",
+                res.status_code || 200,
+                res.latency_ms
+              )
+            : t("Telegram 测试通知已发送（{0} ms）。", res.latency_ms),
+          "ok"
+        );
+      } else {
+        toast(res.error || t("测试通知发送失败。"), "warn");
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t("测试通知发送失败");
+      setNotifTestResult({
+        ok: false,
+        channel,
+        latency_ms: 0,
+        error: msg,
+      });
+      toast(msg, "error");
+    } finally {
+      setNotifTesting("");
+    }
+  }
+
   const showTelegram = activeTab === "all" || activeTab === "telegram";
+  const showNotifications =
+    activeTab === "all" || activeTab === "notifications";
   const showSubStore = activeTab === "all" || activeTab === "substore";
   const showCompat = activeTab === "all" || activeTab === "compat";
 
@@ -424,6 +651,15 @@ export function AdminIntegrations({
               value: "telegram",
               label: "Telegram Bot",
               icon: <Send className="h-3.5 w-3.5" />,
+            },
+            {
+              value: "notifications",
+              label: t("通知与巡检治理"),
+              icon: <BellRing className="h-3.5 w-3.5" />,
+              badge:
+                (effectiveNotifView?.stats?.schedules_paused ?? 0) > 0
+                  ? effectiveNotifView!.stats.schedules_paused
+                  : undefined,
             },
             {
               value: "substore",
@@ -443,6 +679,517 @@ export function AdminIntegrations({
           ]}
         />
       </div>
+
+      {/* Notifications & Scheduled Inspection Governance Card */}
+      {showNotifications && (
+        <Card
+          title={
+            <span className="inline-flex flex-wrap items-center gap-2">
+              <BellRing className="h-4 w-4 shrink-0 text-[var(--brand)]" />
+              {t("告警通知与定时巡检治理")}
+              <Badge dot tone={notif.schedules_enabled ? "ok" : "warn"}>
+                {notif.schedules_enabled
+                  ? t("全局巡检开启")
+                  : t("全局巡检已暂停")}
+              </Badge>
+              <Badge
+                dot
+                tone={
+                  notif.webhook_enabled &&
+                  (notif.has_webhook_url || Boolean((notif.webhook_url || "").trim())) &&
+                  !notif.clear_webhook_url
+                    ? "ok"
+                    : "neutral"
+                }
+              >
+                Webhook
+              </Badge>
+            </span>
+          }
+          subtitle={t(
+            "控制全实例定时巡检频率下限、单空间计划上限与连续失败熔断策略，并配置 Telegram / Webhook 异常告警通道。"
+          )}
+          actions={
+            notifDirty ? <Badge tone="warn">{t("未保存变更")}</Badge> : undefined
+          }
+        >
+          <form onSubmit={saveNotifications} noValidate className="space-y-5">
+            {effectiveNotifView?.stats && (
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3 py-2 text-xs">
+                  <div className="text-[11px] text-[var(--muted)]">
+                    {t("已保存订阅源")}
+                  </div>
+                  <div className="mt-0.5 text-base font-semibold tabular-nums text-[var(--ink)]">
+                    {effectiveNotifView.stats.subscriptions_total}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3 py-2 text-xs">
+                  <div className="text-[11px] text-[var(--muted)]">
+                    {t("运行中巡检计划")}
+                  </div>
+                  <div className="mt-0.5 text-base font-semibold tabular-nums text-[var(--ink)]">
+                    {effectiveNotifView.stats.schedules_enabled} /{" "}
+                    <span className="text-xs font-normal text-[var(--muted)]">
+                      {effectiveNotifView.stats.schedules_total}
+                    </span>
+                  </div>
+                </div>
+                <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3 py-2 text-xs">
+                  <div className="text-[11px] text-[var(--muted)]">
+                    {t("熔断暂停计划")}
+                  </div>
+                  <div
+                    className={`mt-0.5 text-base font-semibold tabular-nums ${
+                      effectiveNotifView.stats.schedules_paused > 0
+                        ? "text-[var(--warn)]"
+                        : "text-[var(--ink)]"
+                    }`}
+                  >
+                    {effectiveNotifView.stats.schedules_paused}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3 py-2 text-xs">
+                  <div className="text-[11px] text-[var(--muted)]">
+                    {t("Telegram 通道")}
+                  </div>
+                  <div className="mt-1">
+                    <Badge
+                      dot
+                      tone={
+                        effectiveNotifView.stats.telegram_bot_running
+                          ? "ok"
+                          : "neutral"
+                      }
+                    >
+                      {effectiveNotifView.stats.telegram_bot_running
+                        ? t("Bot 运行中")
+                        : t("Bot 未运行")}
+                    </Badge>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Section 1: Global Schedule Governance */}
+            <div className="space-y-3.5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/25 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
+                  <CalendarClock className="h-3.5 w-3.5 text-[var(--brand)]" />
+                  {t("定时巡检全局治理")}
+                </span>
+                <Toggle
+                  checked={Boolean(notif.schedules_enabled)}
+                  onChange={(v) =>
+                    setNotif((p) => ({ ...p, schedules_enabled: v }))
+                  }
+                  label={t("启用全局定时巡检调度器")}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("最小巡检间隔（分钟）")}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={1440}
+                    aria-invalid={Boolean(
+                      notifFieldErrors.min_cron_interval_minutes
+                    )}
+                    value={notif.min_cron_interval_minutes}
+                    onChange={(e) => {
+                      setNotif((p) => ({
+                        ...p,
+                        min_cron_interval_minutes: Number(e.target.value),
+                      }));
+                      if (notifSaveError) setNotifSaveError("");
+                    }}
+                    className="field-input tabular-nums"
+                  />
+                  {notifFieldErrors.min_cron_interval_minutes && (
+                    <span className="block text-[11px] font-normal text-[var(--bad)]">
+                      {notifFieldErrors.min_cron_interval_minutes}
+                    </span>
+                  )}
+                </label>
+
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("单用户计划上限 (0=不限)")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={200}
+                    aria-invalid={Boolean(
+                      notifFieldErrors.max_schedules_per_user
+                    )}
+                    value={notif.max_schedules_per_user}
+                    onChange={(e) => {
+                      setNotif((p) => ({
+                        ...p,
+                        max_schedules_per_user: Number(e.target.value),
+                      }));
+                      if (notifSaveError) setNotifSaveError("");
+                    }}
+                    className="field-input tabular-nums"
+                  />
+                  {notifFieldErrors.max_schedules_per_user && (
+                    <span className="block text-[11px] font-normal text-[var(--bad)]">
+                      {notifFieldErrors.max_schedules_per_user}
+                    </span>
+                  )}
+                </label>
+
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("单群计划上限 (0=不限)")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={200}
+                    aria-invalid={Boolean(
+                      notifFieldErrors.max_schedules_per_group
+                    )}
+                    value={notif.max_schedules_per_group}
+                    onChange={(e) => {
+                      setNotif((p) => ({
+                        ...p,
+                        max_schedules_per_group: Number(e.target.value),
+                      }));
+                      if (notifSaveError) setNotifSaveError("");
+                    }}
+                    className="field-input tabular-nums"
+                  />
+                  {notifFieldErrors.max_schedules_per_group && (
+                    <span className="block text-[11px] font-normal text-[var(--bad)]">
+                      {notifFieldErrors.max_schedules_per_group}
+                    </span>
+                  )}
+                </label>
+
+                <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("连续失败熔断次数 (1–20)")}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    aria-invalid={Boolean(
+                      notifFieldErrors.max_consecutive_failures
+                    )}
+                    value={notif.max_consecutive_failures}
+                    onChange={(e) => {
+                      setNotif((p) => ({
+                        ...p,
+                        max_consecutive_failures: Number(e.target.value),
+                      }));
+                      if (notifSaveError) setNotifSaveError("");
+                    }}
+                    className="field-input tabular-nums"
+                  />
+                  {notifFieldErrors.max_consecutive_failures && (
+                    <span className="block text-[11px] font-normal text-[var(--bad)]">
+                      {notifFieldErrors.max_consecutive_failures}
+                    </span>
+                  )}
+                </label>
+              </div>
+            </div>
+
+            {/* Section 2: Alert Channels & Webhook */}
+            <div className="space-y-4 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <Toggle
+                  checked={Boolean(notif.telegram_enabled)}
+                  onChange={(v) =>
+                    setNotif((p) => ({ ...p, telegram_enabled: v }))
+                  }
+                  label={t("启用 Telegram 巡检告警推送")}
+                  description={t(
+                    "复用已运行的 Telegram Bot，将异常摘要与报告直达链接发送至绑定私聊或群聊。"
+                  )}
+                />
+                <Toggle
+                  checked={Boolean(notif.webhook_enabled)}
+                  onChange={(v) =>
+                    setNotif((p) => ({ ...p, webhook_enabled: v }))
+                  }
+                  label={t("启用 Webhook 异常告警回调")}
+                  description={t(
+                    "以 JSON POST 推送巡检异常事件，可选附带 X-Shione-Signature-256 HMAC-SHA256 签名。"
+                  )}
+                />
+              </div>
+
+              <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                <span>{t("报告外链根地址（可选）")}</span>
+                <input
+                  type="url"
+                  aria-invalid={Boolean(notifFieldErrors.public_base_url)}
+                  value={notif.public_base_url || ""}
+                  onChange={(e) => {
+                    setNotif((p) => ({
+                      ...p,
+                      public_base_url: e.target.value,
+                    }));
+                    if (notifSaveError) setNotifSaveError("");
+                  }}
+                  placeholder="https://shione.example.com"
+                  className="field-input font-mono text-xs"
+                />
+                {notifFieldErrors.public_base_url ? (
+                  <span className="block text-[11px] font-normal text-[var(--bad)]">
+                    {notifFieldErrors.public_base_url}
+                  </span>
+                ) : (
+                  <span className="block text-[11px] font-normal text-[var(--muted)]">
+                    {t("用于拼装告警消息中的历史报告直达链接。")}
+                  </span>
+                )}
+              </label>
+
+              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                <div className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span>
+                      {t("Webhook 回调地址")}
+                      {notif.has_webhook_url && notif.webhook_url_hint && (
+                        <span className="ml-1 font-mono font-normal text-[var(--muted)]">
+                          ({notif.webhook_url_hint})
+                        </span>
+                      )}
+                    </span>
+                    {notif.has_webhook_url && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setNotif((p) => ({
+                            ...p,
+                            clear_webhook_url: !p.clear_webhook_url,
+                            webhook_url: !p.clear_webhook_url
+                              ? ""
+                              : p.webhook_url,
+                          }))
+                        }
+                        className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                          notif.clear_webhook_url
+                            ? "bg-[var(--bad-soft)] text-[var(--bad)]"
+                            : "text-[var(--muted)] hover:text-[var(--bad)]"
+                        }`}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        {notif.clear_webhook_url
+                          ? t("保存时清除")
+                          : t("清除地址")}
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="url"
+                    disabled={Boolean(notif.clear_webhook_url)}
+                    aria-invalid={Boolean(notifFieldErrors.webhook_url)}
+                    value={notif.webhook_url || ""}
+                    onChange={(e) => {
+                      setNotif((p) => ({
+                        ...p,
+                        webhook_url: e.target.value,
+                        clear_webhook_url: false,
+                      }));
+                      if (notifSaveError) setNotifSaveError("");
+                    }}
+                    placeholder={
+                      notif.clear_webhook_url
+                        ? t("保存后将清空已保存的 Webhook 地址")
+                        : notif.has_webhook_url
+                          ? t("留空保持现有 Webhook 地址不变")
+                          : "https://hooks.example.com/shione"
+                    }
+                    className="field-input font-mono text-xs"
+                  />
+                  {notifFieldErrors.webhook_url && (
+                    <span className="block text-[11px] font-normal text-[var(--bad)]">
+                      {notifFieldErrors.webhook_url}
+                    </span>
+                  )}
+                </div>
+
+                <div className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span>
+                      {t("Webhook HMAC 签名密钥（可选）")}
+                      {notif.has_webhook_secret && notif.webhook_secret_hint && (
+                        <span className="ml-1 font-mono font-normal text-[var(--muted)]">
+                          ({notif.webhook_secret_hint})
+                        </span>
+                      )}
+                    </span>
+                    {notif.has_webhook_secret && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setNotif((p) => ({
+                            ...p,
+                            clear_webhook_secret: !p.clear_webhook_secret,
+                            webhook_secret: !p.clear_webhook_secret
+                              ? ""
+                              : p.webhook_secret,
+                          }))
+                        }
+                        className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                          notif.clear_webhook_secret
+                            ? "bg-[var(--bad-soft)] text-[var(--bad)]"
+                            : "text-[var(--muted)] hover:text-[var(--bad)]"
+                        }`}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        {notif.clear_webhook_secret
+                          ? t("保存时清除")
+                          : t("清除密钥")}
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    disabled={Boolean(notif.clear_webhook_secret)}
+                    value={notif.webhook_secret || ""}
+                    onChange={(e) =>
+                      setNotif((p) => ({
+                        ...p,
+                        webhook_secret: e.target.value,
+                        clear_webhook_secret: false,
+                      }))
+                    }
+                    placeholder={
+                      notif.clear_webhook_secret
+                        ? t("保存后将清空已保存的签名密钥")
+                        : notif.has_webhook_secret
+                          ? t("留空保持现有签名密钥不变")
+                          : t("可选，用于计算 X-Shione-Signature-256")
+                    }
+                    className="field-input font-mono text-xs"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Section 3: Test Notification Sending */}
+            <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/30 p-4">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+                <label className="min-w-0 flex-1 space-y-1 text-xs font-medium text-[var(--ink-2)]">
+                  <span>{t("测试 Telegram Chat ID（可选）")}</span>
+                  <input
+                    type="text"
+                    value={testTgChatId}
+                    onChange={(e) => setTestTgChatId(e.target.value)}
+                    placeholder={t("留空则发往当前管理员已绑定的 Telegram 账号")}
+                    className="field-input font-mono text-xs"
+                  />
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={
+                      Boolean(notifTesting) ||
+                      (!(notif.webhook_url || "").trim() &&
+                        (!notif.has_webhook_url || notif.clear_webhook_url))
+                    }
+                    onClick={() => void sendTestNotification("webhook")}
+                    className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium"
+                  >
+                    {notifTesting === "webhook" ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Play className="h-3.5 w-3.5" />
+                    )}
+                    {t("测试发送 Webhook")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(notifTesting)}
+                    onClick={() => void sendTestNotification("telegram")}
+                    className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium"
+                  >
+                    {notifTesting === "telegram" ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Send className="h-3.5 w-3.5" />
+                    )}
+                    {t("测试发送 Telegram")}
+                  </button>
+                </div>
+              </div>
+
+              {notifTestResult && (
+                <AlertBanner
+                  tone={notifTestResult.ok ? "ok" : "bad"}
+                  title={
+                    notifTestResult.ok
+                      ? t("测试通知发送成功")
+                      : t("测试通知发送失败")
+                  }
+                >
+                  {notifTestResult.ok
+                    ? notifTestResult.channel === "webhook"
+                      ? t(
+                          "Webhook 回调返回 HTTP {0}，耗时 {1} ms。",
+                          notifTestResult.status_code || 200,
+                          notifTestResult.latency_ms
+                        )
+                      : t(
+                          "Telegram 通知已送达，耗时 {0} ms。",
+                          notifTestResult.latency_ms
+                        )
+                    : notifTestResult.error ||
+                      (notifTestResult.status_code
+                        ? t(
+                            "目标返回 HTTP {0}（耗时 {1} ms）。",
+                            notifTestResult.status_code,
+                            notifTestResult.latency_ms
+                          )
+                        : t("无法连接到目标通道。"))}
+                </AlertBanner>
+              )}
+            </div>
+
+            {notifSaveError && (
+              <AlertBanner tone="bad">{notifSaveError}</AlertBanner>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--line)] pt-4">
+              <span className="text-xs text-[var(--muted)]">
+                {notifDirty ? t("有未保存的修改") : t("配置已同步")}
+              </span>
+              <div className="flex items-center gap-2">
+                {notifDirty && (
+                  <button
+                    type="button"
+                    disabled={notifSaving}
+                    onClick={() => {
+                      setNotif(notifBase);
+                      setNotifSaveError("");
+                    }}
+                    className="btn-secondary rounded-lg px-3.5 py-1.5 text-xs font-medium"
+                  >
+                    {t("放弃更改")}
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  disabled={
+                    notifSaving ||
+                    !notifDirty ||
+                    Object.keys(notifFieldErrors).length > 0
+                  }
+                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold"
+                >
+                  {notifSaving && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  )}
+                  {t("保存通知与巡检配置")}
+                </button>
+              </div>
+            </div>
+          </form>
+        </Card>
+      )}
 
       {/* Telegram Bot Card */}
       {showTelegram && (

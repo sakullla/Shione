@@ -48,9 +48,19 @@ export function LoginPage() {
   }
 
   return (
-    <div className="relative flex min-h-[100dvh] flex-col items-center justify-center bg-[var(--bg)] px-4 py-12">
+    <div className="relative flex min-h-[100dvh] flex-col items-center justify-center overflow-hidden bg-[var(--bg)] px-4 py-12">
+      {/* Subtle precision ambient top accent */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-56 opacity-40"
+        style={{
+          background:
+            "radial-gradient(60% 100% at 50% 0%, var(--brand-soft), transparent 72%)",
+        }}
+      />
+
       {/* Minimal top-right utility controls */}
-      <div className="absolute right-4 top-4 flex items-center gap-1">
+      <div className="absolute right-4 top-4 z-10 flex items-center gap-1">
         <button
           type="button"
           onClick={toggleLang}
@@ -72,35 +82,46 @@ export function LoginPage() {
         </button>
       </div>
 
-      <div className="w-full max-w-[400px]">
+      <div className="relative z-10 w-full max-w-[420px]">
         <div className="mb-6 flex flex-col items-center gap-3 text-center">
           <a
             href="/"
-            className="inline-flex items-center justify-center rounded-xl transition-transform hover:scale-[1.02]"
+            className="inline-flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--line-strong)] bg-[var(--surface)] shadow-[var(--shadow-sm)] transition-transform hover:scale-[1.03]"
           >
             <img
               src="/assets/mark.svg"
               alt=""
-              width={40}
-              height={40}
-              className="h-10 w-10 rounded-xl shadow-[var(--shadow-xs)]"
+              width={32}
+              height={32}
+              className="h-8 w-8 rounded-lg"
             />
           </a>
           <div>
-            <h1 className="text-xl font-semibold tracking-tight text-[var(--ink)]">
+            <h1 className="text-2xl font-semibold tracking-tight text-[var(--ink)]">
               {t("登录汐音")}
             </h1>
             <p className="mt-1 text-xs text-[var(--muted)]">
               {t("汐音工作台")}
             </p>
           </div>
+          <div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px] text-[var(--muted)]">
+            <span className="rounded-md border border-[var(--line)] bg-[var(--surface)]/80 px-2 py-0.5">
+              {t("离线自包含")}
+            </span>
+            <span className="rounded-md border border-[var(--line)] bg-[var(--surface)]/80 px-2 py-0.5">
+              {t("多后端测速")}
+            </span>
+            <span className="rounded-md border border-[var(--line)] bg-[var(--surface)]/80 px-2 py-0.5">
+              {t("订阅与巡检")}
+            </span>
+          </div>
         </div>
 
-        <div className="card-surface rounded-xl p-6 sm:p-7">
+        <div className="card-surface rounded-2xl p-6 sm:p-7">
           {loginHint && (
             <div
               role="status"
-              className="mb-4 rounded-lg border border-[var(--info-line)] bg-[var(--info-soft)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--ink)]"
+              className="mb-4 rounded-xl border border-[var(--info-line)] bg-[var(--info-soft)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--ink)]"
             >
               {loginHint}
             </div>
@@ -184,7 +205,7 @@ export function LoginPage() {
               <p
                 id="login-error"
                 role="alert"
-                className="rounded-lg border border-[var(--bad-line)] bg-[var(--bad-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--bad)]"
+                className="rounded-xl border border-[var(--bad-line)] bg-[var(--bad-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--bad)]"
               >
                 {error}
               </p>

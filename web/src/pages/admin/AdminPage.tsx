@@ -17,7 +17,11 @@ import { AdminTesting } from "./AdminTesting";
 import { AdminIntegrations } from "./AdminIntegrations";
 import { AdminMembers } from "./AdminMembers";
 import { GroupAdminConsole } from "./GroupAdminConsole";
-import type { AdminBackendDetail, SystemSettingsView } from "@/types/api";
+import type {
+  AdminBackendDetail,
+  NotificationSettingsView,
+  SystemSettingsView,
+} from "@/types/api";
 
 export function AdminPage({
   module,
@@ -31,16 +35,22 @@ export function AdminPage({
   const [error, setError] = useState("");
   const [settings, setSettings] = useState<SystemSettingsView | null>(null);
   const [backends, setBackends] = useState<AdminBackendDetail[]>([]);
+  const [notificationSettings, setNotificationSettings] =
+    useState<NotificationSettingsView | null>(null);
 
   const loadAll = useCallback(async () => {
     setError("");
     try {
-      const [s, b] = await Promise.all([
+      const [s, b, n] = await Promise.all([
         api<SystemSettingsView>("/v1/admin/settings"),
         api<{ backends: AdminBackendDetail[] }>("/v1/admin/backends"),
+        api<NotificationSettingsView>("/v1/admin/settings/notifications").catch(
+          () => null
+        ),
       ]);
       setSettings(s);
       setBackends(b.backends || []);
+      setNotificationSettings(n);
     } catch (e) {
       setError(e instanceof Error ? e.message : t("加载管理控制台失败。"));
     } finally {
@@ -206,7 +216,11 @@ export function AdminPage({
           {loading || !settings ? (
             <Skeleton kind="form" />
           ) : module === "overview" ? (
-            <AdminOverview settings={settings} backends={backends} />
+            <AdminOverview
+              settings={settings}
+              backends={backends}
+              notificationSettings={notificationSettings}
+            />
           ) : module === "backends" ? (
             <AdminBackends
               settings={settings}
@@ -228,6 +242,7 @@ export function AdminPage({
               subTab={sub}
               settings={settings}
               backends={backends}
+              notificationSettings={notificationSettings}
               onReload={loadAll}
               onSubTabChange={(nextSub) =>
                 navigateTo(

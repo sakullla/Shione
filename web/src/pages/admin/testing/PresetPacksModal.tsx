@@ -28,10 +28,11 @@ export function PresetPacksModal({
     return packs.filter((pack) => {
       const hay = [
         pack.name,
+        pack.name_en,
         pack.id,
         pack.region,
         pack.description,
-        ...pack.probes.map((p) => `${p.name} ${p.id}`),
+        ...pack.probes.map((p) => `${p.name} ${p.name_en || ""} ${p.id}`),
       ]
         .filter(Boolean)
         .join(" ")
@@ -92,10 +93,18 @@ export function PresetPacksModal({
               const allImported = total > 0 && importedCount === total;
               const isExpanded = expandedPack === pack.id;
 
+              const isRecommended = Boolean(
+                pack.recommended || pack.id === "featured_unlock"
+              );
+
               return (
                 <div
                   key={pack.id}
-                  className="flex flex-col justify-between rounded-xl border border-[var(--line)] bg-[var(--surface)] p-4 transition-colors hover:border-[var(--line-strong)]"
+                  className={`flex flex-col justify-between rounded-xl border p-4 transition-colors ${
+                    isRecommended
+                      ? "border-[var(--brand-line)] bg-[var(--brand-soft)]/30 hover:border-[var(--brand)]"
+                      : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)]"
+                  }`}
                 >
                   <div>
                     <div className="flex items-start justify-between gap-2">
@@ -104,7 +113,10 @@ export function PresetPacksModal({
                           <span className="text-sm font-semibold text-[var(--ink)]">
                             {pack.name}
                           </span>
-                          {pack.region && (
+                          {isRecommended && (
+                            <Badge tone="brand">{t("默认推荐")}</Badge>
+                          )}
+                          {pack.region && !isRecommended && (
                             <Badge tone="neutral">{pack.region}</Badge>
                           )}
                         </div>

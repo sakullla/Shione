@@ -169,19 +169,27 @@ export function AccountPresetModal({
     e.preventDefault();
     const cleanName = presetForm.name.trim();
     if (!cleanName) {
-      toast(t("请填写预设名称。"), "warn");
+      const msg = t("请填写预设名称。");
+      setSaveError(msg);
+      toast(msg, "warn");
       return;
     }
     if (presetForm.items.length === 0) {
-      toast(t("请至少选择 1 个检测项。"), "warn");
+      const msg = t("请至少选择 1 个检测项。");
+      setSaveError(msg);
+      toast(msg, "warn");
       return;
     }
     if (presetForm.backends.length === 0) {
-      toast(t("请先选择至少 1 个在线测速后端。"), "warn");
+      const msg = t("请先选择至少 1 个在线测速后端。");
+      setSaveError(msg);
+      toast(msg, "warn");
       return;
     }
     if (presetIncludeRegexErr || presetExcludeRegexErr) {
-      toast(presetIncludeRegexErr || presetExcludeRegexErr, "error");
+      const msg = presetIncludeRegexErr || presetExcludeRegexErr;
+      setSaveError(msg);
+      toast(msg, "error");
       return;
     }
 
@@ -334,10 +342,12 @@ export function AccountPresetModal({
             <input
               type="text"
               required
+              aria-invalid={Boolean(saveError) && !presetForm.name.trim()}
               value={presetForm.name}
-              onChange={(e) =>
-                setPresetForm((p) => ({ ...p, name: e.target.value }))
-              }
+              onChange={(e) => {
+                setPresetForm((p) => ({ ...p, name: e.target.value }));
+                if (saveError) setSaveError("");
+              }}
               placeholder={t("例如：香港解锁速测")}
               className="field-input"
             />

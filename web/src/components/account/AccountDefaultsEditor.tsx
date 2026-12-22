@@ -236,6 +236,7 @@ export function AccountDefaultsEditor({
       )}
       actions={
         <div className="flex flex-wrap items-center gap-1.5">
+          {defaultsDirty && <Badge tone="warn">{t("未保存变更")}</Badge>}
           <Badge tone={defaultItemsDraft.length > 0 ? "brand" : "neutral"}>
             {defaultItemsDraft.length > 0
               ? t("默认项 {0} 个", defaultItemsDraft.length)

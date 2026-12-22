@@ -902,12 +902,20 @@ export function AdminTesting({
                       <span className="break-words text-sm font-semibold text-[var(--ink)]">
                         {probe.name}
                       </span>
+                      {probe.name_en && probe.name_en !== probe.name && (
+                        <span className="text-xs text-[var(--muted)]">
+                          ({probe.name_en})
+                        </span>
+                      )}
                       <span className="break-all font-mono text-[11px] text-[var(--muted)]">
                         {probe.id}
                       </span>
                       <Badge dot tone={probe.enabled ? "ok" : "neutral"}>
                         {probe.enabled ? t("已启用") : t("已停用")}
                       </Badge>
+                      {probe.group && (
+                        <Badge tone="info">{probe.group}</Badge>
+                      )}
                       {typeof probe.order === "number" && probe.order !== 0 && (
                         <Badge tone="neutral" className="tabular-nums">
                           #{probe.order}
