@@ -18,6 +18,7 @@ const (
 	ExportFormatMihomoYAML = "mihomo_yaml"
 	ExportFormatShareLinks = "share_links"
 	ExportFormatBase64     = "base64"
+	ExportFormatSingBox    = "singbox_json"
 
 	ExportNamingOriginal    = "original"
 	ExportNamingWithMetrics = "with_metrics"
@@ -253,6 +254,19 @@ func (c *Controller) ExportNodes(ctx context.Context, actorID, taskID string, re
 			resp.Content = res.Base64
 			resp.Links = res.Links
 		}
+	case ExportFormatSingBox:
+		resp.Filename = fmt.Sprintf("shione-%s-singbox.json", taskID)
+		resp.ContentType = "application/json; charset=utf-8"
+		res, err := importer.ExportSingBoxJSON(matched)
+		if err != nil {
+			return ExportNodesResponse{}, requestError(CodeInvalid, "%s", err.Error())
+		}
+		resp.ExportedCount = len(res.Outbounds)
+		resp.SkippedCount = len(res.Skipped)
+		resp.Skipped = res.Skipped
+		if !norm.PreviewOnly {
+			resp.Content = res.JSON
+		}
 	}
 	return resp, nil
 }
@@ -409,6 +423,8 @@ func normalizeExportRequest(req ExportNodesRequest, taskBackends []string) (Expo
 		req.Format = ExportFormatShareLinks
 	case ExportFormatBase64:
 		req.Format = ExportFormatBase64
+	case ExportFormatSingBox, "singbox", "sing-box", "sing_box":
+		req.Format = ExportFormatSingBox
 	default:
 		return req, nil, requestError(CodeInvalid, "unsupported export format %q", req.Format)
 	}
