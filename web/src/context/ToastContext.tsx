@@ -137,7 +137,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         <div
           id="notice"
           aria-live="polite"
-          className="toast-stack fixed bottom-20 right-4 z-[80] flex max-w-[calc(100vw-2rem)] flex-col gap-2 sm:bottom-5 sm:max-w-sm"
+          className="toast-stack fixed bottom-[calc(4.75rem+max(env(safe-area-inset-bottom,0px),var(--tg-safe-area-inset-bottom,0px)))] right-4 z-[80] flex max-w-[calc(100vw-2rem)] flex-col gap-2 md:bottom-5 md:max-w-sm"
         >
           {toasts.map((item) => {
             const barTone =

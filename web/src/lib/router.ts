@@ -1,4 +1,10 @@
-export type PrimaryPage = "test" | "history" | "account" | "admin";
+export type PrimaryPage =
+  | "test"
+  | "subscriptions"
+  | "history"
+  | "schedules"
+  | "account"
+  | "admin";
 
 export type AdminModule =
   | "overview"
@@ -18,6 +24,8 @@ export interface ParsedRoute {
   bookmarkKind?: "task" | "draft" | "rule";
   bookmarkKey?: string;
   accountTab?: "profile" | "usage" | "rules";
+  historyTab?: "tasks" | "trends";
+  subscriptionId?: string;
   adminModule: AdminModule;
   adminSub: string;
 }
@@ -184,14 +192,41 @@ export function parseLocation(loc: LocationLike = window.location): ParsedRoute 
     }
     case "home":
     case "new":
-    case "test":
+    case "test": {
+      const subId = (hashParams.get("sub") || "").trim();
       return {
         page: "test",
         rawPage: first,
         id: "",
+        subscriptionId: subId || undefined,
         adminModule: "overview",
         adminSub: "",
       };
+    }
+    case "subscriptions":
+    case "subscription": {
+      const subId = rest.trim();
+      return {
+        page: "subscriptions",
+        rawPage: "subscriptions",
+        id: subId,
+        subscriptionId: subId || undefined,
+        adminModule: "overview",
+        adminSub: "",
+      };
+    }
+    case "schedules":
+    case "schedule": {
+      const subId = (hashParams.get("sub") || "").trim();
+      return {
+        page: "schedules",
+        rawPage: "schedules",
+        id: rest.trim(),
+        subscriptionId: subId || undefined,
+        adminModule: "overview",
+        adminSub: "",
+      };
+    }
     case "draft":
       return {
         page: "test",
@@ -212,14 +247,19 @@ export function parseLocation(loc: LocationLike = window.location): ParsedRoute 
         adminModule: "overview",
         adminSub: "",
       };
-    case "history":
+    case "history": {
+      const tab = hashParams.get("tab") === "trends" ? "trends" : "tasks";
+      const subId = (hashParams.get("sub") || "").trim();
       return {
         page: "history",
         rawPage: "history",
         id: "",
+        historyTab: tab,
+        subscriptionId: subId || undefined,
         adminModule: "overview",
         adminSub: "",
       };
+    }
     case "task":
       return {
         page: "history",

@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from "react";
 import { getLang, setLang, t, type Lang } from "@/i18n";
@@ -19,9 +20,19 @@ import type {
   Group,
   SetupStatus,
   SystemInfo,
+  TaskListResponse,
+  TaskStatus,
 } from "@/types/api";
 
 export type BootStage = "loading" | "setup" | "login" | "ready" | "mini-error";
+
+const ACTIVE_TASK_STATES = new Set(["pending", "running", "canceling"]);
+
+export function notifyActiveTasksChanged(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("shione-tasks-changed"));
+  }
+}
 
 interface AppContextValue {
   stage: BootStage;
@@ -35,6 +46,7 @@ interface AppContextValue {
   continuationId: string;
   canManageGroup: boolean;
   systemInfo: SystemInfo | null;
+  activeTasks: TaskStatus[];
   theme: "light" | "dark";
   lang: Lang;
   online: boolean;
@@ -48,6 +60,7 @@ interface AppContextValue {
   refreshSystem: () => Promise<void>;
   refreshGroups: () => Promise<void>;
   refreshAccount: () => Promise<void>;
+  refreshActiveTasks: () => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -73,6 +86,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [continuationId, setContinuationId] = useState<string>("");
   const [canManageGroup, setCanManageGroup] = useState(false);
   const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
+  const [activeTasks, setActiveTasks] = useState<TaskStatus[]>([]);
+  const activeTasksInFlightRef = useRef(false);
   const [online, setOnline] = useState(() => navigator.onLine !== false);
   const [theme, setThemeState] = useState<"light" | "dark">(() =>
     document.documentElement.dataset.theme === "dark" ? "dark" : "light"
@@ -102,6 +117,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setSystemInfo(null);
     }
   }, []);
+
+  const refreshActiveTasks = useCallback(async () => {
+    if (stage !== "ready" || !account || !online) return;
+    if (window.location.hash.startsWith("#invite")) return;
+    if (activeTasksInFlightRef.current) return;
+    activeTasksInFlightRef.current = true;
+    try {
+      const qs = new URLSearchParams({ limit: "20" });
+      if (activeGroup) qs.set("group_id", activeGroup);
+      const res = await api<TaskListResponse>(`/v1/tasks?${qs.toString()}`);
+      const list = Array.isArray(res?.tasks) ? res.tasks : [];
+      setActiveTasks(list.filter((item) => ACTIVE_TASK_STATES.has(item.state)));
+    } catch {
+      // Ignore transient network errors; retain last known state until next check
+    } finally {
+      activeTasksInFlightRef.current = false;
+    }
+  }, [stage, account, online, activeGroup]);
 
   // loadGroups refreshes the group list and resolves the group of the
   // current URL. It reports the active group and whether the actor manages it.
@@ -295,6 +328,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setContinuationId("");
     setCanManageGroup(false);
     setSystemInfo(null);
+    setActiveTasks([]);
     window.history.replaceState(null, "", window.location.pathname);
     const tg = getTelegramBridge();
     if (isMiniApp() && tg) {
@@ -330,6 +364,43 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     paintThemeSurface(theme);
   }, [theme]);
+
+  // Global active task awareness: check on space/route/visibility changes and
+  // poll lightly every 5s only while there are running/queued tasks visible.
+  useEffect(() => {
+    if (stage !== "ready" || !account) {
+      setActiveTasks([]);
+      return;
+    }
+    void refreshActiveTasks();
+
+    const onTasksChanged = () => void refreshActiveTasks();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void refreshActiveTasks();
+      }
+    };
+    window.addEventListener("shione-tasks-changed", onTasksChanged);
+    window.addEventListener("hashchange", onTasksChanged);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("shione-tasks-changed", onTasksChanged);
+      window.removeEventListener("hashchange", onTasksChanged);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [stage, account, activeGroup, refreshActiveTasks]);
+
+  useEffect(() => {
+    if (stage !== "ready" || !account || !online || activeTasks.length === 0) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void refreshActiveTasks();
+      }
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [stage, account, online, activeTasks.length, refreshActiveTasks]);
 
   useEffect(() => {
     const onOnline = () => setOnline(true);
@@ -463,6 +534,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         continuationId,
         canManageGroup,
         systemInfo,
+        activeTasks,
         theme,
         lang,
         online,
@@ -476,6 +548,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         refreshSystem,
         refreshGroups,
         refreshAccount,
+        refreshActiveTasks,
       }}
     >
       {children}

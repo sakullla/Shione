@@ -24,32 +24,34 @@ import { formatBytes, GiB, MiB, type Tone } from "@/lib/format";
 import type { GroupLimits } from "@/types/api";
 
 const BADGE_CLASSES: Record<Tone | "brand", string> = {
-  ok: "bg-[var(--ok-soft)] text-[var(--ok)]",
-  warn: "bg-[var(--warn-soft)] text-[var(--warn)]",
-  bad: "bg-[var(--bad-soft)] text-[var(--bad)]",
-  info: "bg-[var(--info-soft)] text-[var(--info)]",
-  brand: "bg-[var(--brand-soft)] text-[var(--brand-ink)]",
-  neutral: "bg-[var(--surface-2)] text-[var(--ink-2)]",
+  ok: "border border-[var(--ok-line)] bg-[var(--ok-soft)] text-[var(--ok)]",
+  warn: "border border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]",
+  bad: "border border-[var(--bad-line)] bg-[var(--bad-soft)] text-[var(--bad)]",
+  info: "border border-[var(--info-line)] bg-[var(--info-soft)] text-[var(--info)]",
+  brand: "border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]",
+  neutral: "border border-[var(--line)] bg-[var(--surface-2)] text-[var(--ink-2)]",
 };
 
 const TONE_DOT_CLASSES: Record<Tone | "brand", string> = {
-  ok: "bg-[var(--ok)]",
-  warn: "bg-[var(--warn)]",
-  bad: "bg-[var(--bad)]",
-  info: "bg-[var(--info)]",
-  brand: "bg-[var(--brand)]",
-  neutral: "bg-[var(--muted)]",
+  ok: "bg-[var(--ok)] text-[var(--ok)]",
+  warn: "bg-[var(--warn)] text-[var(--warn)]",
+  bad: "bg-[var(--bad)] text-[var(--bad)]",
+  info: "bg-[var(--info)] text-[var(--info)]",
+  brand: "bg-[var(--brand)] text-[var(--brand)]",
+  neutral: "bg-[var(--muted)] text-[var(--muted)]",
 };
 
 export function Badge({
   children,
   tone = "neutral",
   dot = false,
+  pulse = false,
   className = "",
 }: {
   children: React.ReactNode;
   tone?: Tone | "brand";
   dot?: boolean;
+  pulse?: boolean;
   className?: string;
 }) {
   return (
@@ -59,7 +61,9 @@ export function Badge({
       {dot && (
         <span
           aria-hidden="true"
-          className={`h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT_CLASSES[tone]}`}
+          className={`h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT_CLASSES[tone]} ${
+            pulse ? "status-pulse" : ""
+          }`}
         />
       )}
       {children}
@@ -1079,7 +1083,7 @@ export function SegmentedControl<T extends string = string>({
               opt.disabled
                 ? "cursor-not-allowed text-[var(--muted)] opacity-45"
                 : active
-                  ? "bg-[var(--surface)] font-semibold text-[var(--ink)] shadow-[var(--shadow-xs)]"
+                  ? "bg-[var(--surface)] font-semibold text-[var(--ink)] ring-1 ring-inset ring-[var(--line)] shadow-[var(--shadow-xs)]"
                   : "text-[var(--ink-2)] hover:text-[var(--ink)]"
             }`}
           >
@@ -1281,15 +1285,15 @@ export function MetricStat({
       </div>
 
       <div
-        className={`mt-1.5 min-w-0 truncate font-semibold tracking-tight tabular-nums ${
-          compact ? "text-lg" : "text-xl sm:text-2xl"
+        className={`mt-1.5 min-w-0 truncate font-semibold tracking-tight tabular-nums leading-none ${
+          compact ? "text-lg" : "text-2xl sm:text-[26px]"
         } ${valueColor}`}
       >
         {value}
       </div>
 
       {clampedProgress !== null && (
-        <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
+        <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
           <div
             className={`h-full rounded-full transition-[width] duration-300 ${
               tone === "brand" || tone === "info" ? "" : TONE_DOT_CLASSES[tone]
@@ -1300,10 +1304,31 @@ export function MetricStat({
       )}
 
       {hint && (
-        <div className="mt-1 truncate text-xs text-[var(--muted)]">
+        <div className="mt-1.5 truncate text-xs text-[var(--muted)]">
           {hint}
         </div>
       )}
+    </div>
+  );
+}
+
+export function FloatingActionBar({
+  open,
+  children,
+  className = "",
+}: {
+  open: boolean;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  if (!open) return null;
+  return (
+    <div
+      role="region"
+      aria-label={t("批量操作栏")}
+      className={`floating-action-bar fixed inset-x-3 bottom-[calc(4.25rem+max(env(safe-area-inset-bottom,0px),var(--tg-safe-area-inset-bottom,0px)))] z-40 mx-auto flex w-auto max-w-3xl flex-wrap items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5 sm:inset-x-6 md:bottom-5 ${className}`}
+    >
+      {children}
     </div>
   );
 }

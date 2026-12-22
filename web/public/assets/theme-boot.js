@@ -123,7 +123,7 @@
     // Preserve contrast for status colors and floating surfaces in the same scheme.
     var statusColors = isDark
       ? ["#34d399", "#fbbf24", "#fb7185", "#60a5fa"]
-      : ["#0f7657", "#9a5508", "#be1f42", "#1d5fd6"];
+      : ["#0f7657", "#9a5508", "#be1f42", "#1d4ed8"];
     if (
       !across(ink) ||
       !statusColors.every(function (color) {
@@ -137,11 +137,27 @@
     var ink2Candidate = mixHex(surface, ink, 0.18);
     var ink2 = across(ink2Candidate) ? ink2Candidate : ink;
 
-    if (!across(brand) || !readable(btnText, brand)) {
-      brand = isDark ? "#38bdf8" : "#0f628b";
-      btnText = isDark ? "#08111a" : "#ffffff";
+    var fallbackBrand = isDark ? "#38bdf8" : "#2563eb";
+    var fallbackBrandInk = isDark ? "#7dd3fc" : "#1d4ed8";
+    var fallbackBtnText = isDark ? "#06131f" : "#ffffff";
+    var onPrimarySurfaces = function (color) {
+      return readable(color, bg) && readable(color, surface);
+    };
+
+    if (!onPrimarySurfaces(brand) || !readable(btnText, brand)) {
+      brand = fallbackBrand;
+      btnText = fallbackBtnText;
     }
-    if (!across(brand)) return null;
+    if (!onPrimarySurfaces(brand) || !readable(btnText, brand)) return null;
+
+    var brandInk = across(accentText)
+      ? accentText
+      : across(brand)
+        ? brand
+        : across(fallbackBrandInk)
+          ? fallbackBrandInk
+          : "";
+    if (!brandInk) return null;
 
     var brandHoverCandidate = mixHex(isDark ? "#ffffff" : "#000000", brand, 0.14);
     var brandHover = readable(btnText, brandHoverCandidate)
@@ -168,7 +184,7 @@
     root.style.setProperty("--brand-hover", brandHover);
     root.style.setProperty("--brand-soft", brandSoft);
     root.style.setProperty("--brand-line", brandLine);
-    root.style.setProperty("--brand-ink", across(accentText) ? accentText : brand);
+    root.style.setProperty("--brand-ink", brandInk);
     root.style.setProperty("--brand-on", btnText);
     root.style.setProperty("--ring", ring);
 
@@ -185,7 +201,7 @@
   var meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
     meta.content =
-      (applied && applied.bg) || (dark ? "#0b0c0e" : "#f7f8fa");
+      (applied && applied.bg) || (dark ? "#090b0f" : "#f6f7f9");
   }
 
   var user = tg && tg.initDataUnsafe && tg.initDataUnsafe.user,

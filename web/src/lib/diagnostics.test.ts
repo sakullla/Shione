@@ -129,7 +129,8 @@ it("drops unreadable Telegram overrides at startup and on a later host change", 
   });
   assert.equal(root.dataset.tgTheme, "1");
   assert.equal(styles.get("--muted"), "#111");
-  assert.equal(styles.get("--brand"), "#0f628b");
+  assert.equal(styles.get("--brand"), "#2563eb");
+  assert.equal(styles.get("--brand-ink"), "#1d4ed8");
   assert.equal(styles.get("--brand-on"), "#ffffff");
   for (const derivedKey of [
     "--surface-2",
@@ -160,7 +161,7 @@ it("drops unreadable Telegram overrides at startup and on a later host change", 
   assert.ok(win.__applyTelegramTheme!(true));
   assert.equal(root.dataset.tgTheme, "1");
   assert.equal(styles.get("--brand"), "#38bdf8");
-  assert.equal(styles.get("--brand-on"), "#08111a");
+  assert.equal(styles.get("--brand-on"), "#06131f");
   assert.ok(styles.get("--surface-2"));
   assert.ok(styles.get("--ring"));
 

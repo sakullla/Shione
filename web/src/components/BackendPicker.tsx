@@ -170,13 +170,13 @@ export function BackendPicker({
           item.title ||
           (item.name !== item.id ? `${item.name} (${item.id})` : item.name)
         }
-        className={`flex min-w-0 items-center justify-between gap-2.5 rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
+        className={`flex min-w-0 items-center justify-between gap-2.5 rounded-lg border px-3 py-2 text-left text-xs transition-all ${
           blocked
             ? "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)]/60 text-[var(--muted)] opacity-55"
             : checked
-              ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+              ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] shadow-[var(--shadow-xs)]"
               : highlightUnselected
-                ? "border-[var(--brand-line)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--brand)] hover:bg-[var(--brand-soft)]/45 active:bg-[var(--brand-soft)]/70"
+                ? "border-[var(--brand-line)] bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)] hover:border-[var(--brand)] hover:bg-[var(--brand-soft)]/45 active:bg-[var(--brand-soft)]/70"
                 : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--ink)] active:bg-[var(--surface-2)]"
         }`}
       >

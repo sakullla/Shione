@@ -71,4 +71,54 @@ describe("parseLocation", () => {
     assert.equal(admin.adminModule, "members");
     assert.equal(admin.adminSub, "report");
   });
+
+  it("parses #subscriptions, #subscriptions/:id, #schedules and #history?tab=trends", () => {
+    const subs = parseLocation({
+      href: "https://shione.example/#subscriptions",
+      pathname: "/",
+      hash: "#subscriptions",
+    });
+    assert.equal(subs.page, "subscriptions");
+    assert.equal(subs.rawPage, "subscriptions");
+    assert.equal(subs.id, "");
+    assert.equal(subs.subscriptionId, undefined);
+
+    const subDetail = parseLocation({
+      href: "https://shione.example/#/subscriptions/sub_42",
+      pathname: "/",
+      hash: "#/subscriptions/sub_42",
+    });
+    assert.equal(subDetail.page, "subscriptions");
+    assert.equal(subDetail.rawPage, "subscriptions");
+    assert.equal(subDetail.id, "sub_42");
+    assert.equal(subDetail.subscriptionId, "sub_42");
+
+    const sched = parseLocation({
+      href: "https://shione.example/#schedules?sub=sub_42",
+      pathname: "/",
+      hash: "#schedules?sub=sub_42",
+    });
+    assert.equal(sched.page, "schedules");
+    assert.equal(sched.rawPage, "schedules");
+    assert.equal(sched.subscriptionId, "sub_42");
+
+    const trends = parseLocation({
+      href: "https://shione.example/#history?tab=trends&sub=sub_99",
+      pathname: "/",
+      hash: "#history?tab=trends&sub=sub_99",
+    });
+    assert.equal(trends.page, "history");
+    assert.equal(trends.rawPage, "history");
+    assert.equal(trends.historyTab, "trends");
+    assert.equal(trends.subscriptionId, "sub_99");
+
+    const homeSub = parseLocation({
+      href: "https://shione.example/#home?sub=sub_7",
+      pathname: "/",
+      hash: "#home?sub=sub_7",
+    });
+    assert.equal(homeSub.page, "test");
+    assert.equal(homeSub.rawPage, "home");
+    assert.equal(homeSub.subscriptionId, "sub_7");
+  });
 });

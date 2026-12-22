@@ -92,8 +92,8 @@ export function paintThemeSurface(theme: "light" | "dark"): void {
           window.__applyTelegramTheme(false),
         null);
   const dark = theme === "dark";
-  const bg = native?.bg || (dark ? "#0b0c0e" : "#f7f8fa");
-  const header = native?.header || (dark ? "#111317" : "#ffffff");
+  const bg = native?.bg || (dark ? "#090b0f" : "#f6f7f9");
+  const header = native?.header || (dark ? "#10131a" : "#ffffff");
   const bottom = native?.bottom || header;
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute("content", bg);
@@ -103,8 +103,8 @@ export function paintThemeSurface(theme: "light" | "dark"): void {
       bridge.setHeaderColor?.(header);
       bridge.setBackgroundColor?.(bg);
       bridge.MainButton?.setParams?.({
-        color: native?.button || (dark ? "#38bdf8" : "#0f628b"),
-        text_color: native?.buttonText || (dark ? "#08111a" : "#ffffff"),
+        color: native?.button || (dark ? "#38bdf8" : "#2563eb"),
+        text_color: native?.buttonText || (dark ? "#06131f" : "#ffffff"),
       });
     }
     if (bridge?.isVersionAtLeast?.("7.10")) {

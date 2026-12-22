@@ -284,10 +284,15 @@ export interface AgentEnrollmentIssued extends AgentEnrollment {
 export interface TestItem {
   id: string;
   label: string;
+  label_en?: string;
   description?: string;
   category?: string;
+  group?: string;
   kind?: string;
   unit?: string;
+  direction?: string;
+  version?: string;
+  script_id?: string;
   enabled: boolean;
   reason?: string;
 }
@@ -547,8 +552,17 @@ export interface SubmitRequest {
   params?: TaskParams;
   selected_node_ids?: string[];
   rule_id?: string;
+  subscription_id?: string;
   ephemeral?: boolean;
   direct?: boolean;
+}
+
+export interface RetestRequest {
+  diagnostic_versions?: Record<string, string>;
+  diagnostic?: DiagnosticMode;
+  node_id?: string;
+  node_ids?: string[];
+  failed_only?: boolean;
 }
 
 export interface PreviewResponse {
@@ -612,6 +626,8 @@ export interface TaskStatus {
   source_label?: string;
   group_id?: string;
   actor_id: string;
+  subscription_id?: string;
+  schedule_id?: string;
   created_at: string;
   updated_at: string;
   state: "pending" | "running" | "partial" | "completed" | "failed" | "canceling" | "canceled" | string;
@@ -623,6 +639,11 @@ export interface TaskStatus {
   ephemeral?: boolean;
   expires_at?: string | null;
   can_export_nodes?: boolean;
+}
+
+export interface TaskListResponse {
+  tasks: TaskStatus[];
+  total?: number;
 }
 
 export interface NetworkInfo {
@@ -739,6 +760,8 @@ export interface TaskResult {
   title?: string;
   state: string;
   actor_id: string;
+  subscription_id?: string;
+  schedule_id?: string;
   created_at: string;
   started_at?: string | null;
   group_id?: string;
@@ -774,7 +797,7 @@ export interface SkippedExportNode {
 }
 
 export interface ExportNodesRequest {
-  format?: "mihomo_yaml" | "share_links" | "base64";
+  format?: "mihomo_yaml" | "share_links" | "base64" | "singbox_json";
   naming?: "original" | "with_metrics";
   preview_only?: boolean;
   backend_id?: string;
@@ -813,6 +836,8 @@ export interface ProbeMatch {
 export interface CustomProbe {
   id: string;
   name: string;
+  name_en?: string;
+  group?: string;
   description?: string;
   enabled: boolean;
   order?: number;
@@ -836,8 +861,10 @@ export interface CustomProbe {
 export interface ProbePresetPack {
   id: string;
   name: string;
+  name_en?: string;
   region?: string;
   description?: string;
+  recommended?: boolean;
   probes: CustomProbe[];
 }
 
@@ -998,6 +1025,8 @@ export interface GroupPolicy {
   default_backends?: string[];
   allow_public_share?: boolean;
   report_prefs?: ReportPreferences | null;
+  schedules_enabled?: boolean | null;
+  max_schedules?: number;
 }
 
 export interface TaskShare {
@@ -1188,4 +1217,244 @@ export interface InviteSubmitResponse {
   draft_id?: string;
   draft_nodes?: number;
   status?: TaskStatus | null;
+}
+
+// ---------------------------------------------------------------------------
+// Subscriptions, Scheduled Inspections, Trends & Notification Governance (R3, R8)
+
+export type SubscriptionSourceKind = "url" | "share_links" | "native_yaml" | string;
+
+export interface SubscriptionLastSummary {
+  state: TaskStatus["state"];
+  nodes_total: number;
+  nodes_healthy: number;
+  nodes_failed: number;
+  pass_rate: number;
+  avg_latency_ms?: number;
+  min_latency_ms?: number;
+  avg_download_mbps?: number;
+  peak_download_mbps?: number;
+  avg_upload_mbps?: number;
+  peak_upload_mbps?: number;
+  unlock_hits?: number;
+  unlock_summary?: Record<string, number>;
+}
+
+export interface Subscription {
+  id: string;
+  user_id: string;
+  group_id?: string;
+  name: string;
+  note?: string;
+  tags: string[];
+  source_kind: SubscriptionSourceKind;
+  source_preview: string;
+  source?: string;
+  default_rule_id?: string;
+  default_preset_id?: string;
+  default_items?: string[];
+  default_backends?: string[];
+  sub_info?: SubscriptionUserInfo | null;
+  sub_info_updated_at?: string | null;
+  last_task_id?: string;
+  last_run_at?: string | null;
+  last_summary?: SubscriptionLastSummary | null;
+  schedule_count?: number;
+  can_edit: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SubscriptionInput {
+  group_id?: string;
+  name: string;
+  note?: string;
+  tags?: string[];
+  source_kind: SubscriptionSourceKind;
+  source?: string;
+  default_rule_id?: string;
+  default_preset_id?: string;
+  default_items?: string[];
+  default_backends?: string[];
+}
+
+export interface SubscriptionListResponse {
+  subscriptions: Subscription[];
+  can_manage: boolean;
+  zero_retention: boolean;
+  retention_days: number;
+}
+
+export interface SubscriptionRefreshResponse {
+  available: boolean;
+  subscription: Subscription;
+  message?: string;
+}
+
+export interface SubscriptionRunRequest {
+  backends?: string[];
+  items?: string[];
+  rule_id?: string;
+  preset_id?: string;
+  filter?: NodeFilter;
+  params?: TaskParams;
+  per_node_limit?: PayloadBytes | null;
+  ephemeral?: boolean;
+  direct?: boolean;
+}
+
+export interface SubscriptionMetricPoint {
+  id: number;
+  subscription_id: string;
+  schedule_id?: string;
+  task_id?: string;
+  recorded_at: string;
+  state: TaskStatus["state"];
+  nodes_total: number;
+  nodes_healthy: number;
+  nodes_failed: number;
+  pass_rate: number;
+  avg_latency_ms: number;
+  min_latency_ms: number;
+  avg_download_mbps: number;
+  peak_download_mbps: number;
+  avg_upload_mbps: number;
+  peak_upload_mbps: number;
+  unlock_hits: number;
+  unlock_summary?: Record<string, number>;
+}
+
+export type TrendWindow = "7d" | "30d" | "90d" | "all";
+
+export interface SubscriptionTrendsResponse {
+  subscription_id: string;
+  window: TrendWindow | string;
+  zero_retention: boolean;
+  retention_days: number;
+  points: SubscriptionMetricPoint[];
+}
+
+export interface AlertConfig {
+  enabled: boolean;
+  min_pass_rate?: number;
+  alert_on_all_failed?: boolean;
+  max_min_latency_ms?: number;
+  required_unlocks?: string[];
+  notify_telegram?: boolean;
+  notify_webhook?: boolean;
+  telegram_chat_id?: number;
+}
+
+export interface Schedule {
+  id: string;
+  user_id: string;
+  group_id?: string;
+  subscription_id: string;
+  subscription_name?: string;
+  name: string;
+  cron_expr: string;
+  enabled: boolean;
+  backends: string[];
+  items?: string[];
+  rule_id?: string;
+  filter: NodeFilter;
+  params: TaskParams;
+  alert_config: AlertConfig;
+  consecutive_failures: number;
+  paused_reason?: string;
+  last_run_at?: string | null;
+  last_task_id?: string;
+  last_status?: string;
+  next_run_at?: string | null;
+  next_runs?: string[];
+  can_edit: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ScheduleInput {
+  group_id?: string;
+  subscription_id: string;
+  name: string;
+  cron_expr: string;
+  enabled?: boolean;
+  backends?: string[];
+  items?: string[];
+  rule_id?: string;
+  filter?: NodeFilter;
+  params?: TaskParams;
+  alert_config?: AlertConfig;
+}
+
+export interface ScheduleListResponse {
+  schedules: Schedule[];
+  can_manage: boolean;
+  schedules_enabled: boolean;
+  group_schedules_enabled: boolean;
+  min_cron_interval_minutes: number;
+  max_schedules: number;
+  zero_retention: boolean;
+  telegram_configured: boolean;
+  webhook_configured: boolean;
+}
+
+export interface CronPreviewRequest {
+  cron_expr: string;
+  count?: number;
+}
+
+export interface CronPreviewResponse {
+  valid: boolean;
+  cron_expr: string;
+  next_runs?: string[];
+  min_interval_minutes: number;
+  actual_min_minutes?: number;
+  timezone: string;
+  error?: string;
+}
+
+export interface NotificationSettings {
+  schedules_enabled: boolean;
+  min_cron_interval_minutes: number;
+  max_schedules_per_user: number;
+  max_schedules_per_group: number;
+  max_consecutive_failures: number;
+  telegram_enabled: boolean;
+  public_base_url?: string;
+  webhook_enabled: boolean;
+  webhook_url?: string;
+  clear_webhook_url?: boolean;
+  has_webhook_url?: boolean;
+  webhook_url_hint?: string;
+  webhook_secret?: string;
+  clear_webhook_secret?: boolean;
+  has_webhook_secret?: boolean;
+  webhook_secret_hint?: string;
+}
+
+export interface NotificationOverviewStats {
+  subscriptions_total: number;
+  schedules_total: number;
+  schedules_enabled: number;
+  schedules_paused: number;
+  telegram_bot_running: boolean;
+}
+
+export interface NotificationSettingsView extends NotificationSettings {
+  stats: NotificationOverviewStats;
+}
+
+export interface TestNotificationRequest {
+  channel?: "webhook" | "telegram" | string;
+  webhook_url?: string;
+  webhook_secret?: string;
+  telegram_chat_id?: number;
+}
+
+export interface TestNotificationResult {
+  ok: boolean;
+  channel: string;
+  status_code?: number;
+  latency_ms: number;
+  error?: string;
 }

@@ -3,10 +3,13 @@ import { createPortal } from "react-dom";
 import {
   Activity,
   Bookmark,
+  CalendarClock,
   Check,
   FileSearch,
+  FileText,
   Globe,
   History,
+  Layers,
   LayoutDashboard,
   LogOut,
   Moon,
@@ -24,17 +27,32 @@ import {
 } from "lucide-react";
 import { t } from "@/i18n";
 import { useApp } from "@/context/AppContext";
-import { useOverlayLayer } from "@/components/ui";
+import { Badge, useOverlayLayer } from "@/components/ui";
+import { api } from "@/lib/api";
+import {
+  formatRelativeTime,
+  statusLabel,
+  statusTone,
+  type Tone,
+} from "@/lib/format";
 import { navigateTo } from "@/lib/router";
+import type {
+  Subscription,
+  SubscriptionListResponse,
+  TaskListResponse,
+  TaskStatus,
+} from "@/types/api";
 
 interface CommandItem {
   id: string;
-  group: "navigation" | "workspace" | "action";
+  group: "navigation" | "subscriptions" | "tasks" | "workspace" | "action";
   label: string;
   description?: string;
   keywords: string;
   icon: React.ReactNode;
   active?: boolean;
+  badgeText?: string;
+  badgeTone?: Tone | "brand";
   tone?: "default" | "danger";
   run: () => void;
 }
@@ -61,6 +79,8 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
   const listboxId = useId();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
+  const [recentTasks, setRecentTasks] = useState<TaskStatus[]>([]);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -72,6 +92,37 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
     containerRef: dialogRef,
     skipRestoreFocusRef,
   });
+
+  // Lazily fetch saved subscriptions and recent tasks when palette opens
+  useEffect(() => {
+    if (!open || !account) return;
+    const ctrl = new AbortController();
+    const subPath = activeGroup
+      ? `/v1/subscriptions?group_id=${encodeURIComponent(activeGroup)}`
+      : "/v1/subscriptions";
+    const taskQs = new URLSearchParams({ limit: "8" });
+    if (activeGroup) taskQs.set("group_id", activeGroup);
+    const taskPath = `/v1/tasks?${taskQs.toString()}`;
+
+    void Promise.allSettled([
+      api<SubscriptionListResponse>(subPath, { signal: ctrl.signal }),
+      api<TaskListResponse>(taskPath, { signal: ctrl.signal }),
+    ]).then(([subRes, taskRes]) => {
+      if (ctrl.signal.aborted) return;
+      if (subRes.status === "fulfilled" && Array.isArray(subRes.value?.subscriptions)) {
+        setSubscriptions(subRes.value.subscriptions.slice(0, 20));
+      } else {
+        setSubscriptions([]);
+      }
+      if (taskRes.status === "fulfilled" && Array.isArray(taskRes.value?.tasks)) {
+        setRecentTasks(taskRes.value.tasks.slice(0, 8));
+      } else {
+        setRecentTasks([]);
+      }
+    });
+
+    return () => ctrl.abort();
+  }, [open, account, activeGroup]);
 
   const showAdmin = activeGroup
     ? canManageGroup
@@ -89,13 +140,31 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
         run: () => navigateTo("home"),
       },
       {
+        id: "nav-subscriptions",
+        group: "navigation",
+        label: t("订阅库"),
+        description: t("管理常用订阅源、流量概览与一键开测"),
+        keywords: "subscriptions library subs sources 订阅 订阅库 收藏 流量",
+        icon: <Layers className="h-4 w-4" />,
+        run: () => navigateTo("subscriptions"),
+      },
+      {
         id: "nav-history",
         group: "navigation",
-        label: t("任务历史"),
-        description: t("查看过往检测任务与报告"),
-        keywords: "history tasks reports records 历史 记录 任务 报告",
+        label: t("历史与趋势"),
+        description: t("查看过往检测任务、报告与订阅趋势"),
+        keywords: "history tasks reports records trends 历史 记录 任务 报告 趋势",
         icon: <History className="h-4 w-4" />,
         run: () => navigateTo("history"),
+      },
+      {
+        id: "nav-schedules",
+        group: "navigation",
+        label: t("定时巡检"),
+        description: t("配置周期自动测速计划、Cron 触发与异常告警"),
+        keywords: "schedules cron monitor alerts 定时 巡检 计划 告警 监控",
+        icon: <CalendarClock className="h-4 w-4" />,
+        run: () => navigateTo("schedules"),
       },
       {
         id: "nav-account",
@@ -169,8 +238,8 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
           id: "nav-admin-integrations",
           group: "navigation",
           label: t("管理控制台 · 集成与接入"),
-          description: t("配置 Telegram Bot、Sub-Store 与兼容入口"),
-          keywords: "admin integrations telegram substore compat 集成 机器人",
+          description: t("配置 Telegram Bot、Webhook 告警、Sub-Store 与兼容入口"),
+          keywords: "admin integrations telegram webhook substore compat 集成 机器人 通知",
           icon: <Plug className="h-4 w-4" />,
           run: () => navigateTo("admin/integrations"),
         },
@@ -202,6 +271,65 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
           run: () => navigateTo("admin/members/audit"),
         }
       );
+    }
+
+    // Dynamic saved subscriptions section
+    for (const sub of subscriptions) {
+      const tagsText = Array.isArray(sub.tags) && sub.tags.length > 0
+        ? sub.tags.join(" · ")
+        : "";
+      const descParts = [sub.source_preview, tagsText].filter(Boolean);
+      const passRate =
+        sub.last_summary && sub.last_summary.nodes_total > 0
+          ? `${Math.round(sub.last_summary.pass_rate)}%`
+          : undefined;
+      list.push({
+        id: `sub-${sub.id}`,
+        group: "subscriptions",
+        label: sub.name,
+        description: descParts.join(" · ") || sub.note || t("已保存订阅源"),
+        keywords: `subscription sub 订阅 ${sub.name} ${sub.source_preview} ${tagsText} ${sub.note || ""}`,
+        icon: <Layers className="h-4 w-4" />,
+        badgeText: passRate,
+        badgeTone:
+          sub.last_summary && sub.last_summary.nodes_total > 0
+            ? sub.last_summary.pass_rate >= 80
+              ? "ok"
+              : sub.last_summary.pass_rate >= 40
+                ? "warn"
+                : "bad"
+            : undefined,
+        run: () => navigateTo(`subscriptions/${encodeURIComponent(sub.id)}`),
+      });
+    }
+
+    // Dynamic recent tasks section
+    for (const task of recentTasks) {
+      const title =
+        task.title?.trim() ||
+        task.source_label?.trim() ||
+        (task.report_number ? `#${task.report_number}` : task.task_id.slice(0, 12));
+      const relTime = formatRelativeTime(task.created_at);
+      const nodesInfo =
+        task.progress?.nodes_total
+          ? t("{0} 节点", task.progress.nodes_total)
+          : "";
+      const descParts = [
+        task.report_number ? `#${task.report_number}` : "",
+        nodesInfo,
+        relTime,
+      ].filter(Boolean);
+      list.push({
+        id: `task-${task.task_id}`,
+        group: "tasks",
+        label: title,
+        description: descParts.join(" · "),
+        keywords: `task report 任务 报告 ${title} ${task.task_id} ${task.report_number || ""} ${task.source_label || ""}`,
+        icon: <FileText className="h-4 w-4" />,
+        badgeText: statusLabel(task.state),
+        badgeTone: statusTone(task.state),
+        run: () => navigateTo(`task/${encodeURIComponent(task.task_id)}`),
+      });
     }
 
     if (groups.length > 0) {
@@ -279,6 +407,8 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
     showAdmin,
     activeGroup,
     groups,
+    subscriptions,
+    recentTasks,
     theme,
     lang,
     setActiveGroup,
@@ -289,7 +419,22 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return allItems;
+    if (!q) {
+      // Keep default unfiltered list crisp: cap dynamic items to 4 subscriptions + 4 tasks
+      let subShown = 0;
+      let taskShown = 0;
+      return allItems.filter((item) => {
+        if (item.group === "subscriptions") {
+          subShown += 1;
+          return subShown <= 4;
+        }
+        if (item.group === "tasks") {
+          taskShown += 1;
+          return taskShown <= 4;
+        }
+        return true;
+      });
+    }
     const tokens = q.split(/\s+/).filter(Boolean);
     return allItems.filter((item) => {
       const hay =
@@ -301,6 +446,8 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
   const sections = useMemo(() => {
     const defs: { key: CommandItem["group"]; title: string }[] = [
       { key: "navigation", title: t("页面导航") },
+      { key: "subscriptions", title: t("常用订阅源") },
+      { key: "tasks", title: t("最近任务") },
       { key: "workspace", title: t("资源空间") },
       { key: "action", title: t("快捷操作") },
     ];
@@ -353,7 +500,12 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
       : undefined;
 
   const execute = (item: CommandItem) => {
-    if (item.group === "navigation" || item.id === "act-logout") {
+    if (
+      item.group === "navigation" ||
+      item.group === "subscriptions" ||
+      item.group === "tasks" ||
+      item.id === "act-logout"
+    ) {
       skipRestoreFocusRef.current = true;
     }
     onClose();
@@ -410,7 +562,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
               setActiveIndex(0);
             }}
             onKeyDown={handleInputKeyDown}
-            placeholder={t("跳转页面、切换空间或执行操作…")}
+            placeholder={t("跳转页面、搜索订阅源、最近任务或切换空间…")}
             aria-label={t("搜索命令")}
             className="min-w-0 flex-1 bg-transparent text-sm text-[var(--ink)] placeholder:text-[var(--muted)] focus:outline-none focus-visible:outline-none focus:shadow-none"
           />
@@ -439,7 +591,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
         >
           {sections.length === 0 ? (
             <div className="px-4 py-12 text-center text-xs text-[var(--muted)]">
-              {t("未找到匹配的页面或操作")}
+              {t("未找到匹配的页面、订阅或任务")}
             </div>
           ) : (
             <div className="space-y-3">
@@ -503,6 +655,11 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
                               </span>
                             )}
                           </span>
+                          {item.badgeText && (
+                            <Badge tone={item.badgeTone || "neutral"}>
+                              {item.badgeText}
+                            </Badge>
+                          )}
                           {item.active && (
                             <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[var(--brand-soft)] px-2 py-0.5 text-xs font-medium text-[var(--brand-ink)]">
                               <Check className="h-3 w-3" />
