@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tideecho/tideecho/internal/diagnostics"
 	"github.com/tideecho/tideecho/internal/engine"
 	"github.com/tideecho/tideecho/internal/model"
 )
@@ -1806,6 +1807,351 @@ func TestGroupScheduleUpdateOwnershipAndTelegramChatConsistency(t *testing.T) {
 	triggered, err = env.ctrl.RunDueSchedules(ctx, now)
 	if err != nil || triggered != 1 {
 		t.Fatalf("RunDueSchedules for group admin 941 = %d err=%v, want 1", triggered, err)
+	}
+}
+
+func TestProtectedGroupSubscriptionExportRetestAndAntiPollution(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 22, 18, 0, 0, 0, time.Local)
+	env := newTestEnvWith(t, func(cfg *Config) {
+		cfg.AutoDispatch = false
+		cfg.Now = func() time.Time { return now }
+	})
+	env.setupUsers("alice")
+	env.executors["b1"] = &diagExecutor{}
+	env.registerBackend("b1", model.BackendOnline)
+
+	// Enable exit diagnostics on b1 so we can also test the RetestWithOptions diagnostic branch.
+	diagPolicy := diagnostics.Policy{
+		Enabled: true, Entries: []string{"198.51.100.1"}, Probe: "b1", Target: "test",
+		ExitAddress: "203.0.113.11", Family: 4, Protocol: "icmp", Rounds: 4, Hops: 8, MaxNodes: 5, Parallel: 1, Timeout: 6,
+	}
+	if err := env.ctrl.saveSettingJSON(ctx, "root", "diagnostic:b1", "settings.diagnostics", diagPolicy); err != nil {
+		t.Fatal(err)
+	}
+
+	env.ctrl.SetGroupMemberVerifier(func(_ context.Context, groupID, tgID string) (GroupMembership, error) {
+		if groupID != "-10095" {
+			return GroupMembership{}, nil
+		}
+		switch tgID {
+		case "950":
+			return GroupMembership{Member: true, Admin: true}, nil
+		case "951":
+			return GroupMembership{Member: true, Admin: false}, nil
+		default:
+			return GroupMembership{}, nil
+		}
+	})
+	if _, err := env.ctrl.AllocateGroup(ctx, "root", GroupAllocation{
+		ID:       "-10095",
+		Name:     "ProtectedSubGroup",
+		Enabled:  true,
+		Backends: []string{"b1"},
+		Limits:   GroupLimits{-1, -1, -1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Group admin 950 creates a protected group subscription.
+	gSub, err := env.ctrl.CreateSubscription(ctx, "950", SubscriptionInput{
+		GroupID:    "-10095",
+		Name:       "Protected Airport",
+		SourceKind: SubSourceNativeYAML,
+		Source:     multiNodeYAMLInput().Value,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	api := httptest.NewServer(NewServer(env.ctrl, HeaderAuthenticator()).Handler())
+	defer api.Close()
+
+	// 1. Non-admin member 951 runs the protected group subscription via POST /v1/subscriptions/{id}/run.
+	code, body := apiDo(t, api.URL, http.MethodPost, "/v1/subscriptions/"+gSub.ID+"/run", "951", SubscriptionRunRequest{
+		Backends: []string{"b1"},
+		Items:    []string{engine.ItemTCPPing},
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("member run protected group subscription status=%d body=%s", code, body)
+	}
+	var memberRunSt model.TaskStatus
+	if err := json.Unmarshal(body, &memberRunSt); err != nil {
+		t.Fatal(err)
+	}
+	memberRec, err := env.ctrl.store.loadTask(memberRunSt.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if memberRec.SubscriptionID != gSub.ID || memberRec.GroupID != "-10095" {
+		t.Fatalf("member task metadata = (sub=%q group=%q), want (sub=%q group=%q)", memberRec.SubscriptionID, memberRec.GroupID, gSub.ID, "-10095")
+	}
+
+	// Non-admin member must NOT have export permission on StatusView, Result, or helpers.
+	memberView, err := env.ctrl.StatusView(ctx, "951", memberRunSt.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if memberView.CanExportNodes {
+		t.Fatalf("expected CanExportNodes=false in StatusView for non-admin member running protected group subscription")
+	}
+	memberRes, err := env.ctrl.Result(ctx, "951", memberRunSt.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if memberRes.CanExportNodes || memberRes.DiagnosticParams != nil {
+		t.Fatalf("expected CanExportNodes=false and nil DiagnosticParams in Result for non-admin member, got canExport=%v diagParams=%+v", memberRes.CanExportNodes, memberRes.DiagnosticParams)
+	}
+	if env.ctrl.canExportTaskNodes(ctx, "951", memberRec) || env.ctrl.canExportNodes(ctx, "951", memberRec, false) {
+		t.Fatalf("expected canExportTaskNodes/canExportNodes=false for non-admin member on protected group subscription")
+	}
+	// Group admin viewing member's task (not initiator) must also see CanExportNodes=false.
+	adminViewOfMember, err := env.ctrl.StatusView(ctx, "950", memberRunSt.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if adminViewOfMember.CanExportNodes {
+		t.Fatalf("expected CanExportNodes=false for group admin viewing another member's task")
+	}
+
+	// 2. RetestWithOptions must preserve SubscriptionID and CanExportNodes=false across full, subset NodeIDs, and diagnostic paths.
+	// 2a. Full retest via HTTP.
+	code, body = apiDo(t, api.URL, http.MethodPost, "/v1/tasks/"+memberRunSt.TaskID+"/retest", "951", RetestRequest{})
+	if code != http.StatusCreated {
+		t.Fatalf("member full retest status=%d body=%s", code, body)
+	}
+	var fullRetestSt model.TaskStatus
+	if err := json.Unmarshal(body, &fullRetestSt); err != nil {
+		t.Fatal(err)
+	}
+	fullRetestRec, err := env.ctrl.store.loadTask(fullRetestSt.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fullRetestRec.SubscriptionID != gSub.ID || fullRetestRec.GroupID != "-10095" {
+		t.Fatalf("full retest dropped SubscriptionID: got (sub=%q group=%q), want (sub=%q group=%q)", fullRetestRec.SubscriptionID, fullRetestRec.GroupID, gSub.ID, "-10095")
+	}
+	if v, err := env.ctrl.StatusView(ctx, "951", fullRetestSt.TaskID); err != nil || v.CanExportNodes {
+		t.Fatalf("full retest StatusView CanExportNodes=%v err=%v, want false", v.CanExportNodes, err)
+	}
+	if r, err := env.ctrl.Result(ctx, "951", fullRetestSt.TaskID); err != nil || r.CanExportNodes {
+		t.Fatalf("full retest Result CanExportNodes=%v err=%v, want false", r.CanExportNodes, err)
+	}
+
+	// 2b. Subset NodeIDs retest via HTTP.
+	code, body = apiDo(t, api.URL, http.MethodPost, "/v1/tasks/"+memberRunSt.TaskID+"/retest", "951", RetestRequest{
+		NodeIDs: []string{memberRec.Nodes[0].InstanceID},
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("member NodeIDs retest status=%d body=%s", code, body)
+	}
+	var subsetRetestSt model.TaskStatus
+	if err := json.Unmarshal(body, &subsetRetestSt); err != nil {
+		t.Fatal(err)
+	}
+	subsetRetestRec, err := env.ctrl.store.loadTask(subsetRetestSt.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if subsetRetestRec.SubscriptionID != gSub.ID || len(subsetRetestRec.Nodes) != 1 {
+		t.Fatalf("subset retest lost SubscriptionID or nodes: sub=%q nodes=%d", subsetRetestRec.SubscriptionID, len(subsetRetestRec.Nodes))
+	}
+	if v, err := env.ctrl.StatusView(ctx, "951", subsetRetestSt.TaskID); err != nil || v.CanExportNodes {
+		t.Fatalf("subset retest StatusView CanExportNodes=%v err=%v, want false", v.CanExportNodes, err)
+	}
+
+	// 2c. Diagnostic retest via RetestWithOptions.
+	cat, err := env.ctrl.Catalog(ctx, "951", "-10095", []string{"b1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cat.Backends) == 0 || cat.Backends[0].Diagnostics == nil || cat.Backends[0].Diagnostics.Version == "" {
+		t.Fatalf("expected diagnostic offer on b1 in group catalog, got %+v", cat.Backends)
+	}
+	diagRetestSt, err := env.ctrl.RetestWithOptions(ctx, "951", memberRunSt.TaskID, RetestRequest{
+		Diagnostic:         diagnostics.Exit,
+		NodeID:             memberRec.Nodes[0].InstanceID,
+		DiagnosticVersions: map[string]string{"b1": cat.Backends[0].Diagnostics.Version},
+	})
+	if err != nil {
+		t.Fatalf("member diagnostic retest failed: %v", err)
+	}
+	diagRetestRec, err := env.ctrl.store.loadTask(diagRetestSt.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diagRetestRec.SubscriptionID != gSub.ID || diagRetestRec.GroupID != "-10095" {
+		t.Fatalf("diagnostic retest dropped SubscriptionID: got (sub=%q group=%q), want (sub=%q group=%q)", diagRetestRec.SubscriptionID, diagRetestRec.GroupID, gSub.ID, "-10095")
+	}
+	if v, err := env.ctrl.StatusView(ctx, "951", diagRetestSt.TaskID); err != nil || v.CanExportNodes {
+		t.Fatalf("diagnostic retest StatusView CanExportNodes=%v err=%v, want false", v.CanExportNodes, err)
+	}
+	if r, err := env.ctrl.Result(ctx, "951", diagRetestSt.TaskID); err != nil || r.CanExportNodes {
+		t.Fatalf("diagnostic retest Result CanExportNodes=%v err=%v, want false", r.CanExportNodes, err)
+	}
+
+	// 3. Anti-pollution: non-admin member 951 must be forbidden (403) from attaching subscription_id
+	//    via direct POST /v1/tasks or via draft confirmation.
+	fakeInput := InputRequest{
+		Kind:  model.InputNativeYAML,
+		Value: "proxies:\n  - {name: Fake-Poison, type: ss, server: 192.0.2.99, port: 8388, cipher: aes-128-gcm, password: fake}\n",
+	}
+	code, body = apiDo(t, api.URL, http.MethodPost, "/v1/tasks", "951", SubmitRequest{
+		GroupID:        "-10095",
+		Input:          fakeInput,
+		Backends:       []string{"b1"},
+		Items:          []string{engine.ItemTCPPing},
+		SubscriptionID: gSub.ID,
+		Direct:         true,
+	})
+	if code != http.StatusForbidden {
+		t.Fatalf("non-admin direct POST /v1/tasks with group subscription_id status=%d body=%s, want 403", code, body)
+	}
+
+	memberDraft, err := env.ctrl.Preview(ctx, "951", PreviewRequest{
+		GroupID:  "-10095",
+		Input:    fakeInput,
+		Backends: []string{"b1"},
+		Items:    []string{engine.ItemTCPPing},
+	})
+	if err != nil {
+		t.Fatalf("member draft preview failed: %v", err)
+	}
+	code, body = apiDo(t, api.URL, http.MethodPost, "/v1/tasks", "951", SubmitRequest{
+		DraftID:        memberDraft.DraftID,
+		Revision:       memberDraft.Revision,
+		SubscriptionID: gSub.ID,
+	})
+	if code != http.StatusForbidden {
+		t.Fatalf("non-admin draft confirm POST /v1/tasks with group subscription_id status=%d body=%s, want 403", code, body)
+	}
+	// Verify subscription health summary and trends were not polluted.
+	subCheck, err := env.ctrl.GetSubscription(ctx, "950", gSub.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if subCheck.LastTaskID != "" || subCheck.LastSummary != nil {
+		t.Fatalf("protected group subscription was polluted: %+v", subCheck)
+	}
+
+	// 4. Allowed paths remain intact:
+	// 4a. Group admin 950 running protected group subscription via /run, direct POST /v1/tasks,
+	//     and draft confirm succeeds AND retains CanExportNodes=true (including after retest).
+	code, body = apiDo(t, api.URL, http.MethodPost, "/v1/subscriptions/"+gSub.ID+"/run", "950", SubscriptionRunRequest{
+		Backends: []string{"b1"},
+		Items:    []string{engine.ItemTCPPing},
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("group admin run subscription status=%d body=%s", code, body)
+	}
+	var adminRunSt model.TaskStatus
+	if err := json.Unmarshal(body, &adminRunSt); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := env.ctrl.StatusView(ctx, "950", adminRunSt.TaskID); err != nil || !v.CanExportNodes {
+		t.Fatalf("group admin StatusView CanExportNodes=%v err=%v, want true", v.CanExportNodes, err)
+	}
+	if r, err := env.ctrl.Result(ctx, "950", adminRunSt.TaskID); err != nil || !r.CanExportNodes {
+		t.Fatalf("group admin Result CanExportNodes=%v err=%v, want true", r.CanExportNodes, err)
+	}
+	adminRetestSt, err := env.ctrl.RetestWithOptions(ctx, "950", adminRunSt.TaskID, RetestRequest{})
+	if err != nil {
+		t.Fatalf("group admin retest failed: %v", err)
+	}
+	adminRetestRec, err := env.ctrl.store.loadTask(adminRetestSt.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if adminRetestRec.SubscriptionID != gSub.ID {
+		t.Fatalf("group admin retest lost SubscriptionID: got %q, want %q", adminRetestRec.SubscriptionID, gSub.ID)
+	}
+	if v, err := env.ctrl.StatusView(ctx, "950", adminRetestSt.TaskID); err != nil || !v.CanExportNodes {
+		t.Fatalf("group admin retest StatusView CanExportNodes=%v err=%v, want true", v.CanExportNodes, err)
+	}
+
+	code, body = apiDo(t, api.URL, http.MethodPost, "/v1/tasks", "950", SubmitRequest{
+		GroupID:        "-10095",
+		Input:          multiNodeYAMLInput(),
+		Backends:       []string{"b1"},
+		Items:          []string{engine.ItemTCPPing},
+		SubscriptionID: gSub.ID,
+		Direct:         true,
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("group admin direct POST /v1/tasks with group subscription_id status=%d body=%s", code, body)
+	}
+	adminDraft, err := env.ctrl.Preview(ctx, "950", PreviewRequest{
+		GroupID:  "-10095",
+		Input:    multiNodeYAMLInput(),
+		Backends: []string{"b1"},
+		Items:    []string{engine.ItemTCPPing},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, body = apiDo(t, api.URL, http.MethodPost, "/v1/tasks", "950", SubmitRequest{
+		DraftID:        adminDraft.DraftID,
+		Revision:       adminDraft.Revision,
+		SubscriptionID: gSub.ID,
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("group admin draft confirm with group subscription_id status=%d body=%s", code, body)
+	}
+
+	// 4b. Non-admin member 951 running an ad-hoc group task (SubscriptionID == "") still has CanExportNodes=true.
+	code, body = apiDo(t, api.URL, http.MethodPost, "/v1/tasks", "951", SubmitRequest{
+		GroupID:  "-10095",
+		Input:    multiNodeYAMLInput(),
+		Backends: []string{"b1"},
+		Items:    []string{engine.ItemTCPPing},
+		Direct:   true,
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("non-admin ad-hoc group task status=%d body=%s", code, body)
+	}
+	var adhocSt model.TaskStatus
+	if err := json.Unmarshal(body, &adhocSt); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := env.ctrl.StatusView(ctx, "951", adhocSt.TaskID); err != nil || !v.CanExportNodes {
+		t.Fatalf("non-admin ad-hoc group task StatusView CanExportNodes=%v err=%v, want true", v.CanExportNodes, err)
+	}
+	if r, err := env.ctrl.Result(ctx, "951", adhocSt.TaskID); err != nil || !r.CanExportNodes {
+		t.Fatalf("non-admin ad-hoc group task Result CanExportNodes=%v err=%v, want true", r.CanExportNodes, err)
+	}
+
+	// 4c. Personal user running and retesting their own personal subscription preserves SubscriptionID & CanExportNodes=true.
+	pSub, err := env.ctrl.CreateSubscription(ctx, "alice", SubscriptionInput{
+		Name:       "Alice Personal",
+		SourceKind: SubSourceNativeYAML,
+		Source:     multiNodeYAMLInput().Value,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pRunSt, err := env.ctrl.RunSubscription(ctx, "alice", pSub.ID, SubscriptionRunRequest{
+		Backends: []string{"b1"},
+		Items:    []string{engine.ItemTCPPing},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := env.ctrl.StatusView(ctx, "alice", pRunSt.TaskID); err != nil || !v.CanExportNodes {
+		t.Fatalf("personal sub StatusView CanExportNodes=%v err=%v, want true", v.CanExportNodes, err)
+	}
+	pRetestSt, err := env.ctrl.RetestWithOptions(ctx, "alice", pRunSt.TaskID, RetestRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pRetestRec, err := env.ctrl.store.loadTask(pRetestSt.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pRetestRec.SubscriptionID != pSub.ID {
+		t.Fatalf("personal sub retest lost SubscriptionID: got %q, want %q", pRetestRec.SubscriptionID, pSub.ID)
+	}
+	if v, err := env.ctrl.StatusView(ctx, "alice", pRetestSt.TaskID); err != nil || !v.CanExportNodes {
+		t.Fatalf("personal sub retest StatusView CanExportNodes=%v err=%v, want true", v.CanExportNodes, err)
 	}
 }
 

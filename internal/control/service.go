@@ -1691,8 +1691,13 @@ type TaskStatusView struct {
 	CanExportNodes bool `json:"can_export_nodes,omitempty"`
 }
 
-func (c *Controller) canExportNodes(ctx context.Context, actorID string, rec *taskRecord, ephemeral bool) bool {
-	if rec == nil || ephemeral || len(rec.Nodes) == 0 || actorID == "" {
+// canExportTaskNodes reports whether actorID is authorized to export raw node
+// configurations from rec. Access is restricted to the task initiator, and for
+// protected group-subscription tasks (GroupID != "" && SubscriptionID != "")
+// additionally requires group management privilege so non-admin group members
+// cannot extract raw credentials from group subscriptions they cannot edit.
+func (c *Controller) canExportTaskNodes(ctx context.Context, actorID string, rec *taskRecord) bool {
+	if rec == nil || actorID == "" {
 		return false
 	}
 	resolved := actorID
@@ -1703,7 +1708,23 @@ func (c *Controller) canExportNodes(ctx context.Context, actorID string, rec *ta
 			return false
 		}
 	}
-	return rec.Task.UserID == resolved
+	if rec.Task.UserID != resolved {
+		return false
+	}
+	if rec.GroupID != "" && rec.SubscriptionID != "" {
+		_, _, isAdmin, err := c.scopeActorWithRole(ctx, resolved, rec.GroupID, false)
+		if err != nil || !isAdmin {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Controller) canExportNodes(ctx context.Context, actorID string, rec *taskRecord, ephemeral bool) bool {
+	if rec == nil || ephemeral || len(rec.Nodes) == 0 || actorID == "" {
+		return false
+	}
+	return c.canExportTaskNodes(ctx, actorID, rec)
 }
 
 // StatusView returns Status together with each task backend's run state.
@@ -2096,6 +2117,10 @@ func (c *Controller) RetestWithOptions(ctx context.Context, actorID, taskID stri
 	if params.Diagnostic != "" && (req.Diagnostic == "" || req.DiagnosticVersions == nil) {
 		return model.TaskStatus{}, diagnosticReviewRequired()
 	}
+	submitCtx := ctx
+	if rec.SubscriptionID != "" {
+		submitCtx = withTrustedSubscriptionRun(ctx, rec.SubscriptionID)
+	}
 	if req.Diagnostic != "" {
 		if req.FailedOnly || len(rec.Nodes) == 0 {
 			return model.TaskStatus{}, requestError(CodeInvalid, "diagnostic needs a retained node snapshot")
@@ -2116,7 +2141,7 @@ func (c *Controller) RetestWithOptions(ctx context.Context, actorID, taskID stri
 			}
 		}
 		inRef := rec.Task.Input
-		return c.submitDirectWithNodes(ctx, actorID, SubmitRequest{
+		return c.submitDirectWithNodes(submitCtx, actorID, SubmitRequest{
 			DiagnosticVersions: req.DiagnosticVersions,
 			ContinuationID:     req.ContinuationID,
 			GroupID:            rec.GroupID,
@@ -2126,20 +2151,22 @@ func (c *Controller) RetestWithOptions(ctx context.Context, actorID, taskID stri
 			Items:              diagnosticItems(req.Diagnostic, rec.Task.Selection.Selected),
 			Backends:           rec.Task.Backends,
 			Params:             &params,
+			SubscriptionID:     rec.SubscriptionID,
 		}, rec.Task.ID, false, nodes, &inRef, rec.Resolver)
 	}
 	submitReq := SubmitRequest{
-		GroupID:      rec.GroupID,
-		PerNodeLimit: rec.PerNodeLimit,
-		Input:        rec.Input,
-		Filter:       rec.Task.Filter,
-		Items:        rec.Task.Selection.Selected,
-		Backends:     rec.Task.Backends,
-		Params:       &params,
-		RuleID:       rec.RuleID,
+		GroupID:        rec.GroupID,
+		PerNodeLimit:   rec.PerNodeLimit,
+		Input:          rec.Input,
+		Filter:         rec.Task.Filter,
+		Items:          rec.Task.Selection.Selected,
+		Backends:       rec.Task.Backends,
+		Params:         &params,
+		RuleID:         rec.RuleID,
+		SubscriptionID: rec.SubscriptionID,
 	}
 	if !req.FailedOnly && len(req.NodeIDs) == 0 {
-		return c.submit(ctx, actorID, submitReq, rec.Task.ID)
+		return c.submit(submitCtx, actorID, submitReq, rec.Task.ID)
 	}
 	if len(rec.Nodes) == 0 {
 		return model.TaskStatus{}, requestError(CodeNotFound, "task node snapshots are not available for retest")
@@ -2166,7 +2193,7 @@ func (c *Controller) RetestWithOptions(ctx context.Context, actorID, taskID stri
 		candidates = selected
 	}
 	inRef := rec.Task.Input
-	return c.submitDirectWithNodes(ctx, actorID, submitReq, rec.Task.ID, false, candidates, &inRef, rec.Resolver)
+	return c.submitDirectWithNodes(submitCtx, actorID, submitReq, rec.Task.ID, false, candidates, &inRef, rec.Resolver)
 }
 
 func selectFailedNodes(nodes []model.ProxyNode, measurements []model.Measurement, expectedPerNode int) []model.ProxyNode {

@@ -730,7 +730,8 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 		return none, err
 	}
 	if subID := strings.TrimSpace(req.SubscriptionID); subID != "" && req.ScheduleID == "" {
-		subRow, _, _, _, sErr := c.authorizeSubscription(ctx, canonicalActor, subID, false)
+		requireEdit := !isTrustedSubscriptionRun(ctx, subID)
+		subRow, _, _, _, sErr := c.authorizeSubscription(ctx, canonicalActor, subID, requireEdit)
 		if sErr != nil {
 			return none, sErr
 		}
@@ -1097,7 +1098,8 @@ func (c *Controller) confirmWithVersions(ctx context.Context, actor, id string, 
 	}
 	subscriptionID = strings.TrimSpace(subscriptionID)
 	if subscriptionID != "" {
-		subRow, _, _, _, sErr := c.authorizeSubscription(ctx, actor, subscriptionID, false)
+		requireEdit := !isTrustedSubscriptionRun(ctx, subscriptionID)
+		subRow, _, _, _, sErr := c.authorizeSubscription(ctx, actor, subscriptionID, requireEdit)
 		if sErr != nil {
 			return none, sErr
 		}

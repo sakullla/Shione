@@ -943,7 +943,35 @@ func (c *Controller) RunSubscription(ctx context.Context, actor, id string, req 
 		Ephemeral:      req.Ephemeral,
 		Direct:         direct,
 	}
-	return c.submitDirectWithNodes(ctx, canonical, submitReq, "", false, nil, nil, nil)
+	runCtx := withTrustedSubscriptionRun(ctx, existing.sub.ID)
+	return c.submitDirectWithNodes(runCtx, canonical, submitReq, "", false, nil, nil, nil)
+}
+
+type trustedSubscriptionRunKey struct{}
+
+// withTrustedSubscriptionRun marks a server-initiated subscription execution
+// (RunSubscription or RetestWithOptions preserving an existing task's
+// SubscriptionID) bound to the exact subscription ID so drafts.go can permit
+// non-admin group members to run protected group subscriptions without
+// allowing untrusted client requests to attach arbitrary tasks to them.
+func withTrustedSubscriptionRun(ctx context.Context, subscriptionID string) context.Context {
+	subscriptionID = strings.TrimSpace(subscriptionID)
+	if subscriptionID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, trustedSubscriptionRunKey{}, subscriptionID)
+}
+
+func isTrustedSubscriptionRun(ctx context.Context, subscriptionID string) bool {
+	if ctx == nil {
+		return false
+	}
+	subscriptionID = strings.TrimSpace(subscriptionID)
+	if subscriptionID == "" {
+		return false
+	}
+	v, _ := ctx.Value(trustedSubscriptionRunKey{}).(string)
+	return v == subscriptionID
 }
 
 func (c *Controller) resolveQuickPresetItems(ctx context.Context, actor, groupID string, g Group, backends []string, presetID string) ([]string, string) {
