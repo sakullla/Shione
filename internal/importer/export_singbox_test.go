@@ -656,6 +656,228 @@ func TestExportSingBoxJSONStrictSkipDiagnostics(t *testing.T) {
 			wantSubstr: "up",
 		},
 		{
+			name: "hysteria2 non-integer KBps byte rate",
+			node: model.ProxyNode{
+				InstanceID: "hy2-bw-kbps",
+				Name:       "Hy2 Non-Integer KBps",
+				Protocol:   "hysteria2",
+				Config: map[string]any{
+					"type":     "hysteria2",
+					"server":   "1.2.3.4",
+					"port":     443,
+					"password": "secret",
+					"up":       "100 KBps",
+				},
+			},
+			wantSubstr: "up",
+		},
+		{
+			name: "hysteria2 non-integer Bps byte rate",
+			node: model.ProxyNode{
+				InstanceID: "hy2-bw-bps",
+				Name:       "Hy2 Non-Integer Bps",
+				Protocol:   "hysteria2",
+				Config: map[string]any{
+					"type":     "hysteria2",
+					"server":   "1.2.3.4",
+					"port":     443,
+					"password": "secret",
+					"down":     "100000 Bps",
+				},
+			},
+			wantSubstr: "down",
+		},
+		{
+			name: "vless reality missing client-fingerprint",
+			node: model.ProxyNode{
+				InstanceID: "vless-reality-nofp",
+				Name:       "VLESS Reality No FP",
+				Protocol:   "vless",
+				Config: map[string]any{
+					"type":       "vless",
+					"server":     "1.2.3.4",
+					"port":       443,
+					"uuid":       "11111111-1111-1111-1111-111111111111",
+					"tls":        true,
+					"servername": "www.example.com",
+					"reality-opts": map[string]any{
+						"public-key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+						"short-id":   "01234567",
+					},
+				},
+			},
+			wantSubstr: "client-fingerprint",
+		},
+		{
+			name: "trojan reality missing client-fingerprint",
+			node: model.ProxyNode{
+				InstanceID: "trojan-reality-nofp",
+				Name:       "Trojan Reality No FP",
+				Protocol:   "trojan",
+				Config: map[string]any{
+					"type":     "trojan",
+					"server":   "1.2.3.4",
+					"port":     443,
+					"password": "secret",
+					"sni":      "www.example.com",
+					"reality-opts": map[string]any{
+						"public-key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+					},
+				},
+			},
+			wantSubstr: "client-fingerprint",
+		},
+		{
+			name: "vmess unknown packet-encoding",
+			node: model.ProxyNode{
+				InstanceID: "vmess-bad-pe",
+				Name:       "VMess Bad PacketEncoding",
+				Protocol:   "vmess",
+				Config: map[string]any{
+					"type":            "vmess",
+					"server":          "1.2.3.4",
+					"port":            443,
+					"uuid":            "11111111-1111-1111-1111-111111111111",
+					"packet-encoding": "custom-udp",
+				},
+			},
+			wantSubstr: "packet-encoding",
+		},
+		{
+			name: "vless unknown packet-encoding",
+			node: model.ProxyNode{
+				InstanceID: "vless-bad-pe",
+				Name:       "VLESS Bad PacketEncoding",
+				Protocol:   "vless",
+				Config: map[string]any{
+					"type":            "vless",
+					"server":          "1.2.3.4",
+					"port":            443,
+					"uuid":            "11111111-1111-1111-1111-111111111111",
+					"packet-encoding": "raw",
+				},
+			},
+			wantSubstr: "packet-encoding",
+		},
+		{
+			name: "ss non-map plugin-opts with plugin",
+			node: model.ProxyNode{
+				InstanceID: "ss-bad-plugin-opts",
+				Name:       "SS NonMap PluginOpts",
+				Protocol:   "ss",
+				Config: map[string]any{
+					"type":        "ss",
+					"server":      "1.2.3.4",
+					"port":        8388,
+					"cipher":      "aes-128-gcm",
+					"password":    "secret",
+					"plugin":      "obfs",
+					"plugin-opts": "mode=tls",
+				},
+			},
+			wantSubstr: "plugin-opts",
+		},
+		{
+			name: "ss non-map plugin-opts without plugin",
+			node: model.ProxyNode{
+				InstanceID: "ss-stray-plugin-opts",
+				Name:       "SS Stray NonMap PluginOpts",
+				Protocol:   "ss",
+				Config: map[string]any{
+					"type":        "ss",
+					"server":      "1.2.3.4",
+					"port":        8388,
+					"cipher":      "aes-128-gcm",
+					"password":    "secret",
+					"plugin-opts": "stray",
+				},
+			},
+			wantSubstr: "plugin-opts",
+		},
+		{
+			name: "http non-map headers",
+			node: model.ProxyNode{
+				InstanceID: "http-bad-headers",
+				Name:       "HTTP NonMap Headers",
+				Protocol:   "http",
+				Config: map[string]any{
+					"type":    "http",
+					"server":  "1.2.3.4",
+					"port":    8080,
+					"headers": []string{"X-A: 1"},
+				},
+			},
+			wantSubstr: "headers",
+		},
+		{
+			name: "trojan non-map grpc-opts",
+			node: model.ProxyNode{
+				InstanceID: "trojan-bad-grpc",
+				Name:       "Trojan NonMap gRPC",
+				Protocol:   "trojan",
+				Config: map[string]any{
+					"type":      "trojan",
+					"server":    "1.2.3.4",
+					"port":      443,
+					"password":  "secret",
+					"network":   "grpc",
+					"grpc-opts": "bad",
+				},
+			},
+			wantSubstr: "grpc-opts",
+		},
+		{
+			name: "trojan non-map h2-opts",
+			node: model.ProxyNode{
+				InstanceID: "trojan-bad-h2",
+				Name:       "Trojan NonMap H2",
+				Protocol:   "trojan",
+				Config: map[string]any{
+					"type":     "trojan",
+					"server":   "1.2.3.4",
+					"port":     443,
+					"password": "secret",
+					"network":  "h2",
+					"h2-opts":  "bad",
+				},
+			},
+			wantSubstr: "h2-opts",
+		},
+		{
+			name: "vmess non-map http-opts",
+			node: model.ProxyNode{
+				InstanceID: "vmess-bad-http",
+				Name:       "VMess NonMap HTTP",
+				Protocol:   "vmess",
+				Config: map[string]any{
+					"type":      "vmess",
+					"server":    "1.2.3.4",
+					"port":      443,
+					"uuid":      "11111111-1111-1111-1111-111111111111",
+					"network":   "http",
+					"http-opts": "bad",
+				},
+			},
+			wantSubstr: "http-opts",
+		},
+		{
+			name: "vless non-map httpupgrade-opts",
+			node: model.ProxyNode{
+				InstanceID: "vless-bad-hu",
+				Name:       "VLESS NonMap HTTPUpgrade",
+				Protocol:   "vless",
+				Config: map[string]any{
+					"type":             "vless",
+					"server":           "1.2.3.4",
+					"port":             443,
+					"uuid":             "11111111-1111-1111-1111-111111111111",
+					"network":          "httpupgrade",
+					"httpupgrade-opts": "bad",
+				},
+			},
+			wantSubstr: "httpupgrade-opts",
+		},
+		{
 			name: "tuic v4 token unsupported",
 			node: model.ProxyNode{
 				InstanceID: "tuic-v4",
@@ -842,5 +1064,123 @@ func TestExportSingBoxJSONFromMihomoImportedYAML(t *testing.T) {
 	}
 	if !strings.Contains(res.JSON, `"outbounds"`) || !strings.Contains(res.JSON, `"HK VLESS"`) || !strings.Contains(res.JSON, `"JP Hy2"`) {
 		t.Fatalf("unexpected sing-box JSON:\n%s", res.JSON)
+	}
+}
+
+func TestExportSingBoxJSONHysteria2BandwidthUnitsAndPacketEncodingAlias(t *testing.T) {
+	// Verify exact Mihomo StringToBps semantics: uppercase Bps (Bytes/s = 8 bits/s)
+	// vs lowercase bps (bits/s), across no-prefix, K, M, G, T and bare integers.
+	bwCases := []struct {
+		raw      any
+		wantMbps int
+		wantOK   bool
+	}{
+		{raw: "10 MBps", wantMbps: 80, wantOK: true},
+		{raw: "10MBps", wantMbps: 80, wantOK: true},
+		{raw: "10 Mbps", wantMbps: 10, wantOK: true},
+		{raw: "10 mbps", wantMbps: 10, wantOK: true},
+		{raw: "1 GBps", wantMbps: 8000, wantOK: true},
+		{raw: "1 Gbps", wantMbps: 1000, wantOK: true},
+		{raw: "1 gbps", wantMbps: 1000, wantOK: true},
+		{raw: "1 TBps", wantMbps: 8_000_000, wantOK: true},
+		{raw: "1 Tbps", wantMbps: 1_000_000, wantOK: true},
+		{raw: "125 KBps", wantMbps: 1, wantOK: true},
+		{raw: "250 KBps", wantMbps: 2, wantOK: true},
+		{raw: "5000 Kbps", wantMbps: 5, wantOK: true},
+		{raw: "5000 kbps", wantMbps: 5, wantOK: true},
+		{raw: "125000 Bps", wantMbps: 1, wantOK: true},
+		{raw: "2000000 bps", wantMbps: 2, wantOK: true},
+		{raw: "50", wantMbps: 50, wantOK: true},
+		{raw: 25, wantMbps: 25, wantOK: true},
+		{raw: float64(40), wantMbps: 40, wantOK: true},
+		{raw: "0 MBps", wantMbps: 0, wantOK: true},
+		// Non-integer Mbps or malformed units must return false (trigger Skipped).
+		{raw: "100 KBps", wantOK: false},
+		{raw: "1500 Kbps", wantOK: false},
+		{raw: "100000 Bps", wantOK: false},
+		{raw: "1500000 bps", wantOK: false},
+		{raw: "1.5 Mbps", wantOK: false},
+		{raw: "10 mBps", wantOK: false},
+		{raw: "10 MBPS", wantOK: false},
+		{raw: "-10", wantOK: false},
+	}
+	for _, tc := range bwCases {
+		got, ok := parseSingBoxBandwidthMbps(tc.raw)
+		if ok != tc.wantOK || (tc.wantOK && got != tc.wantMbps) {
+			t.Errorf("parseSingBoxBandwidthMbps(%#v) = (%d, %v), want (%d, %v)", tc.raw, got, ok, tc.wantMbps, tc.wantOK)
+		}
+	}
+
+	nodes := []model.ProxyNode{
+		{
+			InstanceID: "hy2-byte-units",
+			Name:       "Hy2 Byte Units",
+			Protocol:   "hysteria2",
+			Config: map[string]any{
+				"type":     "hysteria2",
+				"server":   "5.5.5.6",
+				"port":     443,
+				"password": "secret",
+				"up":       "10 MBps",
+				"down":     "1 GBps",
+			},
+		},
+		{
+			InstanceID: "hy2-kbps-units",
+			Name:       "Hy2 KBps Units",
+			Protocol:   "hysteria2",
+			Config: map[string]any{
+				"type":     "hysteria2",
+				"server":   "5.5.5.7",
+				"port":     443,
+				"password": "secret",
+				"up":       "250 KBps",
+				"down":     "125000 Bps",
+			},
+		},
+		{
+			InstanceID: "vmess-packet-alias",
+			Name:       "VMess Packet Alias",
+			Protocol:   "vmess",
+			Config: map[string]any{
+				"type":            "vmess",
+				"server":          "2.2.2.9",
+				"port":            443,
+				"uuid":            "22222222-2222-2222-2222-222222222229",
+				"packet-encoding": "packet",
+			},
+		},
+		{
+			InstanceID: "vless-packet-alias",
+			Name:       "VLESS Packet Alias",
+			Protocol:   "vless",
+			Config: map[string]any{
+				"type":            "vless",
+				"server":          "3.3.3.9",
+				"port":            443,
+				"uuid":            "33333333-3333-3333-3333-333333333339",
+				"packet-encoding": "packet",
+			},
+		},
+	}
+
+	res, err := ExportSingBoxJSON(nodes)
+	if err != nil {
+		t.Fatalf("ExportSingBoxJSON: %v", err)
+	}
+	if len(res.Skipped) != 0 || len(res.Outbounds) != len(nodes) {
+		t.Fatalf("outbounds=%d skipped=%+v", len(res.Outbounds), res.Skipped)
+	}
+	if res.Outbounds[0]["up_mbps"] != 80 || res.Outbounds[0]["down_mbps"] != 8000 {
+		t.Fatalf("hy2-byte-units mismatch: %+v", res.Outbounds[0])
+	}
+	if res.Outbounds[1]["up_mbps"] != 2 || res.Outbounds[1]["down_mbps"] != 1 {
+		t.Fatalf("hy2-kbps-units mismatch: %+v", res.Outbounds[1])
+	}
+	if res.Outbounds[2]["packet_encoding"] != "packetaddr" {
+		t.Fatalf("vmess packet alias mismatch: %+v", res.Outbounds[2])
+	}
+	if res.Outbounds[3]["packet_encoding"] != "packetaddr" {
+		t.Fatalf("vless packet alias mismatch: %+v", res.Outbounds[3])
 	}
 }

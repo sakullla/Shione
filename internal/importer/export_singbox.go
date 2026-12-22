@@ -202,7 +202,10 @@ func encodeSingBoxShadowsocks(cfg map[string]any) (map[string]any, *exportSkipRe
 
 	plugin := strings.TrimSpace(mapString(cfg, "plugin"))
 	if plugin != "" {
-		opts, _ := exportMap(cfg, "plugin-opts")
+		opts, skip := exportSingBoxMapField(cfg, "plugin-opts", "plugin-opts")
+		if skip != nil {
+			return nil, skip
+		}
 		switch plugin {
 		case "obfs", "obfs-local", "simple-obfs":
 			if extra := checkAllowedKeys(opts, map[string]bool{"mode": true, "host": true}); len(extra) > 0 {
@@ -243,8 +246,14 @@ func encodeSingBoxShadowsocks(cfg map[string]any) (map[string]any, *exportSkipRe
 		default:
 			return nil, skipSingBoxUnsupportedFields([]string{"plugin:" + plugin})
 		}
-	} else if opts, ok := exportMap(cfg, "plugin-opts"); ok && len(opts) > 0 {
-		return nil, skipSingBoxUnsupportedFields([]string{"plugin-opts"})
+	} else {
+		opts, skip := exportSingBoxMapField(cfg, "plugin-opts", "plugin-opts")
+		if skip != nil {
+			return nil, skip
+		}
+		if len(opts) > 0 {
+			return nil, skipSingBoxUnsupportedFields([]string{"plugin-opts"})
+		}
 	}
 	return out, nil
 }
@@ -286,7 +295,11 @@ func encodeSingBoxVMess(cfg map[string]any) (map[string]any, *exportSkipReason) 
 	if isExplicitFalse(cfg, "udp") {
 		out["network"] = "tcp"
 	}
-	if pe := strings.TrimSpace(mapString(cfg, "packet-encoding")); pe != "" {
+	pe, skip := normalizeSingBoxPacketEncoding(cfg)
+	if skip != nil {
+		return nil, skip
+	}
+	if pe != "" {
 		out["packet_encoding"] = pe
 	}
 	if mapBool(cfg, "global-padding") {
@@ -351,7 +364,11 @@ func encodeSingBoxVLESS(cfg map[string]any) (map[string]any, *exportSkipReason) 
 	if flow := strings.TrimSpace(mapString(cfg, "flow")); flow != "" {
 		out["flow"] = flow
 	}
-	if pe := strings.TrimSpace(mapString(cfg, "packet-encoding")); pe != "" {
+	pe, skip := normalizeSingBoxPacketEncoding(cfg)
+	if skip != nil {
+		return nil, skip
+	}
+	if pe != "" {
 		out["packet_encoding"] = pe
 	}
 	if isExplicitFalse(cfg, "udp") {
@@ -648,7 +665,11 @@ func encodeSingBoxHTTP(proto string, cfg map[string]any) (map[string]any, *expor
 	if password != "" {
 		out["password"] = password
 	}
-	if rawHeaders, hasHeaders := exportMap(cfg, "headers"); hasHeaders {
+	rawHeaders, skip := exportSingBoxMapField(cfg, "headers", "headers")
+	if skip != nil {
+		return nil, skip
+	}
+	if len(rawHeaders) > 0 {
 		headers, skip := extractSingBoxHeaders(rawHeaders, "headers")
 		if skip != nil {
 			return nil, skip
@@ -783,7 +804,8 @@ func buildSingBoxTLS(cfg map[string]any, opts singBoxTLSOpts) (map[string]any, *
 	} else if len(alpn) > 0 {
 		tlsObj["alpn"] = alpn
 	}
-	if fp := strings.TrimSpace(mapString(cfg, "client-fingerprint")); fp != "" {
+	fp := strings.TrimSpace(mapString(cfg, "client-fingerprint"))
+	if fp != "" {
 		if !opts.allowUTLS {
 			return nil, skipSingBoxUnsupportedFields([]string{"client-fingerprint"})
 		}
@@ -799,6 +821,9 @@ func buildSingBoxTLS(cfg map[string]any, opts singBoxTLSOpts) (map[string]any, *
 		pbk := strings.TrimSpace(mapString(reality, "public-key"))
 		if pbk == "" {
 			return nil, skipInvalidConfig("Reality 缺少 public-key", "Reality config missing public-key")
+		}
+		if fp == "" {
+			return nil, skipInvalidConfig("Reality 缺少 client-fingerprint（sing-box 要求启用 uTLS）", "Reality config missing client-fingerprint (sing-box requires uTLS)")
 		}
 		realityObj := map[string]any{
 			"enabled":    true,
@@ -921,11 +946,19 @@ func buildSingBoxWSTransport(cfg map[string]any) (map[string]any, *exportSkipRea
 }
 
 func buildSingBoxHTTPUpgradeTransport(cfg map[string]any) (map[string]any, *exportSkipReason) {
-	if opts, ok := exportMap(cfg, "httpupgrade-opts"); ok && len(opts) > 0 {
-		return buildSingBoxHTTPUpgradeFromOpts(opts, "httpupgrade-opts")
+	huOpts, skip := exportSingBoxMapField(cfg, "httpupgrade-opts", "httpupgrade-opts")
+	if skip != nil {
+		return nil, skip
 	}
-	if opts, ok := exportMap(cfg, "ws-opts"); ok && len(opts) > 0 {
-		return buildSingBoxHTTPUpgradeFromOpts(opts, "ws-opts")
+	if len(huOpts) > 0 {
+		return buildSingBoxHTTPUpgradeFromOpts(huOpts, "httpupgrade-opts")
+	}
+	wsOpts, skip := exportSingBoxMapField(cfg, "ws-opts", "ws-opts")
+	if skip != nil {
+		return nil, skip
+	}
+	if len(wsOpts) > 0 {
+		return buildSingBoxHTTPUpgradeFromOpts(wsOpts, "ws-opts")
 	}
 	return map[string]any{"type": "httpupgrade"}, nil
 }
@@ -942,7 +975,11 @@ func buildSingBoxHTTPUpgradeFromOpts(opts map[string]any, keyPrefix string) (map
 		"type": "httpupgrade",
 	}
 	host := strings.TrimSpace(mapString(opts, "host"))
-	if rawHeaders, hasHeaders := exportMap(opts, "headers"); hasHeaders {
+	rawHeaders, skip := exportSingBoxMapField(opts, "headers", keyPrefix+".headers")
+	if skip != nil {
+		return nil, skip
+	}
+	if len(rawHeaders) > 0 {
 		headers := make(map[string]any)
 		for k, v := range rawHeaders {
 			if isZeroExportValue(v) {
@@ -985,8 +1022,11 @@ func buildSingBoxHTTPUpgradeFromOpts(opts map[string]any, keyPrefix string) (map
 }
 
 func buildSingBoxGRPCTransport(cfg map[string]any) (map[string]any, *exportSkipReason) {
-	opts, ok := exportMap(cfg, "grpc-opts")
-	if !ok || len(opts) == 0 {
+	opts, skip := exportSingBoxMapField(cfg, "grpc-opts", "grpc-opts")
+	if skip != nil {
+		return nil, skip
+	}
+	if len(opts) == 0 {
 		return map[string]any{"type": "grpc"}, nil
 	}
 	if extra := checkAllowedKeys(opts, map[string]bool{"grpc-service-name": true}); len(extra) > 0 {
@@ -1002,8 +1042,11 @@ func buildSingBoxGRPCTransport(cfg map[string]any) (map[string]any, *exportSkipR
 }
 
 func buildSingBoxH2Transport(cfg map[string]any) (map[string]any, *exportSkipReason) {
-	opts, ok := exportMap(cfg, "h2-opts")
-	if !ok || len(opts) == 0 {
+	opts, skip := exportSingBoxMapField(cfg, "h2-opts", "h2-opts")
+	if skip != nil {
+		return nil, skip
+	}
+	if len(opts) == 0 {
 		return map[string]any{"type": "http"}, nil
 	}
 	if extra := checkAllowedKeys(opts, map[string]bool{"path": true, "host": true}); len(extra) > 0 {
@@ -1026,8 +1069,11 @@ func buildSingBoxH2Transport(cfg map[string]any) (map[string]any, *exportSkipRea
 }
 
 func buildSingBoxHTTPTransport(cfg map[string]any) (map[string]any, *exportSkipReason) {
-	opts, ok := exportMap(cfg, "http-opts")
-	if !ok || len(opts) == 0 {
+	opts, skip := exportSingBoxMapField(cfg, "http-opts", "http-opts")
+	if skip != nil {
+		return nil, skip
+	}
+	if len(opts) == 0 {
 		return map[string]any{"type": "http"}, nil
 	}
 	if extra := checkAllowedKeys(opts, map[string]bool{"method": true, "path": true, "headers": true}); len(extra) > 0 {
@@ -1047,7 +1093,11 @@ func buildSingBoxHTTPTransport(cfg map[string]any) (map[string]any, *exportSkipR
 	if len(paths) == 1 && paths[0] != "" {
 		tr["path"] = paths[0]
 	}
-	if rawHeaders, hasHeaders := exportMap(opts, "headers"); hasHeaders {
+	rawHeaders, skip := exportSingBoxMapField(opts, "headers", "http-opts.headers")
+	if skip != nil {
+		return nil, skip
+	}
+	if len(rawHeaders) > 0 {
 		var hosts []string
 		headers := make(map[string]any)
 		for k, v := range rawHeaders {
@@ -1135,20 +1185,56 @@ func isExplicitFalse(cfg map[string]any, key string) bool {
 	return false
 }
 
+func normalizeSingBoxPacketEncoding(cfg map[string]any) (string, *exportSkipReason) {
+	raw, exists := cfg["packet-encoding"]
+	if !exists || isZeroExportValue(raw) {
+		return "", nil
+	}
+	pe, ok := raw.(string)
+	if !ok {
+		return "", skipSingBoxUnsupportedFields([]string{"packet-encoding"})
+	}
+	switch strings.ToLower(strings.TrimSpace(pe)) {
+	case "":
+		return "", nil
+	case "packet", "packetaddr":
+		return "packetaddr", nil
+	case "xudp":
+		return "xudp", nil
+	default:
+		return "", skipSingBoxUnsupportedFields([]string{"packet-encoding"})
+	}
+}
+
+func isASCIIUint(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func parseSingBoxBandwidthMbps(v any) (int, bool) {
 	switch val := v.(type) {
 	case int:
 		return val, val >= 0
 	case int64:
-		return int(val), val >= 0
+		if val < 0 || uint64(val) > uint64(math.MaxInt) {
+			return 0, false
+		}
+		return int(val), true
 	case float64:
-		if math.IsNaN(val) || math.IsInf(val, 0) || val < 0 || math.Trunc(val) != val {
+		if math.IsNaN(val) || math.IsInf(val, 0) || val < 0 || math.Trunc(val) != val || val > float64(math.MaxInt) {
 			return 0, false
 		}
 		return int(val), true
 	case json.Number:
 		n, err := val.Int64()
-		if err != nil || n < 0 {
+		if err != nil || n < 0 || uint64(n) > uint64(math.MaxInt) {
 			return 0, false
 		}
 		return int(n), true
@@ -1157,25 +1243,74 @@ func parseSingBoxBandwidthMbps(v any) (int, bool) {
 		if s == "" {
 			return 0, true
 		}
-		lower := strings.ToLower(s)
-		mult := 1.0
-		switch {
-		case strings.HasSuffix(lower, "gbps"):
-			mult = 1000.0
-			s = strings.TrimSpace(s[:len(s)-4])
-		case strings.HasSuffix(lower, "mbps"):
-			mult = 1.0
-			s = strings.TrimSpace(s[:len(s)-4])
-		case strings.HasSuffix(lower, "kbps"):
-			mult = 0.001
-			s = strings.TrimSpace(s[:len(s)-4])
+		// Bare integer without unit defaults to Mbps in Mihomo.
+		if isASCIIUint(s) {
+			n, err := strconv.ParseUint(s, 10, 64)
+			if err != nil || n > uint64(math.MaxInt) {
+				return 0, false
+			}
+			return int(n), true
 		}
-		num, err := strconv.ParseFloat(s, 64)
-		if err != nil || math.IsNaN(num) || math.IsInf(num, 0) || num < 0 {
+
+		// Distinguish uppercase "Bps" (Bytes/s = 8 bits/s) from lowercase "bps"
+		// (bits/s) before any prefix normalization, matching Mihomo's StringToBps.
+		var bitsFactor uint64
+		var rest string
+		var isBytes bool
+		switch {
+		case strings.HasSuffix(s, "Bps"):
+			bitsFactor = 8
+			isBytes = true
+			rest = s[:len(s)-3]
+		case strings.HasSuffix(s, "bps"):
+			bitsFactor = 1
+			rest = s[:len(s)-3]
+		default:
 			return 0, false
 		}
-		mbps := num * mult
-		if math.Trunc(mbps) != mbps {
+
+		var mul, div uint64 = bitsFactor, 1_000_000
+		if len(rest) > 0 {
+			prefix := rest[len(rest)-1]
+			if !isBytes && prefix >= 'a' && prefix <= 'z' {
+				prefix -= 'a' - 'A'
+			}
+			switch prefix {
+			case 'T':
+				mul, div = bitsFactor*1_000_000, 1
+				rest = rest[:len(rest)-1]
+			case 'G':
+				mul, div = bitsFactor*1_000, 1
+				rest = rest[:len(rest)-1]
+			case 'M':
+				mul, div = bitsFactor, 1
+				rest = rest[:len(rest)-1]
+			case 'K':
+				mul, div = bitsFactor, 1_000
+				rest = rest[:len(rest)-1]
+			}
+		}
+
+		numStr := strings.TrimSpace(rest)
+		if !isASCIIUint(numStr) {
+			return 0, false
+		}
+		num, err := strconv.ParseUint(numStr, 10, 64)
+		if err != nil {
+			return 0, false
+		}
+		if num == 0 {
+			return 0, true
+		}
+		if num > math.MaxUint64/mul {
+			return 0, false
+		}
+		total := num * mul
+		if total%div != 0 {
+			return 0, false
+		}
+		mbps := total / div
+		if mbps > uint64(math.MaxInt) {
 			return 0, false
 		}
 		return int(mbps), true
