@@ -199,6 +199,19 @@ function MatrixCell({
     );
   }
 
+  if (measurement.status === "unknown") {
+    const label = t("未知");
+    const title = [serviceLabel, label, region, reason].filter(Boolean).join(" · ");
+    return (
+      <span
+        title={title}
+        className="inline-flex h-6 min-w-[52px] items-center justify-center rounded-md border border-[var(--line-strong)] bg-[var(--surface-2)] px-1.5 text-[10.5px] font-medium leading-none text-[var(--ink-2)]"
+      >
+        {label}
+      </span>
+    );
+  }
+
   return (
     <span
       title={[serviceLabel, reason].filter(Boolean).join(" · ") || undefined}

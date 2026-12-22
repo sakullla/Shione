@@ -92,19 +92,23 @@ function ipRiskColor(score: number | undefined, riskLevel?: string): {
   if (
     lvl.includes("critical") ||
     lvl.includes("very_high") ||
-    lvl.includes("high") ||
-    (typeof score === "number" && score >= 70)
+    lvl.includes("high")
   ) {
     return { stroke: "var(--bad)", tone: "bad", label: t("高风险") };
   }
-  if (
-    lvl.includes("medium") ||
-    lvl.includes("moderate") ||
-    (typeof score === "number" && score >= 35)
-  ) {
+  if (lvl.includes("medium") || lvl.includes("moderate")) {
     return { stroke: "var(--warn)", tone: "warn", label: t("中风险") };
   }
-  if (typeof score === "number" || lvl.includes("low") || lvl.includes("clean")) {
+  if (lvl.includes("low") || lvl.includes("clean")) {
+    return { stroke: "var(--ok)", tone: "ok", label: t("纯净 / 低风险") };
+  }
+  if (typeof score === "number" && Number.isFinite(score)) {
+    if (score > 50) {
+      return { stroke: "var(--bad)", tone: "bad", label: t("高风险") };
+    }
+    if (score > 15) {
+      return { stroke: "var(--warn)", tone: "warn", label: t("中风险") };
+    }
     return { stroke: "var(--ok)", tone: "ok", label: t("纯净 / 低风险") };
   }
   return { stroke: "var(--muted)", tone: "neutral", label: t("未知") };

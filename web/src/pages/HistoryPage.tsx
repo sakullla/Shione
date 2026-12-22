@@ -226,20 +226,22 @@ export function HistoryPage({
   const [trendSpeedUnit, setTrendSpeedUnit] =
     useState<SpeedUnit>(DEFAULT_SPEED_UNIT);
 
-  // Sync if URL hash switches between #history and #history?tab=trends&sub=... while mounted
+  // Sync if URL hash or history state switches between #history and #history?tab=trends&sub=... while mounted
   useEffect(() => {
-    const onHashChange = () => {
+    const onRouteChange = () => {
       const parsed = parseLocation();
       if (parsed.rawPage !== "history") return;
-      if (parsed.historyTab === "trends") {
-        setActiveTab("trends");
-      }
+      setActiveTab(parsed.historyTab === "trends" ? "trends" : "tasks");
       if (parsed.subscriptionId) {
         setTrendSubId(parsed.subscriptionId);
       }
     };
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
+    window.addEventListener("hashchange", onRouteChange);
+    window.addEventListener("popstate", onRouteChange);
+    return () => {
+      window.removeEventListener("hashchange", onRouteChange);
+      window.removeEventListener("popstate", onRouteChange);
+    };
   }, []);
 
   const [loading, setLoading] = useState(true);

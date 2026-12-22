@@ -32,6 +32,15 @@ import type {
 
 type ExportFormat = "mihomo_yaml" | "singbox_json" | "share_links" | "base64";
 
+function decodeBase64Utf8(raw: string): string {
+  const cleaned = raw.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+  const pad = cleaned.length % 4;
+  const padded = pad === 0 ? cleaned : cleaned + "=".repeat(4 - pad);
+  const bin = atob(padded);
+  const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  return new TextDecoder("utf-8").decode(bytes);
+}
+
 function parseShareLinkMeta(link: string, fallbackIndex: number): QrCodeItem {
   const trimmed = link.trim();
   const schemeMatch = /^([a-zA-Z0-9+.-]+):\/\//.exec(trimmed);
@@ -47,7 +56,7 @@ function parseShareLinkMeta(link: string, fallbackIndex: number): QrCodeItem {
     }
   } else if (protocol === "vmess") {
     try {
-      const jsonStr = atob(trimmed.slice("vmess://".length).trim());
+      const jsonStr = decodeBase64Utf8(trimmed.slice("vmess://".length));
       const parsed = JSON.parse(jsonStr) as { ps?: string };
       if (parsed.ps) label = String(parsed.ps).trim();
     } catch {

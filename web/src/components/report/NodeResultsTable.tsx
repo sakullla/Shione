@@ -2304,7 +2304,7 @@ export function NodeResultsTable({
 
           {/* Floating Sticky Batch Action Bar when nodes are selected */}
           {canMultiSelect && selectedIdsList.length > 0 && (
-            <div className="sticky bottom-3 z-30 mx-3 mb-3 mt-2 sm:mx-4">
+            <div className="sticky bottom-[calc(4.5rem+max(env(safe-area-inset-bottom,0px),var(--tg-safe-area-inset-bottom,0px)))] z-30 mx-3 mb-3 mt-2 sm:mx-4 md:bottom-3">
               <div className="floating-action-bar flex flex-wrap items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5 text-xs">
                 <div className="flex items-center gap-2">
                   <Badge tone="brand" className="tabular-nums">

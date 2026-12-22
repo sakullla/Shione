@@ -125,7 +125,12 @@ export function ReportInsightsPanel<
   const insights = useMemo(() => {
     let bestLatencyRow: NormalizedReportRow<M, N> | null = null;
     let bestSpeedRow: NormalizedReportRow<M, N> | null = null;
-    let bestSpeedDirection: "download" | "upload" = "download";
+    type SpeedBasis =
+      | "download_avg"
+      | "download_peak"
+      | "upload_avg"
+      | "upload_peak"
+      | null;
     let bestSpeedValue = 0;
     let bestUnlockRow: NormalizedReportRow<M, N> | null = null;
 
@@ -142,13 +147,27 @@ export function ReportInsightsPanel<
     };
     let latencyTotal = 0;
 
-    let hasDownloadData = false;
+    // Determine a single table-wide comparison metric so average speed and burst peak
+    // are never mixed across rows.
+    let hasDownloadAvg = false;
+    let hasDownloadPeak = false;
+    let hasUploadAvg = false;
+    let hasUploadPeak = false;
     for (const r of rows) {
-      if (r.maxDownload > 0 || r.peakDownload > 0) {
-        hasDownloadData = true;
-        break;
-      }
+      if (r.maxDownload > 0) hasDownloadAvg = true;
+      if (r.peakDownload > 0) hasDownloadPeak = true;
+      if (r.maxUpload > 0) hasUploadAvg = true;
+      if (r.peakUpload > 0) hasUploadPeak = true;
     }
+    const bestSpeedBasis: SpeedBasis = hasDownloadAvg
+      ? "download_avg"
+      : hasDownloadPeak
+        ? "download_peak"
+        : hasUploadAvg
+          ? "upload_avg"
+          : hasUploadPeak
+            ? "upload_peak"
+            : null;
 
     for (const r of rows) {
       // Top lowest latency (prefer healthy nodes, fallback to any valid ms)
@@ -168,18 +187,26 @@ export function ReportInsightsPanel<
         }
       }
 
-      // Top highest speed (download preferred, upload fallback)
-      const spd = hasDownloadData
-        ? r.maxDownload > 0
+      // Top highest speed (strictly using the single table-wide speed basis)
+      const spd =
+        bestSpeedBasis === "download_avg"
           ? r.maxDownload
-          : r.peakDownload
-        : r.maxUpload > 0
-          ? r.maxUpload
-          : r.peakUpload;
-      if (spd > bestSpeedValue) {
+          : bestSpeedBasis === "download_peak"
+            ? r.peakDownload
+            : bestSpeedBasis === "upload_avg"
+              ? r.maxUpload
+              : bestSpeedBasis === "upload_peak"
+                ? r.peakUpload
+                : 0;
+      if (
+        spd > 0 &&
+        (spd > bestSpeedValue ||
+          (spd === bestSpeedValue &&
+            bestSpeedRow !== null &&
+            r.minLatency < bestSpeedRow.minLatency))
+      ) {
         bestSpeedValue = spd;
         bestSpeedRow = r;
-        bestSpeedDirection = hasDownloadData ? "download" : "upload";
       }
 
       // Top most unlocks
@@ -232,7 +259,7 @@ export function ReportInsightsPanel<
     return {
       bestLatencyRow,
       bestSpeedRow,
-      bestSpeedDirection,
+      bestSpeedBasis,
       bestSpeedValue,
       bestUnlockRow,
       regions,
@@ -331,9 +358,17 @@ export function ReportInsightsPanel<
     );
   }
 
-  if (insights.bestSpeedRow && insights.bestSpeedValue > 0) {
+  if (insights.bestSpeedRow && insights.bestSpeedValue > 0 && insights.bestSpeedBasis) {
     const r = insights.bestSpeedRow;
     const reg = getRowExitRegion(r, lang);
+    const speedLabel =
+      insights.bestSpeedBasis === "download_avg"
+        ? t("最高下载均速推荐")
+        : insights.bestSpeedBasis === "download_peak"
+          ? t("最高下载峰值推荐")
+          : insights.bestSpeedBasis === "upload_avg"
+            ? t("最高上传均速推荐")
+            : t("最高上传峰值推荐");
     recCards.push(
       <button
         key="best-speed"
@@ -344,11 +379,7 @@ export function ReportInsightsPanel<
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--muted)]">
             <Gauge className="h-3.5 w-3.5 shrink-0 text-[var(--brand)]" />
-            <span>
-              {insights.bestSpeedDirection === "download"
-                ? t("最高下载推荐")
-                : t("最高上传推荐")}
-            </span>
+            <span>{speedLabel}</span>
           </div>
           <div className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
             {reg?.flagCode && <FlagSprite code={reg.flagCode} size="xs" />}
