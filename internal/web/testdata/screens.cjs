@@ -21,7 +21,7 @@ const path = require("node:path");
     await page.screenshot({ path: path.join(outDir, "workbench.png"), fullPage: true });
 
     await page.goto(base + "/#history");
-    await page.getByRole("heading", { name: "记录", exact: true }).waitFor();
+    await page.getByRole("heading", { name: "历史与趋势" }).waitFor();
     await page.screenshot({ path: path.join(outDir, "history.png"), fullPage: true });
 
     await page.goto(base + "/#admin/overview");

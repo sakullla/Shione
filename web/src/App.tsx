@@ -158,7 +158,7 @@ function WorkspaceRouter() {
             <HistoryPage
               key={activeGroup}
               bookmark={historyBookmark}
-              initialTab={route.historyTab}
+              initialTab={route.historyTab === "trends" ? "trends" : undefined}
               initialSubscriptionId={route.subscriptionId}
             />
           ))}
