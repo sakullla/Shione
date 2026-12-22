@@ -10,6 +10,8 @@ import { Skeleton } from "@/components/ui";
 import { LoginPage } from "@/pages/LoginPage";
 import { SetupPage } from "@/pages/SetupPage";
 import { WorkbenchPage } from "@/pages/WorkbenchPage";
+import { SubscriptionsPage } from "@/pages/SubscriptionsPage";
+import { SchedulesPage } from "@/pages/SchedulesPage";
 import { HistoryPage, type HistoryBookmark } from "@/pages/HistoryPage";
 import { TaskDetailPage } from "@/pages/TaskDetailPage";
 import { ComparePage } from "@/pages/ComparePage";
@@ -117,7 +119,7 @@ function WorkspaceRouter() {
   }
 
   // Any route change clears a caught render error.
-  const routeKey = `${window.location.search}|${route.rawPage}/${route.id}/${route.adminModule}/${route.adminSub}/${route.bookmarkKey || ""}`;
+  const routeKey = `${window.location.search}|${route.rawPage}/${route.id}/${route.adminModule}/${route.adminSub}/${route.bookmarkKey || ""}/${route.historyTab || ""}/${route.subscriptionId || ""}`;
   const goHome = () => navigateTo("home");
 
   if (route.rawPage === "invite") {
@@ -135,7 +137,14 @@ function WorkspaceRouter() {
           <WorkbenchPage
             draftKey={route.bookmarkKind === "draft" ? route.bookmarkKey : undefined}
             ruleKey={route.bookmarkKind === "rule" ? route.bookmarkKey : undefined}
+            subscriptionId={route.subscriptionId}
           />
+        )}
+        {route.page === "subscriptions" && (
+          <SubscriptionsPage initialSubscriptionId={route.subscriptionId} />
+        )}
+        {route.page === "schedules" && (
+          <SchedulesPage initialSubscriptionId={route.subscriptionId} />
         )}
         {route.page === "history" &&
           (route.rawPage === "compare" ? (
@@ -146,7 +155,12 @@ function WorkspaceRouter() {
           ) : route.rawPage === "task" && route.id ? (
             <TaskDetailPage key={route.id} taskKey={route.id} />
           ) : (
-            <HistoryPage key={activeGroup} bookmark={historyBookmark} />
+            <HistoryPage
+              key={activeGroup}
+              bookmark={historyBookmark}
+              initialTab={route.historyTab}
+              initialSubscriptionId={route.subscriptionId}
+            />
           ))}
         {route.page === "account" && (
           <AccountPage initialTab={route.accountTab || "profile"} />
