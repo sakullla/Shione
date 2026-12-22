@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -442,6 +443,11 @@ func (c *Controller) UpdateSchedule(ctx context.Context, actor, id string, in Sc
 	now := c.now()
 	sc.ID = existing.ID
 	sc.UserID = existing.UserID
+	if existing.GroupID != "" && canonical != existing.UserID {
+		if _, tgErr := c.TelegramIDForActor(ctx, canonical); tgErr == nil {
+			sc.UserID = canonical
+		}
+	}
 	sc.GroupID = existing.GroupID
 	sc.SubscriptionID = subID
 	sc.LastRunAt = existing.LastRunAt
@@ -579,9 +585,14 @@ func (c *Controller) DeleteSchedule(ctx context.Context, actor, id string) error
 // RunScheduleNow triggers an immediate one-off execution of a schedule,
 // attributing the resulting task to both the subscription and schedule.
 func (c *Controller) RunScheduleNow(ctx context.Context, actor, id string) (model.TaskStatus, error) {
-	sc, canonical, _, _, err := c.authorizeSchedule(ctx, actor, id, true)
+	sc, canonical, g, _, err := c.authorizeSchedule(ctx, actor, id, true)
 	if err != nil {
 		return model.TaskStatus{}, err
+	}
+	settings := c.LoadNotificationSettings(ctx)
+	spaceEnabled, _ := effectiveSpaceScheduleCap(settings, g, sc.GroupID)
+	if !spaceEnabled {
+		return model.TaskStatus{}, requestError(CodeForbidden, "scheduled inspections are disabled in this scope")
 	}
 	subRow, err := c.loadSubscriptionRow(ctx, sc.SubscriptionID)
 	if err != nil {
@@ -597,10 +608,39 @@ func (c *Controller) RunScheduleNow(ctx context.Context, actor, id string) (mode
 	}
 	now := c.now()
 	_, _ = c.store.db.ExecContext(ctx,
-		"UPDATE schedules SET last_run_at=?, last_task_id=?, last_status=?, updated_at=? WHERE id=?",
-		now.UnixNano(), st.TaskID, string(st.State), now.UnixNano(), sc.ID,
+		`UPDATE schedules SET last_run_at=?, last_task_id=?, last_status=?, updated_at=?
+		 WHERE id=? AND NOT (last_task_id=? AND last_status IN ('completed','partial','failed','canceled'))`,
+		now.UnixNano(), st.TaskID, string(st.State), now.UnixNano(), sc.ID, st.TaskID,
 	)
 	return st, nil
+}
+
+func (c *Controller) validateScheduleTelegramChatID(ctx context.Context, actor, groupID string, chatID int64) error {
+	if chatID == 0 {
+		return nil
+	}
+	if c.actorIsAdmin(ctx, actor) {
+		return nil
+	}
+	var boundTG int64
+	if tgID, err := c.TelegramIDForActor(ctx, actor); err == nil {
+		if parsed, pErr := strconv.ParseInt(tgID, 10, 64); pErr == nil && parsed != 0 {
+			boundTG = parsed
+		}
+	}
+	if groupID == "" {
+		if boundTG != 0 && chatID == boundTG {
+			return nil
+		}
+		return requestError(CodeForbidden, "telegram_chat_id must match your bound Telegram account")
+	}
+	if gid, err := strconv.ParseInt(groupID, 10, 64); err == nil && gid < 0 && chatID == gid {
+		return nil
+	}
+	if boundTG != 0 && chatID == boundTG {
+		return nil
+	}
+	return requestError(CodeForbidden, "telegram_chat_id must match this group or your bound Telegram account")
 }
 
 func (c *Controller) validateScheduleInput(ctx context.Context, actor, groupID string, g Group, settings NotificationSettings, in ScheduleInput, defaultEnabled bool) (Schedule, error) {
@@ -621,6 +661,9 @@ func (c *Controller) validateScheduleInput(ctx context.Context, actor, groupID s
 	if err := in.AlertConfig.validate(); err != nil {
 		return Schedule{}, err
 	}
+	if err := c.validateScheduleTelegramChatID(ctx, actor, groupID, in.AlertConfig.TelegramChatID); err != nil {
+		return Schedule{}, err
+	}
 	backends, err := c.validateOptionalScopedBackends(ctx, actor, g, in.Backends)
 	if err != nil {
 		return Schedule{}, err
@@ -634,22 +677,24 @@ func (c *Controller) validateScheduleInput(ctx context.Context, actor, groupID s
 	params := Params{}
 	if in.Params != nil {
 		params = *in.Params
-	}
-	if params.Diagnostic != "" {
-		return Schedule{}, requestError(CodeInvalid, "scheduled inspections do not support diagnostic modes")
-	}
-	if err := validateParams(params); err != nil {
-		return Schedule{}, err
-	}
-	if len(backends) > 0 {
-		if err := c.checkSpeed(ctx, params, backends); err != nil {
+		if params.Diagnostic != "" {
+			return Schedule{}, requestError(CodeInvalid, "scheduled inspections do not support diagnostic modes")
+		}
+		if err := validateParams(params); err != nil {
 			return Schedule{}, err
 		}
-		if err := c.checkConcurrency(ctx, g, params, backends); err != nil {
-			return Schedule{}, err
+		if len(backends) > 0 {
+			if err := c.checkSpeed(ctx, params, backends); err != nil {
+				return Schedule{}, err
+			}
+			if err := c.checkConcurrency(ctx, g, params, backends); err != nil {
+				return Schedule{}, err
+			}
+		}
+		if params != (Params{}) {
+			params = normalizedParams(params)
 		}
 	}
-	params = normalizedParams(params)
 	enabled := defaultEnabled
 	if in.Enabled != nil {
 		enabled = *in.Enabled
@@ -705,11 +750,11 @@ func (c *Controller) saveScheduleTx(ctx context.Context, actor, action string, s
 		)
 	} else {
 		_, err = tx.ExecContext(ctx, `UPDATE schedules SET
-			subscription_id=?, name=?, cron_expr=?, enabled=?,
+			user_id=?, subscription_id=?, name=?, cron_expr=?, enabled=?,
 			backends_json=?, items_json=?, rule_id=?, filter_json=?, params_json=?, alert_config_json=?,
 			consecutive_failures=?, paused_reason=?, next_run_at=?, updated_at=?
 			WHERE id=?`,
-			sc.SubscriptionID, sc.Name, sc.CronExpr, enabledInt,
+			sc.UserID, sc.SubscriptionID, sc.Name, sc.CronExpr, enabledInt,
 			string(backendsJSON), string(itemsJSON), sc.RuleID, string(filterJSON), string(paramsJSON), string(alertJSON),
 			sc.ConsecutiveFailures, sc.PausedReason, nextRunNano, sc.UpdatedAt.UnixNano(), sc.ID,
 		)
@@ -904,8 +949,9 @@ func (c *Controller) executeScheduledTick(ctx context.Context, sc Schedule, sett
 	}
 
 	_, _ = c.store.db.ExecContext(ctx,
-		"UPDATE schedules SET last_run_at=?, last_task_id=?, last_status=?, updated_at=? WHERE id=?",
-		now.UnixNano(), st.TaskID, string(st.State), now.UnixNano(), sc.ID,
+		`UPDATE schedules SET last_run_at=?, last_task_id=?, last_status=?, updated_at=?
+		 WHERE id=? AND NOT (last_task_id=? AND last_status IN ('completed','partial','failed','canceled'))`,
+		now.UnixNano(), st.TaskID, string(st.State), now.UnixNano(), sc.ID, st.TaskID,
 	)
 	return nil
 }
@@ -932,8 +978,11 @@ func (c *Controller) submitScheduledTask(ctx context.Context, actor string, sc S
 			if filter.Empty() {
 				filter = rule.Filter
 			}
-			if params == (Params{}) {
+			if params == (Params{}) || params == normalizedParams(Params{}) {
 				params = rule.Params
+				if params.SortBy == "" && rule.SortBy != "" {
+					params.SortBy = rule.SortBy
+				}
 			}
 			perNodeLimit = rule.PerNodeLimit
 		} else {

@@ -705,12 +705,6 @@ func (c *Controller) UpdateSubscription(ctx context.Context, actor, id string, i
 			return Subscription{}, err
 		}
 		preview = buildSubscriptionPreview(sourceKind, in.Source)
-	} else if strings.TrimSpace(in.SourceKind) != "" {
-		normalized, err := normalizeSubscriptionSourceKind(in.SourceKind, "")
-		if err != nil {
-			return Subscription{}, err
-		}
-		sourceKind = normalized
 	}
 
 	defaultBackends, err := c.validateOptionalScopedBackends(ctx, canonical, g, in.DefaultBackends)

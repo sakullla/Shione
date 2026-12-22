@@ -312,6 +312,42 @@ func TestSubscriptionsEncryptionIsolationRefreshRunAndTrends(t *testing.T) {
 		t.Fatalf("source_cipher in SQLite contains plaintext!")
 	}
 
+	// Update subscription metadata with empty source & source_kind="auto" or mismatched kind must preserve original source_kind & preview.
+	code, body = apiDo(t, api.URL, http.MethodPut, "/v1/subscriptions/"+created.ID, "alice", SubscriptionInput{
+		Name:       "My Airport Renamed",
+		Note:       "Updated note",
+		Tags:       []string{"HK", "JP"},
+		SourceKind: "auto",
+		Source:     "",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("update subscription metadata status=%d body=%s", code, body)
+	}
+	var updatedSub Subscription
+	if err := json.Unmarshal(body, &updatedSub); err != nil {
+		t.Fatal(err)
+	}
+	if updatedSub.SourceKind != SubSourceURL || updatedSub.SourcePreview != created.SourcePreview {
+		t.Fatalf("update with empty source corrupted source_kind/preview: got kind=%q preview=%q, want kind=%q preview=%q",
+			updatedSub.SourceKind, updatedSub.SourcePreview, SubSourceURL, created.SourcePreview)
+	}
+	code, body = apiDo(t, api.URL, http.MethodPut, "/v1/subscriptions/"+created.ID, "alice", SubscriptionInput{
+		Name:       "My Airport",
+		Note:       "Main daily driver",
+		Tags:       []string{"HK", "JP"},
+		SourceKind: SubSourceShareLinks,
+		Source:     "",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("update subscription metadata with mismatched source_kind status=%d body=%s", code, body)
+	}
+	if err := json.Unmarshal(body, &updatedSub); err != nil {
+		t.Fatal(err)
+	}
+	if updatedSub.SourceKind != SubSourceURL || updatedSub.SourcePreview != created.SourcePreview {
+		t.Fatalf("update with empty source and mismatched kind corrupted source_kind: got %q, want %q", updatedSub.SourceKind, SubSourceURL)
+	}
+
 	// Duplicate name in same scope -> 409.
 	if code, _ := apiDo(t, api.URL, http.MethodPost, "/v1/subscriptions", "alice", SubscriptionInput{
 		Name: "my airport", SourceKind: SubSourceURL, Source: secretURL,
@@ -572,7 +608,10 @@ func TestSchedulesLifecycleAlignmentAlertsAndCircuitBreaker(t *testing.T) {
 		cfg.AutoDispatch = false
 		cfg.Now = func() time.Time { return now }
 	})
-	env.setupUsers("alice")
+	env.setupUsers("alice", "bob")
+	if _, err := env.ctrl.store.db.ExecContext(ctx, "INSERT INTO telegram_bindings(telegram_id, user_id) VALUES(?, ?)", "12345678", "alice"); err != nil {
+		t.Fatal(err)
+	}
 	env.registerBackend("b1", model.BackendOnline)
 
 	// Wire mock Telegram notifier & local signed Webhook receiver.
@@ -673,6 +712,47 @@ func TestSchedulesLifecycleAlignmentAlertsAndCircuitBreaker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Non-admin cannot target arbitrary TelegramChatID (someone else's DM or a group chat).
+	for _, badChat := range []int64{99999999, -10099999} {
+		if code, _ := apiDo(t, api.URL, http.MethodPost, "/v1/schedules", "alice", ScheduleInput{
+			SubscriptionID: sub.ID,
+			Name:           "Spoofed Chat",
+			CronExpr:       "*/30 * * * *",
+			Backends:       []string{"b1"},
+			Items:          []string{engine.ItemTCPPing},
+			AlertConfig: AlertConfig{
+				Enabled:        true,
+				NotifyTelegram: true,
+				TelegramChatID: badChat,
+			},
+		}); code != http.StatusForbidden {
+			t.Fatalf("spoofed telegram_chat_id=%d status=%d, want 403", badChat, code)
+		}
+	}
+	// Unbound user bob cannot specify any non-zero TelegramChatID.
+	bobSub, err := env.ctrl.CreateSubscription(ctx, "bob", SubscriptionInput{
+		Name:       "Bob Sub",
+		SourceKind: SubSourceNativeYAML,
+		Source:     multiNodeYAMLInput().Value,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := apiDo(t, api.URL, http.MethodPost, "/v1/schedules", "bob", ScheduleInput{
+		SubscriptionID: bobSub.ID,
+		Name:           "Bob Spoof",
+		CronExpr:       "@hourly",
+		Backends:       []string{"b1"},
+		Items:          []string{engine.ItemTCPPing},
+		AlertConfig: AlertConfig{
+			Enabled:        true,
+			NotifyTelegram: true,
+			TelegramChatID: 12345678,
+		},
+	}); code != http.StatusForbidden {
+		t.Fatalf("unbound user non-zero telegram_chat_id status=%d, want 403", code)
+	}
+
 	code, body = apiDo(t, api.URL, http.MethodPost, "/v1/schedules", "alice", ScheduleInput{
 		SubscriptionID: sub.ID,
 		Name:           "Half-Hourly Check",
@@ -695,6 +775,12 @@ func TestSchedulesLifecycleAlignmentAlertsAndCircuitBreaker(t *testing.T) {
 	}
 	var sched Schedule
 	_ = json.Unmarshal(body, &sched)
+	// Defense in depth: resolveScheduleTelegramChat rejects tampered unauthorized chat IDs even if present in DB.
+	tampered := sched
+	tampered.AlertConfig.TelegramChatID = 99999999
+	if got := env.ctrl.resolveScheduleTelegramChat(ctx, tampered); got != 0 {
+		t.Fatalf("resolveScheduleTelegramChat allowed tampered chat_id=%d, want 0", got)
+	}
 
 	// Startup forward-alignment: push next_run_at 3 hours into the past and verify align skips backlog storm.
 	past := now.Add(-3 * time.Hour)
@@ -830,15 +916,59 @@ func TestSchedulesLifecycleAlignmentAlertsAndCircuitBreaker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Group admin cannot target another group or another user's Telegram chat ID.
+	for _, badGroupChat := range []int64{-10088, 12345678} {
+		if _, err := env.ctrl.CreateSchedule(ctx, "910", ScheduleInput{
+			SubscriptionID: gSub.ID,
+			Name:           "Spoofed Group Alert",
+			CronExpr:       "@hourly",
+			Backends:       []string{"b1"},
+			Items:          []string{engine.ItemTCPPing},
+			AlertConfig: AlertConfig{
+				Enabled:        true,
+				NotifyTelegram: true,
+				TelegramChatID: badGroupChat,
+			},
+		}); !IsCode(err, CodeForbidden) {
+			t.Fatalf("group admin spoofed chat_id=%d err=%v, want forbidden", badGroupChat, err)
+		}
+	}
 	gSched, err := env.ctrl.CreateSchedule(ctx, "910", ScheduleInput{
 		SubscriptionID: gSub.ID,
 		Name:           "Group Hourly",
 		CronExpr:       "@hourly",
 		Backends:       []string{"b1"},
 		Items:          []string{engine.ItemTCPPing},
+		AlertConfig: AlertConfig{
+			Enabled:        true,
+			NotifyTelegram: true,
+			TelegramChatID: -10099,
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got := env.ctrl.resolveScheduleTelegramChat(ctx, gSched); got != -10099 {
+		t.Fatalf("group schedule chat_id = %d, want -10099", got)
+	}
+	// Group admin can also target their own bound Telegram ID.
+	gSchedSelf, err := env.ctrl.UpdateSchedule(ctx, "910", gSched.ID, ScheduleInput{
+		SubscriptionID: gSub.ID,
+		Name:           "Group Hourly",
+		CronExpr:       "@hourly",
+		Backends:       []string{"b1"},
+		Items:          []string{engine.ItemTCPPing},
+		AlertConfig: AlertConfig{
+			Enabled:        true,
+			NotifyTelegram: true,
+			TelegramChatID: 910,
+		},
+	})
+	if err != nil {
+		t.Fatalf("group admin targeting own TG ID failed: %v", err)
+	}
+	if got := env.ctrl.resolveScheduleTelegramChat(ctx, gSchedSelf); got != 910 {
+		t.Fatalf("group schedule self chat_id = %d, want 910", got)
 	}
 	// Simulate Telegram Bot going offline (nil verifier).
 	env.ctrl.SetGroupMemberVerifier(nil)
@@ -1104,6 +1234,336 @@ func TestScheduleRunNowEditDeleteCancelAndGroupGovernance(t *testing.T) {
 		Items:          []string{engine.ItemTCPPing},
 	}); !IsCode(err, CodeForbidden) {
 		t.Fatalf("expected forbidden when group schedules disabled, got %v", err)
+	}
+}
+
+func TestDraftConfirmSubscriptionIDAndTerminalHook(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 22, 16, 0, 0, 0, time.Local)
+	env := newTestEnvWith(t, func(cfg *Config) {
+		cfg.AutoDispatch = false
+		cfg.Now = func() time.Time { return now }
+	})
+	env.setupUsers("alice", "bob")
+	env.registerBackend("b1", model.BackendOnline)
+
+	aliceSub, err := env.ctrl.CreateSubscription(ctx, "alice", SubscriptionInput{
+		Name:       "Alice Draft Sub",
+		SourceKind: SubSourceNativeYAML,
+		Source:     multiNodeYAMLInput().Value,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobSub, err := env.ctrl.CreateSubscription(ctx, "bob", SubscriptionInput{
+		Name:       "Bob Draft Sub",
+		SourceKind: SubSourceNativeYAML,
+		Source:     multiNodeYAMLInput().Value,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	preview, err := env.ctrl.Preview(ctx, "alice", PreviewRequest{
+		Input:    multiNodeYAMLInput(),
+		Backends: []string{"b1"},
+		Items:    []string{engine.ItemTCPPing},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Cross-user subscription_id must be rejected on draft confirmation.
+	if _, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{
+		DraftID:        preview.DraftID,
+		Revision:       preview.Revision,
+		SubscriptionID: bobSub.ID,
+	}); !IsCode(err, CodeForbidden) {
+		t.Fatalf("cross-user subscription_id on draft confirm err=%v, want forbidden", err)
+	}
+
+	// Valid subscription_id is persisted on task and triggers health summary + trends on completion.
+	st, err := env.ctrl.Submit(ctx, "alice", SubmitRequest{
+		DraftID:        preview.DraftID,
+		Revision:       preview.Revision,
+		SubscriptionID: aliceSub.ID,
+	})
+	if err != nil {
+		t.Fatalf("draft confirm with subscription_id failed: %v", err)
+	}
+	rec, err := env.ctrl.store.loadTask(st.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.SubscriptionID != aliceSub.ID {
+		t.Fatalf("draft-confirmed task subscription_id = %q, want %q", rec.SubscriptionID, aliceSub.ID)
+	}
+	_, err = env.ctrl.ApplyReceipt(ctx, Receipt{
+		TaskID:    st.TaskID,
+		BackendID: "b1",
+		Attempt:   1,
+		Final:     true,
+		Measurements: []model.Measurement{
+			{NodeID: rec.Nodes[0].InstanceID, BackendID: "b1", ItemID: engine.ItemTCPPing, Kind: model.MetricLatency, Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 55},
+			{NodeID: rec.Nodes[1].InstanceID, BackendID: "b1", ItemID: engine.ItemTCPPing, Kind: model.MetricLatency, Unit: model.UnitMillisecond, Status: model.StatusSuccess, HasValue: true, Value: 65},
+			{NodeID: rec.Nodes[2].InstanceID, BackendID: "b1", ItemID: engine.ItemTCPPing, Kind: model.MetricLatency, Unit: model.UnitMillisecond, Status: model.StatusTimeout},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	subAfter, err := env.ctrl.GetSubscription(ctx, "alice", aliceSub.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if subAfter.LastTaskID != st.TaskID || subAfter.LastSummary == nil || subAfter.LastSummary.NodesHealthy != 2 || subAfter.LastSummary.MinLatencyMS != 55 {
+		t.Fatalf("subscription summary not updated from draft-confirmed task: %+v", subAfter)
+	}
+	trends, err := env.ctrl.SubscriptionTrends(ctx, "alice", aliceSub.ID, "7d")
+	if err != nil || len(trends.Points) != 1 || trends.Points[0].TaskID != st.TaskID {
+		t.Fatalf("subscription trends not updated from draft-confirmed task: %+v err=%v", trends, err)
+	}
+
+	// Immediate terminal state during confirmWithVersions (legacy=true with 0 nodes) dispatches terminal observation.
+	emptyPrev, err := env.ctrl.Preview(ctx, "alice", PreviewRequest{
+		Input:    multiNodeYAMLInput(),
+		Filter:   model.Filter{Include: []string{"NO-MATCH-ANY-NODE"}},
+		Backends: []string{"b1"},
+		Items:    []string{engine.ItemTCPPing},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stTerm, err := env.ctrl.confirmWithVersions(ctx, "alice", emptyPrev.DraftID, emptyPrev.Revision, true, false, nil, aliceSub.ID)
+	if err != nil {
+		t.Fatalf("legacy empty confirmWithVersions failed: %v", err)
+	}
+	if stTerm.State != model.TaskFailed {
+		t.Fatalf("expected immediate TaskFailed, got %s", stTerm.State)
+	}
+	subAfterTerm, err := env.ctrl.GetSubscription(ctx, "alice", aliceSub.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if subAfterTerm.LastTaskID != stTerm.TaskID {
+		t.Fatalf("immediate terminal draft confirm did not update subscription last_task_id: got %q, want %q", subAfterTerm.LastTaskID, stTerm.TaskID)
+	}
+}
+
+func TestScheduleInheritsRuleParamsAndGovernanceFixes(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 22, 17, 0, 0, 0, time.Local)
+	env := newTestEnvWith(t, func(cfg *Config) {
+		cfg.AutoDispatch = false
+		cfg.Now = func() time.Time { return now }
+	})
+	env.setupUsers("alice")
+	b := env.registerBackend("b1", model.BackendOnline)
+	if _, err := env.ctrl.RegisterBackend(ctx, "root", BackendInput{
+		ID: "b1", Kind: model.BackendLocal, State: model.BackendOnline, Targets: b.Targets, MaxConcurrentNodes: 8,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rule, err := env.ctrl.SaveRule(ctx, "alice", RuleInput{
+		Name:     "Custom Params Rule",
+		Backends: []string{"b1"},
+		Items:    []string{engine.ItemTCPPing},
+		Params: &Params{
+			SortBy:          model.SortDownloadDesc,
+			Concurrency:     6,
+			TimeoutSeconds:  18,
+			DownloadSeconds: 8,
+			BackendMode:     model.BackendModeSerial,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := env.ctrl.CreateSubscription(ctx, "alice", SubscriptionInput{
+		Name:       "Rule Param Sub",
+		SourceKind: SubSourceNativeYAML,
+		Source:     multiNodeYAMLInput().Value,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scInherit, err := env.ctrl.CreateSchedule(ctx, "alice", ScheduleInput{
+		SubscriptionID: sub.ID,
+		Name:           "Rule Inherit Schedule",
+		CronExpr:       "@hourly",
+		RuleID:         rule.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stInherit, err := env.ctrl.RunScheduleNow(ctx, "alice", scInherit.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recInherit, err := env.ctrl.store.loadTask(stInherit.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recInherit.Params.SortBy != model.SortDownloadDesc || recInherit.Params.Concurrency != 6 || recInherit.Params.TimeoutSeconds != 18 || recInherit.Params.DownloadSeconds != 8 || recInherit.Params.BackendMode != model.BackendModeSerial {
+		t.Fatalf("schedule did not inherit rule.Params: got %+v", recInherit.Params)
+	}
+
+	// Explicit schedule Params override rule.Params.
+	overrideParams := Params{TimeoutSeconds: 25, SortBy: model.SortLatencyAsc}
+	scOverride, err := env.ctrl.CreateSchedule(ctx, "alice", ScheduleInput{
+		SubscriptionID: sub.ID,
+		Name:           "Rule Override Schedule",
+		CronExpr:       "@hourly",
+		RuleID:         rule.ID,
+		Params:         &overrideParams,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stOverride, err := env.ctrl.RunScheduleNow(ctx, "alice", scOverride.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recOverride, err := env.ctrl.store.loadTask(stOverride.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recOverride.Params.TimeoutSeconds != 25 || recOverride.Params.SortBy != model.SortLatencyAsc {
+		t.Fatalf("explicit schedule params did not override rule.Params: got %+v", recOverride.Params)
+	}
+
+	// 2. Conditional UPDATE in RunScheduleNow / executeScheduledTick never overwrites an already-terminal last_status with pending.
+	_, err = env.ctrl.ApplyReceipt(ctx, Receipt{
+		TaskID:    stInherit.TaskID,
+		BackendID: "b1",
+		Attempt:   1,
+		Final:     true,
+		Measurements: []model.Measurement{
+			{NodeID: recInherit.Nodes[0].InstanceID, BackendID: "b1", ItemID: engine.ItemTCPPing, Status: model.StatusSuccess, HasValue: true, Value: 20},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.store.db.ExecContext(ctx,
+		`UPDATE schedules SET last_run_at=?, last_task_id=?, last_status=?, updated_at=?
+		 WHERE id=? AND NOT (last_task_id=? AND last_status IN ('completed','partial','failed','canceled'))`,
+		now.UnixNano(), stInherit.TaskID, string(model.TaskPending), now.UnixNano(), scInherit.ID, stInherit.TaskID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	scAfterRace, err := env.ctrl.loadSchedule(ctx, scInherit.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scAfterRace.LastStatus != string(model.TaskCompleted) {
+		t.Fatalf("conditional update overwrote terminal status: got %q, want %q", scAfterRace.LastStatus, model.TaskCompleted)
+	}
+
+	// 3. RunScheduleNow rejects execution when instance-wide schedules_enabled is false.
+	if _, err := env.ctrl.SaveNotificationSettings(ctx, "root", NotificationSettings{
+		SchedulesEnabled:       false,
+		MinCronIntervalMinutes: 15,
+		MaxSchedulesPerUser:    5,
+		MaxSchedulesPerGroup:   5,
+		MaxConsecutiveFailures: 3,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.RunScheduleNow(ctx, "alice", scInherit.ID); !IsCode(err, CodeForbidden) {
+		t.Fatalf("RunScheduleNow when instance schedules disabled err=%v, want forbidden", err)
+	}
+	// Re-enable instance-wide schedules.
+	if _, err := env.ctrl.SaveNotificationSettings(ctx, "root", NotificationSettings{
+		SchedulesEnabled:       true,
+		MinCronIntervalMinutes: 15,
+		MaxSchedulesPerUser:    5,
+		MaxSchedulesPerGroup:   5,
+		MaxConsecutiveFailures: 3,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Group schedule creator kicked while Bot is online must be rejected at admission without consuming quota,
+	//    and RunScheduleNow respects group SchedulesEnabled=false.
+	inGroup := true
+	env.ctrl.SetGroupMemberVerifier(func(ctx context.Context, groupID, telegramID string) (GroupMembership, error) {
+		if telegramID == "930" && inGroup {
+			return GroupMembership{Member: true, Admin: true}, nil
+		}
+		return GroupMembership{Member: false, Admin: false}, nil
+	})
+	if _, err := env.ctrl.AllocateGroup(ctx, "root", GroupAllocation{
+		ID: "-10093", Name: "KickGroup", Enabled: true, Backends: []string{"b1"}, Limits: GroupLimits{Tasks: 10, UploadBytes: -1, DownloadBytes: -1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gSub, err := env.ctrl.CreateSubscription(ctx, "930", SubscriptionInput{
+		GroupID: "-10093", Name: "Kick Sub", SourceKind: SubSourceNativeYAML, Source: multiNodeYAMLInput().Value,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gSched, err := env.ctrl.CreateSchedule(ctx, "930", ScheduleInput{
+		SubscriptionID: gSub.ID,
+		Name:           "Kick Group Sched",
+		CronExpr:       "@hourly",
+		Backends:       []string{"b1"},
+		Items:          []string{engine.ItemTCPPing},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Disable group schedules_enabled -> RunScheduleNow returns 403 Forbidden.
+	disabled := false
+	g, err := env.ctrl.Group(ctx, "-10093")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Policy.SchedulesEnabled = &disabled
+	if _, err := env.ctrl.ConfigureGroup(ctx, "930", "-10093", g.Policy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.RunScheduleNow(ctx, "930", gSched.ID); !IsCode(err, CodeForbidden) {
+		t.Fatalf("RunScheduleNow when group schedules disabled err=%v, want forbidden", err)
+	}
+	// Re-enable group schedules_enabled.
+	enabled := true
+	g.Policy.SchedulesEnabled = &enabled
+	if _, err := env.ctrl.ConfigureGroup(ctx, "930", "-10093", g.Policy); err != nil {
+		t.Fatal(err)
+	}
+
+	// Disable personal schedules so RunDueSchedules below isolates gSched.
+	off := false
+	if _, err := env.ctrl.ToggleSchedule(ctx, "alice", scInherit.ID, &off); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.ToggleSchedule(ctx, "alice", scOverride.ID, &off); err != nil {
+		t.Fatal(err)
+	}
+
+	// Creator removed from group while Bot is online -> scheduled tick must reject admission and consume 0 quota.
+	inGroup = false
+	now = now.Add(2 * time.Hour)
+	triggered, err := env.ctrl.RunDueSchedules(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if triggered != 0 {
+		t.Fatalf("expected 0 triggered when creator kicked from group while Bot online, got %d", triggered)
+	}
+	var groupTasks int
+	if err := env.ctrl.store.db.QueryRow("SELECT count(*) FROM tasks WHERE group_id='-10093'").Scan(&groupTasks); err != nil || groupTasks != 0 {
+		t.Fatalf("expected 0 tasks admitted (no wasted quota) for kicked creator, got %d err=%v", groupTasks, err)
+	}
+	reloadedG, err := env.ctrl.loadSchedule(ctx, gSched.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloadedG.ConsecutiveFailures != 1 || reloadedG.LastStatus != "failed" {
+		t.Fatalf("expected failed tick recorded for kicked creator, got %+v", reloadedG)
 	}
 }
 

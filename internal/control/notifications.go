@@ -881,6 +881,9 @@ func (c *Controller) deliverScheduleNotification(ctx context.Context, sc Schedul
 
 func (c *Controller) resolveScheduleTelegramChat(ctx context.Context, sc Schedule) int64 {
 	if sc.AlertConfig.TelegramChatID != 0 {
+		if err := c.validateScheduleTelegramChatID(ctx, sc.UserID, sc.GroupID, sc.AlertConfig.TelegramChatID); err != nil {
+			return 0
+		}
 		return sc.AlertConfig.TelegramChatID
 	}
 	if sc.GroupID != "" {

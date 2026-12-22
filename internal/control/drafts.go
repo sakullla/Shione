@@ -636,7 +636,7 @@ func (c *Controller) ContinuationDraft(ctx context.Context, actor, continuationI
 
 func (c *Controller) submit(ctx context.Context, actor string, req SubmitRequest, retry string) (model.TaskStatus, error) {
 	if req.DraftID != "" {
-		return c.confirmWithVersions(ctx, actor, req.DraftID, req.Revision, false, req.Ephemeral, req.DiagnosticVersions)
+		return c.confirmWithVersions(ctx, actor, req.DraftID, req.Revision, false, req.Ephemeral, req.DiagnosticVersions, req.SubscriptionID)
 	}
 	return c.submitDirect(ctx, actor, req, retry, true)
 }
@@ -704,24 +704,27 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 		}
 	}
 
-	var (
-		canonicalActor string
-		g              Group
-		err            error
-	)
-	if isScheduledGroupExecution(ctx, req.GroupID) {
+	canonicalActor, g, err := c.scopeActor(ctx, actor, req.GroupID, false)
+	if err != nil && isScheduledGroupExecution(ctx, req.GroupID) && errors.Is(err, ErrMembershipUnavailable) {
 		canonicalActor = actor
 		if validTelegramID(canonicalActor) {
 			if resolved, rErr := c.ResolveTelegram(ctx, canonicalActor); rErr == nil {
 				canonicalActor = resolved
 			}
 		}
-		g, err = c.Group(ctx, req.GroupID)
-		if err == nil && (!g.Enabled || !g.Policy.Enabled) {
-			err = requestError(CodeForbidden, "group is disabled")
+		if persisted, gErr := c.Group(ctx, req.GroupID); gErr == nil {
+			if persisted.Enabled && persisted.Policy.Enabled && (persisted.Policy.SchedulesEnabled == nil || *persisted.Policy.SchedulesEnabled) {
+				g = persisted
+				err = nil
+			} else {
+				err = requestError(CodeForbidden, "group is disabled")
+			}
+		} else {
+			err = gErr
 		}
-	} else {
-		canonicalActor, g, err = c.scopeActor(ctx, actor, req.GroupID, false)
+	}
+	if err == nil && isScheduledGroupExecution(ctx, req.GroupID) && g.Policy.SchedulesEnabled != nil && !*g.Policy.SchedulesEnabled {
+		err = requestError(CodeForbidden, "scheduled inspections are disabled in this scope")
 	}
 	if err != nil {
 		return none, err
@@ -1063,10 +1066,10 @@ func (c *Controller) submitDirectWithNodes(ctx context.Context, actor string, re
 }
 
 func (c *Controller) confirm(ctx context.Context, actor, id string, revision int, legacy bool, ephemeral bool) (model.TaskStatus, error) {
-	return c.confirmWithVersions(ctx, actor, id, revision, legacy, ephemeral, nil)
+	return c.confirmWithVersions(ctx, actor, id, revision, legacy, ephemeral, nil, "")
 }
 
-func (c *Controller) confirmWithVersions(ctx context.Context, actor, id string, revision int, legacy bool, ephemeral bool, versions map[string]string) (model.TaskStatus, error) {
+func (c *Controller) confirmWithVersions(ctx context.Context, actor, id string, revision int, legacy bool, ephemeral bool, versions map[string]string, subscriptionID string) (model.TaskStatus, error) {
 	var none model.TaskStatus
 	if validTelegramID(actor) {
 		var e error
@@ -1091,6 +1094,17 @@ func (c *Controller) confirmWithVersions(ctx context.Context, actor, id string, 
 	}
 	if _, err = c.authorizeBackends(ctx, actor, g, d.Request.Backends); err != nil {
 		return none, err
+	}
+	subscriptionID = strings.TrimSpace(subscriptionID)
+	if subscriptionID != "" {
+		subRow, _, _, _, sErr := c.authorizeSubscription(ctx, actor, subscriptionID, false)
+		if sErr != nil {
+			return none, sErr
+		}
+		if subRow.sub.GroupID != d.Request.GroupID {
+			return none, requestError(CodeForbidden, "subscription belongs to a different space")
+		}
+		subscriptionID = subRow.sub.ID
 	}
 	// Configuration changes serialize with the last capability check and admission.
 	c.configMu.RLock()
@@ -1142,7 +1156,7 @@ func (c *Controller) confirmWithVersions(ctx context.Context, actor, id string, 
 	}
 	now := c.now()
 	taskID := newID("task")
-	rec := &taskRecord{GroupID: p.GroupID, RuleID: d.RuleID, RetryOf: d.RetryOf, Params: p.Params, Nodes: d.Nodes, Resolver: d.Resolver, Input: d.Request.Input, Scripts: frozenScripts(scripts, p.Selection), Task: model.Task{
+	rec := &taskRecord{GroupID: p.GroupID, RuleID: d.RuleID, RetryOf: d.RetryOf, SubscriptionID: subscriptionID, Params: p.Params, Nodes: d.Nodes, Resolver: d.Resolver, Input: d.Request.Input, Scripts: frozenScripts(scripts, p.Selection), Task: model.Task{
 		ID: taskID, UserID: actor, Input: p.Input, Filter: p.Filter, Items: taskSelection.Selected, Backends: p.SelectedBackends, Selection: taskSelection, State: model.TaskPending,
 		CreatedAt: now, UpdatedAt: now, RecognizedNodes: p.Recognized, ValidNodes: p.Valid, FilteredNodes: p.Filtered}}
 	if len(d.Nodes) == 0 {
@@ -1223,16 +1237,25 @@ func (c *Controller) confirmWithVersions(ctx context.Context, actor, id string, 
 		return none, err
 	}
 	isEphemeral := ephemeral || c.RetentionDays(ctx) == 0
+	var terminalSnap *terminalTaskSnapshot
+	if rec.Task.State.Terminal() {
+		terminalSnap = c.buildTerminalTaskSnapshot(rec, nil, isEphemeral)
+	}
 	if isEphemeral {
 		c.markEphemeralPending(taskID)
 		if rec.Task.State.Terminal() {
 			unlock := c.lockTask(taskID)
 			_ = c.finalizeEphemeralLocked(ctx, taskID)
 			unlock()
+			if terminalSnap != nil {
+				c.dispatchTerminalObservation(ctx, terminalSnap)
+			}
 			if entry, ok := c.getEphemeral(taskID); ok {
 				return entry.Status, nil
 			}
 		}
+	} else if terminalSnap != nil {
+		c.dispatchTerminalObservation(ctx, terminalSnap)
 	}
 	if rec.Task.State == model.TaskPending && c.cfg.AutoDispatch {
 		c.enqueueTask(rec)
