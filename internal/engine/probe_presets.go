@@ -5,46 +5,43 @@ import "github.com/tideecho/tideecho/internal/model"
 func boolPtr(v bool) *bool { return &v }
 
 // ProbePresetPacks returns curated, ready-to-use custom HTTP service probe
-// packs modeled after 1-stream/RegionRestrictionCheck across all 13 groups.
-// Every probe carries a globally unique ID and passes model.CustomProbe.Validate.
+// packs including the recommended featured_unlock bundle plus all 13 regional
+// and category groups modeled after 1-stream/RegionRestrictionCheck.
+// Every probe passes model.CustomProbe.Validate; probes reused in
+// featured_unlock share identical definitions with their canonical groups.
 func ProbePresetPacks() []model.ProbePresetPack {
-	return []model.ProbePresetPack{
+	packs := []model.ProbePresetPack{
+		{
+			ID:          "featured_unlock",
+			Name:        "精选高频解锁",
+			NameEN:      "Featured Streaming & AI",
+			Region:      "FEATURED",
+			Recommended: true,
+			Description: "开箱即用的高频流媒体与 AI 解锁精选包：Google Gemini、Perplexity、OpenAI Sora、Amazon Prime Video、Max (HBO Max)、巴哈姆特动画疯、AbemaTV、Steam 区域定价",
+			Probes: []model.CustomProbe{
+				presetGoogleGemini(),
+				presetPerplexity(),
+				presetSora(),
+				presetPrimeVideo(),
+				presetHBOMax(),
+				presetBahamutAnime(),
+				presetAbemaTV(),
+				presetSteamCurrency(),
+			},
+		},
 		{
 			ID:          "global",
 			Name:        "跨国流媒体",
+			NameEN:      "Global Streaming",
 			Region:      "GLOBAL",
-			Description: "Prime Video、HBO Max、DAZN、Hotstar、爱奇艺海外、TVBAnywhere+ 等跨区流媒体与通用服务",
+			Description: "Prime Video、Max (HBO Max)、DAZN、Hotstar、爱奇艺海外、TVBAnywhere+、Steam 区域定价等跨区流媒体与通用服务",
 			Probes: []model.CustomProbe{
-				{
-					ID:           "prime_video",
-					Name:         "Amazon Prime Video",
-					Description:  "探测 Prime Video 首页地区标识 currentTerritory",
-					Enabled:      true,
-					Order:        10,
-					URL:          "https://www.primevideo.com/",
-					Method:       "GET",
-					Full:         model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `"currentTerritory"\s*:\s*"[A-Z]{2}"`},
-					Restricted:   model.ProbeMatch{BodyRegex: `(?i)not available in your location|vpn or proxy`},
-					RegionRegex:  `"currentTerritory"\s*:\s*"([A-Z]{2})"`,
-					RegionSource: "body",
-				},
-				{
-					ID:           "hbo_max",
-					Name:         "HBO Max",
-					Description:  "探测 HBO Max 首页地区路由与可用区域",
-					Enabled:      true,
-					Order:        20,
-					URL:          "https://www.hbomax.com/",
-					Method:       "GET",
-					Restricted:   model.ProbeMatch{BodyRegex: `(?i)not available in your region|geo-?blocked`},
-					RestrictedURLRegex: `(?i)geo-availability|unavailable`,
-					Full:         model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `(?i)"url":"/[a-z]{2}/[a-z]{2}"|hbomax`},
-					RegionRegex:  `(?i)/([a-z]{2})/[a-z]{2}`,
-					RegionSource: "url",
-				},
+				presetPrimeVideo(),
+				presetHBOMax(),
 				{
 					ID:           "dazn",
 					Name:         "DAZN",
+					NameEN:       "DAZN",
 					Description:  "调用 DAZN Startup API 检测 Region.isAllowed 与地区",
 					Enabled:      true,
 					Order:        30,
@@ -60,6 +57,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 				{
 					ID:           "hotstar",
 					Name:         "Hotstar",
+					NameEN:       "Hotstar",
 					Description:  "探测 Hotstar API 区域放行与 475 限制码",
 					Enabled:      true,
 					Order:        40,
@@ -71,6 +69,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 				{
 					ID:              "iqiyi_intl",
 					Name:            "爱奇艺海外 (iQIYI)",
+					NameEN:          "iQIYI Intl",
 					Description:     "读取 iQIYI 响应头 mod 与 x-custom-client-ip 判定海外可用地区",
 					Enabled:         true,
 					Order:           50,
@@ -87,6 +86,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 				{
 					ID:           "tvb_anywhere",
 					Name:         "TVBAnywhere+",
+					NameEN:       "TVBAnywhere+",
 					Description:  "调用 TVBAnywhere+ GeoIP 接口判断 allow_in_this_country 与国家代码",
 					Enabled:      true,
 					Order:        60,
@@ -99,22 +99,11 @@ func ProbePresetPacks() []model.ProbePresetPack {
 					RegionRegex:  `"country"\s*:\s*"([A-Z]{2})"`,
 					RegionSource: "body",
 				},
-				{
-					ID:           "steam_currency",
-					Name:         "Steam 商店货币",
-					Description:  "读取 Steam 商店页面 priceCurrency 判断商店定价区域",
-					Enabled:      true,
-					Order:        70,
-					URL:          "https://store.steampowered.com/app/761830",
-					Method:       "GET",
-					Full:         model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `"priceCurrency"\s*:\s*"[A-Z]{3}"`},
-					Restricted:   model.ProbeMatch{StatusCodes: []int{403, 451}},
-					RegionRegex:  `"priceCurrency"\s*:\s*"([A-Z]{3})"`,
-					RegionSource: "body",
-				},
+				presetSteamCurrency(),
 				{
 					ID:          "wikipedia_edit",
 					Name:        "Wikipedia 可编辑性",
+					NameEN:      "Wikipedia Edit",
 					Description: "检查当前出口 IP 是否被 Wikipedia 开放代理策略禁止编辑",
 					Enabled:     true,
 					Order:       80,
@@ -128,39 +117,17 @@ func ProbePresetPacks() []model.ProbePresetPack {
 		{
 			ID:          "ai",
 			Name:        "AI 平台",
+			NameEN:      "AI Platforms",
 			Region:      "AI",
-			Description: "Sora、Google Gemini、Perplexity 等 AI 服务地区与可用性探测",
+			Description: "OpenAI Sora、Google Gemini、Perplexity AI、Claude Web、Copilot 等 AI 服务地区与可用性探测",
 			Probes: []model.CustomProbe{
-				{
-					ID:              "sora",
-					Name:            "OpenAI Sora",
-					Description:     "探测 sora.com 重定向与地区限制状态",
-					Enabled:         true,
-					Order:           10,
-					URL:             "https://sora.com/",
-					Method:          "HEAD",
-					FollowRedirects: boolPtr(false),
-					Restricted:      model.ProbeMatch{StatusCodes: []int{403, 451}},
-					Full:            model.ProbeMatch{StatusCodes: []int{200, 301, 302, 307, 308}, HeaderRegex: `(?i)Location:`},
-				},
-				{
-					ID:           "google_gemini",
-					Name:         "Google Gemini",
-					Description:  "调用 Gemini batchexecute 接口读取服务可用地区",
-					Enabled:      true,
-					Order:        20,
-					URL:          "https://gemini.google.com/_/BardChatUi/data/batchexecute",
-					Method:       "POST",
-					Headers:      map[string]string{"Content-Type": "application/x-www-form-urlencoded;charset=UTF-8", "Accept-Language": "en-US"},
-					Body:         `f.req=[[["K4WWud","[[0],[\"en-US\"]]",null,"generic"]]]`,
-					Restricted:   model.ProbeMatch{BodyRegex: `(?i)unsupported|not available in your country`},
-					Full:         model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `K4WWud`},
-					RegionRegex:  `\[\[\\"([^"\\]{2,64})\\",\\"`,
-					RegionSource: "body",
-				},
+				presetSora(),
+				presetGoogleGemini(),
+				presetPerplexity(),
 				{
 					ID:           "google_location",
 					Name:         "Google 地区归属",
+					NameEN:       "Google Location",
 					Description:  "通过 Gemini/Google batchexecute 读取 Google 识别的出口区域",
 					Enabled:      true,
 					Order:        30,
@@ -176,6 +143,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 				{
 					ID:                 "claude_web",
 					Name:               "Claude Web (直测)",
+					NameEN:             "Claude Web",
 					Description:        "通过 claude.ai/cdn-cgi/trace 检查 Claude 出口地区与政策限制",
 					Enabled:            true,
 					Order:              40,
@@ -190,6 +158,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 				{
 					ID:                 "copilot_chat",
 					Name:               "Copilot 会话接口",
+					NameEN:             "Copilot Chat",
 					Description:        "探测 Microsoft Copilot 会话接口可用性",
 					Enabled:            true,
 					Order:              50,
@@ -204,12 +173,14 @@ func ProbePresetPacks() []model.ProbePresetPack {
 		{
 			ID:          "hk",
 			Name:        "香港地区",
+			NameEN:      "Hong Kong",
 			Region:      "HK",
 			Description: "MyTVSuper、Now E、ViuTV、HOY TV、哔哩哔哩港澳台等香港流媒体",
 			Probes: []model.CustomProbe{
 				{
 					ID:          "mytvsuper",
 					Name:        "MyTVSuper",
+					NameEN:      "MyTVSuper",
 					Description: "检查 MyTVSuper 会话接口 region=1",
 					Enabled:     true,
 					Order:       10,
@@ -221,6 +192,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 				{
 					ID:          "nowe",
 					Name:        "Now E",
+					NameEN:      "Now E",
 					Description: "调用 Now E VOD 接口检查 responseCode",
 					Enabled:     true,
 					Order:       20,
@@ -234,6 +206,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 				{
 					ID:          "viutv",
 					Name:        "ViuTV",
+					NameEN:      "ViuTV",
 					Description: "调用 ViuTV 直播流接口检查 SUCCESS / GEO_CHECK_FAIL",
 					Enabled:     true,
 					Order:       30,
@@ -247,6 +220,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 				{
 					ID:          "hoytv",
 					Name:        "HOY TV",
+					NameEN:      "HOY TV",
 					Description: "检查 HOY TV 直播流 200 放行 / 403 地区拒绝",
 					Enabled:     true,
 					Order:       40,
@@ -258,6 +232,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 				{
 					ID:          "bilibili_hkmctw",
 					Name:        "Bilibili 港澳台",
+					NameEN:      "Bilibili HK/MO/TW",
 					Description: "调用 Bilibili PGC 港澳台番剧接口检查 code=0 / -10403",
 					Enabled:     true,
 					Order:       50,
@@ -271,20 +246,11 @@ func ProbePresetPacks() []model.ProbePresetPack {
 		{
 			ID:          "tw",
 			Name:        "台湾地区",
+			NameEN:      "Taiwan",
 			Region:      "TW",
 			Description: "巴哈姆特动画疯、KKTV、LiTV、LineTV TW、Hami Video、CatchPlay+、MyVideo、Friday Video、ofiii、Bilibili 台湾",
 			Probes: []model.CustomProbe{
-				{
-					ID:          "bahamut_anime",
-					Name:        "巴哈姆特动画疯",
-					Description: "探测巴哈姆特动画疯播放令牌接口 animeSn 可用性",
-					Enabled:     true,
-					Order:       10,
-					URL:         "https://ani.gamer.com.tw/ajax/token.php?adID=89422&sn=38832&device=shioneprobe",
-					Method:      "GET",
-					Restricted:  model.ProbeMatch{BodyRegex: `(?i)error|無法觀看|地區限制`},
-					Full:        model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `"animeSn"`},
-				},
+				presetBahamutAnime(),
 				{
 					ID:           "kktv",
 					Name:         "KKTV",
@@ -372,6 +338,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 				{
 					ID:          "ofiii",
 					Name:        "ofiii 欧飞",
+					NameEN:      "ofiii",
 					Description: "调用 ofiii CDI 流地址接口检查 200 放行",
 					Enabled:     true,
 					Order:       90,
@@ -383,6 +350,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 				{
 					ID:          "bilibili_tw",
 					Name:        "Bilibili 台湾仅限",
+					NameEN:      "Bilibili TW",
 					Description: "调用 Bilibili PGC 台湾番剧接口检查 code=0 / -10403",
 					Enabled:     true,
 					Order:       100,
@@ -396,25 +364,11 @@ func ProbePresetPacks() []model.ProbePresetPack {
 		{
 			ID:          "jp",
 			Name:        "日本地区",
+			NameEN:      "Japan",
 			Region:      "JP",
 			Description: "AbemaTV、DMM TV、Niconico、U-NEXT、Hulu JP、TVer、WOWOW、FOD、Radiko 与日服游戏",
 			Probes: []model.CustomProbe{
-				{
-					ID:           "abema_tv",
-					Name:         "AbemaTV",
-					Description:  "调用 Abema IP 检测接口区分日本完整解锁与仅海外内容",
-					Enabled:      true,
-					Order:        10,
-					URL:          "https://api.abema.io/v1/ip/check?device=android",
-					Method:       "GET",
-					Headers:      map[string]string{"User-Agent": "Dalvik/2.1.0 (Linux; U; Android 10; Pixel 4)"},
-					Full:         model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `"isoCountryCode"\s*:\s*"JP"`},
-					Partial:      model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `"isoCountryCode"\s*:\s*"[A-Z]{2}"`},
-					PartialLabel: "仅海外",
-					Restricted:   model.ProbeMatch{StatusCodes: []int{403}},
-					RegionRegex:  `"isoCountryCode"\s*:\s*"([A-Z]{2})"`,
-					RegionSource: "body",
-				},
+				presetAbemaTV(),
 				{
 					ID:          "dmm_tv",
 					Name:        "DMM TV",
@@ -491,6 +445,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 				{
 					ID:          "fod_jp",
 					Name:        "FOD (富士电视)",
+					NameEN:      "FOD (JP)",
 					Description: "请求 FOD GeoXML 检查 true/false",
 					Enabled:     true,
 					Order:       80,
@@ -502,6 +457,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 				{
 					ID:           "radiko",
 					Name:         "Radiko",
+					NameEN:       "Radiko",
 					Description:  "请求 Radiko 区域接口识别 JAPAN 与 OUT",
 					Enabled:      true,
 					Order:        90,
@@ -515,6 +471,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 				{
 					ID:          "uma_jp",
 					Name:        "赛马娘日服 (Uma Musume)",
+					NameEN:      "Uma Musume (JP)",
 					Description: "检查 Cygames 日服 API 状态码 404 放行 / 403 锁区",
 					Enabled:     true,
 					Order:       100,
@@ -527,6 +484,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 				{
 					ID:          "pcr_jp",
 					Name:        "公主连结日服 (PCR JP)",
+					NameEN:      "Princess Connect (JP)",
 					Description: "检查 Priconne 日服 API 状态码 404 放行 / 403 锁区",
 					Enabled:     true,
 					Order:       110,
@@ -541,6 +499,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 		{
 			ID:          "kr",
 			Name:        "韩国地区",
+			NameEN:      "South Korea",
 			Region:      "KR",
 			Description: "Wavve、Tving、Coupang Play、AfreecaTV 等韩国流媒体",
 			Probes: []model.CustomProbe{
@@ -594,6 +553,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 		{
 			ID:          "na",
 			Name:        "北美地区",
+			NameEN:      "North America",
 			Region:      "NA",
 			Description: "Hulu US、Paramount+、Peacock TV、Crunchyroll、Tubi TV、Pluto TV、FOX、Starz、NFL+、CBC Gem、Crave 等北美服务",
 			Probes: []model.CustomProbe{
@@ -748,6 +708,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 		{
 			ID:          "eu",
 			Name:        "欧洲地区",
+			NameEN:      "Europe",
 			Region:      "EU",
 			Description: "BBC iPlayer、Channel 4、ITV Hub、BritBox、Canal+、France.tv、ZDF、RaiPlay、Rakuten TV、SkyShowtime 等欧洲流媒体",
 			Probes: []model.CustomProbe{
@@ -872,12 +833,14 @@ func ProbePresetPacks() []model.ProbePresetPack {
 		{
 			ID:          "sea",
 			Name:        "东南亚地区",
+			NameEN:      "Southeast Asia",
 			Region:      "SEA",
 			Description: "B-Global 东南亚/泰/印/越、meWATCH、AIS Play、Vidio、TrueID、Sooka 等东南亚流媒体",
 			Probes: []model.CustomProbe{
 				{
 					ID:          "bglobal_sea",
 					Name:        "B-Global 东南亚",
+					NameEN:      "B-Global SEA",
 					Description: "调用 Bilibili 国际版东南亚番剧接口检查 code=0",
 					Enabled:     true,
 					Order:       10,
@@ -889,6 +852,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 				{
 					ID:          "bglobal_th",
 					Name:        "B-Global 泰国",
+					NameEN:      "B-Global TH",
 					Description: "调用 Bilibili 国际版泰国番剧接口检查 code=0",
 					Enabled:     true,
 					Order:       20,
@@ -900,6 +864,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 				{
 					ID:          "bglobal_id",
 					Name:        "B-Global 印尼",
+					NameEN:      "B-Global ID",
 					Description: "调用 Bilibili 国际版印尼番剧接口检查 code=0",
 					Enabled:     true,
 					Order:       30,
@@ -911,6 +876,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 				{
 					ID:          "bglobal_vn",
 					Name:        "B-Global 越南",
+					NameEN:      "B-Global VN",
 					Description: "调用 Bilibili 国际版越南番剧接口检查 code=0",
 					Enabled:     true,
 					Order:       40,
@@ -973,6 +939,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 		{
 			ID:          "oa",
 			Name:        "大洋洲地区",
+			NameEN:      "Oceania",
 			Region:      "OA",
 			Description: "Stan、Binge、7plus、Optus Sports、Kayo Sports 等澳新流媒体",
 			Probes: []model.CustomProbe{
@@ -1036,6 +1003,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 		{
 			ID:          "sa",
 			Name:        "南美地区",
+			NameEN:      "South America",
 			Region:      "SA",
 			Description: "DirecTV GO 等南美流媒体服务",
 			Probes: []model.CustomProbe{
@@ -1057,6 +1025,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 		{
 			ID:          "af",
 			Name:        "非洲地区",
+			NameEN:      "Africa",
 			Region:      "AF",
 			Description: "DStv、Showmax 等非洲流媒体服务",
 			Probes: []model.CustomProbe{
@@ -1088,6 +1057,7 @@ func ProbePresetPacks() []model.ProbePresetPack {
 		{
 			ID:          "sport",
 			Name:        "体育赛事",
+			NameEN:      "Sports",
 			Region:      "SPORT",
 			Description: "ESPN+、NBA TV、Fubo TV、beIN Sports Connect、Eurosport 等体育直播平台",
 			Probes: []model.CustomProbe{
@@ -1155,5 +1125,211 @@ func ProbePresetPacks() []model.ProbePresetPack {
 				},
 			},
 		},
+	}
+	for i := range packs {
+		for j := range packs[i].Probes {
+			if packs[i].Probes[j].Group == "" && packs[i].ID != "featured_unlock" {
+				packs[i].Probes[j].Group = packs[i].ID
+			}
+			if packs[i].Probes[j].NameEN == "" {
+				packs[i].Probes[j].NameEN = packs[i].Probes[j].Name
+			}
+		}
+	}
+	return packs
+}
+
+func presetPrimeVideo() model.CustomProbe {
+	return model.CustomProbe{
+		ID:          "prime_video",
+		Name:        "Amazon Prime Video",
+		NameEN:      "Amazon Prime Video",
+		Group:       "global",
+		Description: "携带浏览器请求头探测 Prime Video 首页地区标识 currentTerritory 并识别代理/地区拦截",
+		Enabled:     true,
+		Order:       10,
+		URL:         "https://www.primevideo.com/",
+		Method:      "GET",
+		Headers: map[string]string{
+			"Accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+			"Accept-Language":           "en-US,en;q=0.9",
+			"Upgrade-Insecure-Requests": "1",
+		},
+		Restricted:         model.ProbeMatch{BodyRegex: `(?i)not available in your (?:location|country|region)|vpn or proxy|unblocker or proxy|service area restriction|"isLocationBlocked"\s*:\s*true|geo[-_]?blocked`},
+		RestrictedURLRegex: `(?i)geo[-_]?block|not[-_]?available|region[-_]?unavailable`,
+		Full:               model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `(?i)"currentTerritory"\s*:\s*"[A-Z]{2}"|"territory"\s*:\s*"[A-Z]{2}"`},
+		RegionRegex:        `(?i)"(?:currentTerritory|territory)"\s*:\s*"([A-Z]{2})"`,
+		RegionSource:       "body",
+	}
+}
+
+func presetHBOMax() model.CustomProbe {
+	return model.CustomProbe{
+		ID:          "hbo_max",
+		Name:        "Max (HBO Max)",
+		NameEN:      "Max (HBO Max)",
+		Group:       "global",
+		Description: "探测 Max (max.com / hbomax.com) 首页地区路由与可用区域",
+		Enabled:     true,
+		Order:       20,
+		URL:         "https://www.max.com/",
+		Method:      "GET",
+		Headers: map[string]string{
+			"Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+			"Accept-Language": "en-US,en;q=0.9",
+		},
+		Restricted:         model.ProbeMatch{BodyRegex: `(?i)not available in your (?:region|country|location)|geo-?blocked|max isn'?t available in your region|coming soon to your region`},
+		RestrictedURLRegex: `(?i)geo-availability|unavailable|not-available`,
+		Full:               model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `(?i)"url"\s*:\s*"/[a-z]{2}/[a-z]{2}"|hbomax|max\.com|"countryCode"\s*:\s*"[A-Z]{2}"`},
+		RegionRegex:        `(?i)/([a-z]{2})/[a-z]{2}`,
+		RegionSource:       "url",
+	}
+}
+
+func presetSteamCurrency() model.CustomProbe {
+	return model.CustomProbe{
+		ID:          "steam_currency",
+		Name:        "Steam 区域定价",
+		NameEN:      "Steam Store Currency",
+		Group:       "global",
+		Description: "读取 Steam 商店页面 priceCurrency 货币代码并识别定价区域与商店限制",
+		Enabled:     true,
+		Order:       70,
+		URL:         "https://store.steampowered.com/app/761830",
+		Method:      "GET",
+		Headers: map[string]string{
+			"Accept-Language": "en-US,en;q=0.9",
+			"Cookie":          "birthtime=568022401; lastagecheckage=1-January-1988; wants_mature_content=1",
+		},
+		Full:         model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `(?i)"priceCurrency"\s*:\s*"[A-Z]{3}"|itemprop="priceCurrency"\s+content="[A-Z]{3}"`},
+		Restricted:   model.ProbeMatch{StatusCodes: []int{403, 451}},
+		RegionRegex:  `(?i)(?:"priceCurrency"\s*:\s*"([A-Z]{3})"|itemprop="priceCurrency"\s+content="([A-Z]{3})")`,
+		RegionSource: "body",
+	}
+}
+
+func presetSora() model.CustomProbe {
+	return model.CustomProbe{
+		ID:          "sora",
+		Name:        "OpenAI Sora",
+		NameEN:      "OpenAI Sora",
+		Group:       "ai",
+		Description: "经 GET 探测 sora.com 跳转目标与页面内容，准确识别地区限制、不可用跳转与正常服务放行",
+		Enabled:     true,
+		Order:       10,
+		URL:         "https://sora.com/",
+		Method:      "GET",
+		Headers: map[string]string{
+			"Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+			"Accept-Language": "en-US,en;q=0.9",
+		},
+		Restricted: model.ProbeMatch{
+			BodyRegex: `(?i)unsupported_country_region_territory|sora is not available|not available in your (?:country|region|location)|country_not_supported`,
+		},
+		RestrictedURLRegex: `(?i)unsupported|not[-_]?available|unavailable|geo[-_]?block`,
+		Full: model.ProbeMatch{
+			StatusCodes: []int{200},
+			BodyRegex:   `(?i)sora|openai|chatgpt`,
+			URLRegex:    `(?i)^https://(?:sora\.chatgpt\.com|sora\.com|auth\.openai\.com|chatgpt\.com)(?:/|$)`,
+		},
+	}
+}
+
+func presetGoogleGemini() model.CustomProbe {
+	return model.CustomProbe{
+		ID:          "google_gemini",
+		Name:        "Google Gemini",
+		NameEN:      "Google Gemini",
+		Group:       "ai",
+		Description: "调用 Gemini batchexecute 接口识别出口地区并过滤受限地区与不可用提示",
+		Enabled:     true,
+		Order:       20,
+		URL:         "https://gemini.google.com/_/BardChatUi/data/batchexecute",
+		Method:      "POST",
+		Headers: map[string]string{
+			"Content-Type":    "application/x-www-form-urlencoded;charset=UTF-8",
+			"Accept-Language": "en-US,en;q=0.9",
+			"Origin":          "https://gemini.google.com",
+			"Referer":         "https://gemini.google.com/",
+		},
+		Body: `f.req=[[["K4WWud","[[0],[\"en-US\"]]",null,"generic"]]]`,
+		Restricted: model.ProbeMatch{
+			BodyRegex: `(?i)unsupported|not available in your (?:country|region|location)|region[_ ]?not[_ ]?supported|\[\[\\"(?:[^"\\]*,\s*)?(?:Hong Kong|Hong Kong SAR|China|Macau|Macao|Russia|Russian Federation|Belarus|North Korea|Iran|Syria|Cuba|香港|中国|澳门|俄罗斯)\\",\\"`,
+		},
+		RestrictedURLRegex: `(?i)unsupported|not[-_]?available|geo[-_]?block`,
+		Full:               model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `K4WWud`},
+		RegionRegex:        `\[\[\\"([^"\\]{2,64})\\",\\"`,
+		RegionSource:       "body",
+	}
+}
+
+func presetPerplexity() model.CustomProbe {
+	return model.CustomProbe{
+		ID:          "perplexity",
+		Name:        "Perplexity AI",
+		NameEN:      "Perplexity AI",
+		Group:       "ai",
+		Description: "通过 Perplexity AI 边缘接口识别出口地区与政策限制状态",
+		Enabled:     true,
+		Order:       25,
+		URL:         "https://www.perplexity.ai/cdn-cgi/trace",
+		Method:      "GET",
+		Headers: map[string]string{
+			"Accept-Language": "en-US,en;q=0.9",
+		},
+		Restricted: model.ProbeMatch{
+			BodyRegex: `(?mi)^loc=(?:CN|HK|MO|RU|BY|KP|IR|SY|CU)$|not available in your (?:country|region|location)|perplexity is not available|geo[-_]?block`,
+		},
+		RestrictedURLRegex: `(?i)unavailable|not[-_]?available|blocked`,
+		Full:               model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `(?mi)^loc=[A-Z]{2}$|perplexity`},
+		RegionRegex:        `(?m)^loc=([A-Z]{2})$`,
+		RegionSource:       "body",
+	}
+}
+
+func presetBahamutAnime() model.CustomProbe {
+	return model.CustomProbe{
+		ID:          "bahamut_anime",
+		Name:        "巴哈姆特动画疯",
+		NameEN:      "Bahamut Anime",
+		Group:       "tw",
+		Description: "探测巴哈姆特动画疯播放令牌接口 animeSn 可用性并标注 TW 地区标识",
+		Enabled:     true,
+		Order:       10,
+		URL:         "https://ani.gamer.com.tw/ajax/token.php?adID=89422&sn=38832&device=shioneprobe",
+		Method:      "GET",
+		Headers: map[string]string{
+			"Referer": "https://ani.gamer.com.tw/",
+			"Origin":  "https://ani.gamer.com.tw",
+			"Accept":  "application/json, text/plain, */*",
+		},
+		Restricted:   model.ProbeMatch{BodyRegex: `(?i)"error"|無法觀看|地區限制|僅限台灣|not available|geo[-_]?block`},
+		Full:         model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `"animeSn"\s*:`},
+		RegionRegex:  `(?i)ani\.gamer\.com\.(tw)/`,
+		RegionSource: "url",
+	}
+}
+
+func presetAbemaTV() model.CustomProbe {
+	return model.CustomProbe{
+		ID:          "abema_tv",
+		Name:        "AbemaTV",
+		NameEN:      "AbemaTV",
+		Group:       "jp",
+		Description: "调用 Abema IP 检测接口区分日本完整解锁、仅海外内容与地区拒绝",
+		Enabled:     true,
+		Order:       10,
+		URL:         "https://api.abema.io/v1/ip/check?device=android",
+		Method:      "GET",
+		Headers: map[string]string{
+			"User-Agent": "Dalvik/2.1.0 (Linux; U; Android 10; Pixel 4)",
+			"Accept":     "application/json",
+		},
+		Full:         model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `"isoCountryCode"\s*:\s*"JP"`},
+		Partial:      model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `"isoCountryCode"\s*:\s*"[A-Z]{2}"`},
+		PartialLabel: "仅海外",
+		Restricted:   model.ProbeMatch{StatusCodes: []int{403, 451}},
+		RegionRegex:  `"isoCountryCode"\s*:\s*"([A-Z]{2})"`,
+		RegionSource: "body",
 	}
 }

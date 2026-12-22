@@ -6,6 +6,7 @@ package model
 type TestItem struct {
 	ID          string     `json:"id"`
 	Label       string     `json:"label"`
+	LabelEN     string     `json:"label_en,omitempty"`
 	Description string     `json:"description,omitempty"`
 	Kind        MetricKind `json:"kind"`
 	Unit        Unit       `json:"unit"`
@@ -14,6 +15,8 @@ type TestItem struct {
 	Version string `json:"version,omitempty"`
 	// Category is the R2 category: connectivity, bandwidth, topology or service.
 	Category string `json:"category,omitempty"`
+	// Group optionally categorizes service unlock items (e.g. "ai", "global", "tw", "jp").
+	Group string `json:"group,omitempty"`
 	// ScriptID is set when the item is implemented by a detection script.
 	ScriptID string `json:"script_id,omitempty"`
 	// Enabled reflects the administrator switch at submission time.

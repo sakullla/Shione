@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -189,31 +190,50 @@ func TestCustomProbeCatalogAndExecutionPriority(t *testing.T) {
 
 func TestProbePresetPacksValidateAll13Groups(t *testing.T) {
 	packs := ProbePresetPacks()
-	wantGroups := []string{"global", "ai", "hk", "tw", "jp", "kr", "na", "eu", "sea", "oa", "sa", "af", "sport"}
+	wantGroups := []string{"featured_unlock", "global", "ai", "hk", "tw", "jp", "kr", "na", "eu", "sea", "oa", "sa", "af", "sport"}
 	if len(packs) != len(wantGroups) {
 		t.Fatalf("pack count = %d, want %d", len(packs), len(wantGroups))
 	}
 	packByID := map[string]model.ProbePresetPack{}
-	var allProbes []model.CustomProbe
+	canonicalByID := map[string]model.CustomProbe{}
+	var canonicalProbes []model.CustomProbe
 	for _, pack := range packs {
-		if pack.ID == "" || pack.Name == "" || len(pack.Probes) == 0 {
+		if pack.ID == "" || pack.Name == "" || pack.NameEN == "" || len(pack.Probes) == 0 {
 			t.Fatalf("incomplete pack: %+v", pack)
 		}
 		if _, dup := packByID[pack.ID]; dup {
 			t.Fatalf("duplicate pack ID %q", pack.ID)
 		}
+		if err := model.ValidateCustomProbes(pack.Probes); err != nil {
+			t.Fatalf("pack %q failed validation: %v", pack.ID, err)
+		}
 		packByID[pack.ID] = pack
-		allProbes = append(allProbes, pack.Probes...)
+		if pack.ID != "featured_unlock" {
+			for _, p := range pack.Probes {
+				canonicalByID[p.ID] = p.Normalized()
+				canonicalProbes = append(canonicalProbes, p)
+			}
+		}
 	}
 	for _, groupID := range wantGroups {
 		if _, ok := packByID[groupID]; !ok {
 			t.Fatalf("missing RegionRestrictionCheck preset group %q", groupID)
 		}
 	}
-	if err := model.ValidateCustomProbes(allProbes); err != nil {
-		t.Fatalf("preset probes failed validation: %v", err)
+	if err := model.ValidateCustomProbes(canonicalProbes); err != nil {
+		t.Fatalf("canonical preset probes failed validation: %v", err)
 	}
-	t.Logf("validated %d preset packs with %d unique custom probes", len(packs), len(allProbes))
+	// Every probe in featured_unlock must match its canonical group definition identically.
+	for _, p := range packByID["featured_unlock"].Probes {
+		canon, ok := canonicalByID[p.ID]
+		if !ok {
+			t.Fatalf("featured_unlock probe %q missing from canonical groups", p.ID)
+		}
+		if !reflect.DeepEqual(p.Normalized(), canon) {
+			t.Fatalf("featured_unlock probe %q diverges from canonical group definition", p.ID)
+		}
+	}
+	t.Logf("validated %d preset packs with %d unique custom probes", len(packs), len(canonicalProbes))
 }
 
 func TestProbePresetPacksEvaluationBranches(t *testing.T) {

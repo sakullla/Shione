@@ -89,17 +89,55 @@ const (
 	PurposeService   targetPurpose = "service"
 )
 
+// nativeItemMeta supplies optional English labels and service groups for the
+// stable built-in catalog items without changing their IDs or Chinese labels.
+var nativeItemMeta = map[string]struct {
+	labelEN string
+	group   string
+}{
+	ItemKernel:         {labelEN: "Kernel"},
+	ItemTCPPing:        {labelEN: "TCP Latency"},
+	ItemHTTP:           {labelEN: "HTTP Latency"},
+	ItemPacketLoss:     {labelEN: "Packet Loss"},
+	ItemDownload:       {labelEN: "Download"},
+	ItemUpload:         {labelEN: "Upload"},
+	ItemExitV4:         {labelEN: "IPv4 Exit"},
+	ItemExitV6:         {labelEN: "IPv6 Exit"},
+	ItemNodeEntry:      {labelEN: "Entry / ASN"},
+	ItemEntryIP:        {labelEN: "Backend IP"},
+	ItemExitIP:         {labelEN: "Exit IP"},
+	ItemUDP:            {labelEN: "UDP Type"},
+	ItemDNSRegion:      {labelEN: "DNS Region"},
+	ItemIPRisk:         {labelEN: "IP Risk"},
+	ItemSpeedHijack:    {labelEN: "Speed Hijack"},
+	ItemSSH22:          {labelEN: "SSH Port 22"},
+	ItemSpeedTLSVerify: {labelEN: "Speed TLS"},
+	ServiceYouTube:     {labelEN: "YouTube", group: "global"},
+	ServiceDisney:      {labelEN: "Disney+", group: "global"},
+	ServiceChatGPT:     {labelEN: "ChatGPT", group: "ai"},
+	ServiceOpenAI:      {labelEN: "OpenAI", group: "ai"},
+	ServiceNetflix:     {labelEN: "Netflix", group: "global"},
+	ServiceTikTok:      {labelEN: "TikTok", group: "global"},
+	ServiceWiki:        {labelEN: "Wikipedia", group: "global"},
+	ServiceClaude:      {labelEN: "Claude", group: "ai"},
+	ServiceBilibili:    {labelEN: "Bilibili", group: "asia"},
+	ServiceCopilot:     {labelEN: "Copilot", group: "ai"},
+	ServiceSpotify:     {labelEN: "Spotify", group: "global"},
+	ServiceViu:         {labelEN: "Viu", group: "asia"},
+}
+
 func native(itemID, label string, kind model.MetricKind, unit model.Unit, dir model.Direction, category, description string) ItemSpec {
+	meta := nativeItemMeta[itemID]
 	return ItemSpec{TestItem: model.TestItem{
-		ID: itemID, Label: label, Kind: kind, Unit: unit, Direction: dir,
-		Version: Version, Category: category, Description: description,
+		ID: itemID, Label: label, LabelEN: meta.labelEN, Kind: kind, Unit: unit, Direction: dir,
+		Version: Version, Category: category, Group: meta.group, Description: description,
 		Enabled: true,
 	}}
 }
 
 // nativeSpecs returns the built-in R2 catalog in display order.
 func nativeSpecs() []ItemSpec {
-	return append([]ItemSpec{
+	specs := append([]ItemSpec{
 		native(ItemKernel, "内核版本", model.MetricTopology, model.UnitText, model.DirectionNone, CategoryConnectivity,
 			"报告后端编译使用的 Mihomo 内核版本（模块名、内核版本号、模块版本）；本机信息，成功即测得"),
 		native(ItemTCPPing, "TCP 延迟", model.MetricLatency, model.UnitMillisecond, model.DirectionRoundTrip, CategoryConnectivity,
@@ -132,6 +170,7 @@ func nativeSpecs() []ItemSpec {
 		native(ItemSpeedTLSVerify, "测速 TLS 证书", model.MetricTopology, model.UnitText, model.DirectionNone, CategoryTopology,
 			"经节点对测速目标 TLS 握手并校验证书链与主机名；标准校验通过记可用；校验或握手失败且该目标为 http 端点时记可用（不经 TLS 传输），否则记受限"),
 	}, serviceSpecs()...)
+	return specs
 }
 
 // StaticSpecs returns every native spec without applying target

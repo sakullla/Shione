@@ -411,8 +411,8 @@ func TestCustomProbesCRUDPresetsOnlineTestAndAgentHotSync(t *testing.T) {
 	if err := json.Unmarshal(body, &listResp); err != nil {
 		t.Fatal(err)
 	}
-	if len(listResp.Packs) != 13 {
-		t.Fatalf("probe preset packs = %d, want 13", len(listResp.Packs))
+	if len(listResp.Packs) != 14 {
+		t.Fatalf("probe preset packs = %d, want 14", len(listResp.Packs))
 	}
 
 	// Invalid probe rejected strictly.
@@ -790,7 +790,7 @@ func TestSetupStatusAndCompleteSetupWithProbePresets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !st.NeedsSetup || len(st.ProbePresetPacks) != 13 {
+	if !st.NeedsSetup || len(st.ProbePresetPacks) != 14 {
 		t.Fatalf("SetupStatusInfo = needs:%v packs:%d", st.NeedsSetup, len(st.ProbePresetPacks))
 	}
 
@@ -811,7 +811,7 @@ func TestSetupStatusAndCompleteSetupWithProbePresets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(settings.ProbePresetPacks) != 13 || len(settings.CustomProbes) == 0 || settings.ReportDefaults.Scale != 2 {
+	if len(settings.ProbePresetPacks) != 14 || len(settings.CustomProbes) == 0 || settings.ReportDefaults.Scale != 2 {
 		t.Fatalf("AdminSettings = packs:%d probes:%d report:%+v", len(settings.ProbePresetPacks), len(settings.CustomProbes), settings.ReportDefaults)
 	}
 }

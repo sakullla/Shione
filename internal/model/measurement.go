@@ -400,6 +400,9 @@ func (m *Measurement) DescribeServiceRegion() {
 			"service.bilibili": "服务区域",
 		}
 		m.RegionSource = sources[m.ItemID]
+		if m.RegionSource == "" && m.ItemID == CustomProbeItemPrefix+"steam_currency" {
+			m.RegionSource = "商店货币"
+		}
 		if m.RegionSource == "" && strings.HasPrefix(m.ItemID, CustomProbeItemPrefix) {
 			m.RegionSource = "自定义探测"
 		}
@@ -594,21 +597,24 @@ func (m Measurement) UnlockSummaryLang(lang string) string {
 		}
 	}
 	if m.ServiceRegion != "" {
-		code := netinfo.CanonicalCountry(m.ServiceRegion)
-		if code == "" {
-			code = m.ServiceRegion
-		}
-		if flag := netinfo.Flag(code); flag != "" {
-			status += " " + flag + " " + code
+		if code := netinfo.CanonicalCountry(m.ServiceRegion); code != "" {
+			if flag := netinfo.Flag(code); flag != "" {
+				status += " " + flag + " " + code
+			} else {
+				status += " " + code
+			}
+		} else if badge := netinfo.CurrencyBadge(m.ServiceRegion); badge != "" {
+			status += " " + badge
 		} else {
-			status += " " + code
+			status += " " + m.ServiceRegion
 		}
 	}
 	return strings.TrimSpace(status)
 }
 
 func translatePartialLabelEN(label string) string {
-	switch strings.TrimSpace(label) {
+	trimmed := strings.TrimSpace(label)
+	switch trimmed {
 	case "仅自制", "仅自制剧":
 		return "Originals"
 	case "仅预告", "仅预告片":
@@ -617,11 +623,29 @@ func translatePartialLabelEN(label string) string {
 		return "Web Only"
 	case "仅大陆":
 		return "Mainland"
-	case "仅海外":
+	case "仅海外", "仅海外内容":
 		return "Overseas"
+	case "仅限台湾", "仅台湾":
+		return "TW Only"
+	case "仅限日本", "仅日本":
+		return "JP Only"
+	case "仅限港澳台":
+		return "HK/MO/TW"
 	case "部分解锁", "部分可用":
 		return "Partial"
 	default:
-		return label
+		if hasCJKRunes(trimmed) {
+			return "Partial"
+		}
+		return trimmed
 	}
+}
+
+func hasCJKRunes(s string) bool {
+	for _, r := range s {
+		if (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0x3400 && r <= 0x4DBF) || (r >= 0x3000 && r <= 0x303F) || (r >= 0xFF00 && r <= 0xFFEF) {
+			return true
+		}
+	}
+	return false
 }

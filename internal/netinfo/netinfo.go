@@ -370,6 +370,141 @@ func CountryCodeFromName(name string) string {
 	return ""
 }
 
+// currencyRegionEntry maps common 3-letter ISO 4217 currency codes (such as
+// Steam store priceCurrency values) to user-friendly region display metadata
+// without relaxing the strict 2-letter ISO validation of CanonicalCountry.
+type currencyRegionEntry struct {
+	country string // 2-letter ISO country code when single-country; "" for multi-country (e.g. EUR)
+	flag    string // explicit flag override when country is "" (e.g. "🇪🇺")
+	zh      string // concise Chinese area name
+	en      string // concise English area name
+}
+
+var currencyRegions = map[string]currencyRegionEntry{
+	"USD": {country: "US", zh: "美国", en: "United States"},
+	"JPY": {country: "JP", zh: "日本", en: "Japan"},
+	"HKD": {country: "HK", zh: "香港", en: "Hong Kong"},
+	"TWD": {country: "TW", zh: "台湾", en: "Taiwan"},
+	"GBP": {country: "GB", zh: "英国", en: "United Kingdom"},
+	"EUR": {flag: "🇪🇺", zh: "欧元区", en: "Eurozone"},
+	"SGD": {country: "SG", zh: "新加坡", en: "Singapore"},
+	"KRW": {country: "KR", zh: "韩国", en: "South Korea"},
+	"CNY": {country: "CN", zh: "中国", en: "China"},
+	"CAD": {country: "CA", zh: "加拿大", en: "Canada"},
+	"AUD": {country: "AU", zh: "澳大利亚", en: "Australia"},
+	"NZD": {country: "NZ", zh: "新西兰", en: "New Zealand"},
+	"TRY": {country: "TR", zh: "土耳其", en: "Turkey"},
+	"ARS": {country: "AR", zh: "阿根廷", en: "Argentina"},
+	"UAH": {country: "UA", zh: "乌克兰", en: "Ukraine"},
+	"BRL": {country: "BR", zh: "巴西", en: "Brazil"},
+	"RUB": {country: "RU", zh: "俄罗斯", en: "Russia"},
+	"INR": {country: "IN", zh: "印度", en: "India"},
+	"IDR": {country: "ID", zh: "印尼", en: "Indonesia"},
+	"MYR": {country: "MY", zh: "马来西亚", en: "Malaysia"},
+	"PHP": {country: "PH", zh: "菲律宾", en: "Philippines"},
+	"THB": {country: "TH", zh: "泰国", en: "Thailand"},
+	"VND": {country: "VN", zh: "越南", en: "Vietnam"},
+	"PLN": {country: "PL", zh: "波兰", en: "Poland"},
+	"CHF": {country: "CH", zh: "瑞士", en: "Switzerland"},
+	"MXN": {country: "MX", zh: "墨西哥", en: "Mexico"},
+	"CLP": {country: "CL", zh: "智利", en: "Chile"},
+	"COP": {country: "CO", zh: "哥伦比亚", en: "Colombia"},
+	"PEN": {country: "PE", zh: "秘鲁", en: "Peru"},
+	"KZT": {country: "KZ", zh: "哈萨克斯坦", en: "Kazakhstan"},
+	"SAR": {country: "SA", zh: "沙特", en: "Saudi Arabia"},
+	"AED": {country: "AE", zh: "阿联酋", en: "UAE"},
+	"ILS": {country: "IL", zh: "以色列", en: "Israel"},
+	"ZAR": {country: "ZA", zh: "南非", en: "South Africa"},
+	"NOK": {country: "NO", zh: "挪威", en: "Norway"},
+	"SEK": {country: "SE", zh: "瑞典", en: "Sweden"},
+	"DKK": {country: "DK", zh: "丹麦", en: "Denmark"},
+	"UYU": {country: "UY", zh: "乌拉圭", en: "Uruguay"},
+	"CRC": {country: "CR", zh: "哥斯达黎加", en: "Costa Rica"},
+	"QAR": {country: "QA", zh: "卡塔尔", en: "Qatar"},
+	"KWD": {country: "KW", zh: "科威特", en: "Kuwait"},
+}
+
+// CanonicalCurrency returns the canonical uppercase 3-letter ISO 4217 currency
+// code when recognized (e.g. "usd" -> "USD"), or "" otherwise.
+func CanonicalCurrency(code string) string {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	if len(code) != 3 {
+		return ""
+	}
+	if _, ok := currencyRegions[code]; ok {
+		return code
+	}
+	return ""
+}
+
+// CurrencyCountry returns the associated 2-letter ISO country code for a
+// single-country currency (e.g. "JPY" -> "JP"), or "" for multi-country or
+// unknown currencies (such as "EUR").
+func CurrencyCountry(code string) string {
+	curr := CanonicalCurrency(code)
+	if curr == "" {
+		return ""
+	}
+	return currencyRegions[curr].country
+}
+
+// CurrencyFlag returns the display flag emoji for a known 3-letter currency
+// code (e.g. "USD" -> "🇺🇸", "EUR" -> "🇪🇺"), or "" if unknown.
+func CurrencyFlag(code string) string {
+	curr := CanonicalCurrency(code)
+	if curr == "" {
+		return ""
+	}
+	entry := currencyRegions[curr]
+	if entry.flag != "" {
+		return entry.flag
+	}
+	return Flag(entry.country)
+}
+
+// CurrencyBadge returns a compact flag + currency badge (e.g. "🇯🇵 JPY", "🇪🇺 EUR")
+// suitable for matrix cells and unlock summaries, or "" if unknown.
+func CurrencyBadge(code string) string {
+	curr := CanonicalCurrency(code)
+	if curr == "" {
+		return ""
+	}
+	if flag := CurrencyFlag(curr); flag != "" {
+		return flag + " " + curr
+	}
+	return curr
+}
+
+// CurrencyRegion returns a friendly Chinese area + currency display string
+// (e.g. "🇯🇵 日本 (JPY)", "🇪🇺 欧元区 (EUR)"), or "" if unknown.
+func CurrencyRegion(code string) string {
+	curr := CanonicalCurrency(code)
+	if curr == "" {
+		return ""
+	}
+	entry := currencyRegions[curr]
+	flag := CurrencyFlag(curr)
+	if flag != "" {
+		return flag + " " + entry.zh + " (" + curr + ")"
+	}
+	return entry.zh + " (" + curr + ")"
+}
+
+// CurrencyRegionEN returns a friendly English area + currency display string
+// (e.g. "🇯🇵 Japan (JPY)", "🇪🇺 Eurozone (EUR)"), or "" if unknown.
+func CurrencyRegionEN(code string) string {
+	curr := CanonicalCurrency(code)
+	if curr == "" {
+		return ""
+	}
+	entry := currencyRegions[curr]
+	flag := CurrencyFlag(curr)
+	if flag != "" {
+		return flag + " " + entry.en + " (" + curr + ")"
+	}
+	return entry.en + " (" + curr + ")"
+}
+
 func Flag(code string) string {
 	code = CanonicalCountry(code)
 	if code == "" {
@@ -378,10 +513,14 @@ func Flag(code string) string {
 	return string([]rune{0x1f1e6 + rune(code[0]-'A'), 0x1f1e6 + rune(code[1]-'A')})
 }
 
-// RegionName returns a concise Chinese region name for an ISO country code.
+// RegionName returns a concise Chinese region name for an ISO country code,
+// or a friendly currency area name for known 3-letter currency codes.
 func RegionName(code string) string {
 	canon := CanonicalCountry(code)
 	if canon == "" {
+		if curr := CanonicalCurrency(code); curr != "" {
+			return currencyRegions[curr].zh + " (" + curr + ")"
+		}
 		return code
 	}
 	if short, ok := shortRegionZH[canon]; ok {
@@ -397,10 +536,14 @@ func RegionName(code string) string {
 	return canon
 }
 
-// RegionNameEN returns a concise English region name for an ISO country code.
+// RegionNameEN returns a concise English region name for an ISO country code,
+// or a friendly currency area name for known 3-letter currency codes.
 func RegionNameEN(code string) string {
 	canon := CanonicalCountry(code)
 	if canon == "" {
+		if curr := CanonicalCurrency(code); curr != "" {
+			return currencyRegions[curr].en + " (" + curr + ")"
+		}
 		return code
 	}
 	if short, ok := shortRegionEN[canon]; ok {
@@ -419,6 +562,9 @@ func RegionNameEN(code string) string {
 func Region(code string) string {
 	flag := Flag(code)
 	if flag == "" {
+		if cur := CurrencyRegion(code); cur != "" {
+			return cur
+		}
 		return code
 	}
 	return flag + " " + RegionName(code)
@@ -427,6 +573,9 @@ func Region(code string) string {
 func RegionEN(code string) string {
 	flag := Flag(code)
 	if flag == "" {
+		if cur := CurrencyRegionEN(code); cur != "" {
+			return cur
+		}
 		return code
 	}
 	return flag + " " + RegionNameEN(code)

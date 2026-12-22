@@ -80,6 +80,8 @@ func (m ProbeMatch) Clone() ProbeMatch {
 type CustomProbe struct {
 	ID              string            `json:"id"`
 	Name            string            `json:"name"`
+	NameEN          string            `json:"name_en,omitempty"`
+	Group           string            `json:"group,omitempty"`
 	Description     string            `json:"description,omitempty"`
 	Enabled         bool              `json:"enabled"`
 	Order           int               `json:"order,omitempty"`
@@ -107,8 +109,10 @@ type CustomProbe struct {
 type ProbePresetPack struct {
 	ID          string        `json:"id"`
 	Name        string        `json:"name"`
+	NameEN      string        `json:"name_en,omitempty"`
 	Region      string        `json:"region,omitempty"`
 	Description string        `json:"description,omitempty"`
+	Recommended bool          `json:"recommended,omitempty"`
 	Probes      []CustomProbe `json:"probes"`
 }
 
@@ -205,6 +209,8 @@ func (p CustomProbe) Normalized() CustomProbe {
 	out := p.Clone()
 	out.ID = strings.TrimSpace(out.ID)
 	out.Name = strings.TrimSpace(out.Name)
+	out.NameEN = strings.TrimSpace(out.NameEN)
+	out.Group = strings.TrimSpace(out.Group)
 	out.Description = strings.TrimSpace(out.Description)
 	out.URL = strings.TrimSpace(out.URL)
 	out.Method = out.EffectiveMethod()
@@ -243,6 +249,12 @@ func (p CustomProbe) Validate() error {
 	}
 	if utf8.RuneCountInString(name) > 64 {
 		return fmt.Errorf("name: must be at most 64 characters")
+	}
+	if utf8.RuneCountInString(strings.TrimSpace(p.NameEN)) > 64 {
+		return fmt.Errorf("name_en: must be at most 64 characters")
+	}
+	if utf8.RuneCountInString(strings.TrimSpace(p.Group)) > 32 {
+		return fmt.Errorf("group: must be at most 32 characters")
 	}
 	rawURL := strings.TrimSpace(p.URL)
 	u, err := url.Parse(rawURL)

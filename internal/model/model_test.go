@@ -1658,3 +1658,87 @@ func TestReportPreferencesMergeScaleTiersClearsInheritedCustomThresholds(t *test
 		t.Fatalf("ScaleTiers=0 partial threshold override mismatch: %+v", partialNoTier)
 	}
 }
+
+func TestSteamCurrencyServiceSummaryAndCustomProbeMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		curr       string
+		wantZH     string
+		wantEN     string
+		wantInText string
+	}{
+		{"USD", "解锁 🇺🇸 USD", "Unlocked 🇺🇸 USD", "🇺🇸 美国 (USD)"},
+		{"JPY", "解锁 🇯🇵 JPY", "Unlocked 🇯🇵 JPY", "🇯🇵 日本 (JPY)"},
+		{"EUR", "解锁 🇪🇺 EUR", "Unlocked 🇪🇺 EUR", "🇪🇺 欧元区 (EUR)"},
+		{"TRY", "解锁 🇹🇷 TRY", "Unlocked 🇹🇷 TRY", "🇹🇷 土耳其 (TRY)"},
+	} {
+		m := Measurement{
+			ItemID:        CustomProbeItemPrefix + "steam_currency",
+			Status:        StatusSuccess,
+			Evidence:      "http_probe_custom",
+			ServiceRegion: tc.curr,
+			HasText:       true,
+			Text:          "完整解锁 · " + tc.curr,
+		}
+		m.DescribeServiceRegion()
+		if got := m.UnlockSummary(); got != tc.wantZH {
+			t.Fatalf("Steam(%s) UnlockSummary = %q, want %q", tc.curr, got, tc.wantZH)
+		}
+		if got := m.UnlockSummaryLang(ReportLangEN); got != tc.wantEN {
+			t.Fatalf("Steam(%s) UnlockSummaryLang(en) = %q, want %q", tc.curr, got, tc.wantEN)
+		}
+		if !strings.Contains(m.Text, tc.wantInText) || m.RegionSource != "商店货币" {
+			t.Fatalf("Steam(%s) DescribeServiceRegion = text:%q source:%q", tc.curr, m.Text, m.RegionSource)
+		}
+	}
+
+	// Partial label English translation covers newly added and arbitrary Chinese labels without leaking CJK.
+	for _, tc := range []struct {
+		label string
+		want  string
+	}{
+		{"仅海外内容", "Overseas"},
+		{"仅限台湾", "TW Only"},
+		{"仅限日本", "JP Only"},
+		{"仅限港澳台", "HK/MO/TW"},
+		{"自定义中文局部", "Partial"},
+		{"MyTVSuper", "MyTVSuper"},
+	} {
+		m := Measurement{
+			ItemID:       CustomProbeItemPrefix + "demo",
+			Status:       StatusPartial,
+			Evidence:     "http_probe_custom",
+			PartialLabel: tc.label,
+		}
+		if got := m.UnlockSummaryLang(ReportLangEN); got != tc.want {
+			t.Fatalf("UnlockSummaryLang(en, partial=%q) = %q, want %q", tc.label, got, tc.want)
+		}
+	}
+
+	// CustomProbe NameEN / Group normalization and validation bounds.
+	p := CustomProbe{
+		ID:      "perplexity",
+		Name:    " Perplexity AI ",
+		NameEN:  " Perplexity AI ",
+		Group:   " ai ",
+		Enabled: true,
+		URL:     "https://www.perplexity.ai/cdn-cgi/trace",
+		Full:    ProbeMatch{StatusCodes: []int{200}},
+	}
+	if err := p.Validate(); err != nil {
+		t.Fatalf("valid CustomProbe with NameEN/Group failed: %v", err)
+	}
+	np := p.Normalized()
+	if np.NameEN != "Perplexity AI" || np.Group != "ai" {
+		t.Fatalf("Normalized() NameEN=%q Group=%q", np.NameEN, np.Group)
+	}
+	tooLongEN := p
+	tooLongEN.NameEN = strings.Repeat("a", 65)
+	if err := tooLongEN.Validate(); err == nil {
+		t.Fatal("expected error for NameEN > 64 chars")
+	}
+	tooLongGroup := p
+	tooLongGroup.Group = strings.Repeat("g", 33)
+	if err := tooLongGroup.Validate(); err == nil {
+		t.Fatal("expected error for Group > 32 chars")
+	}
+}

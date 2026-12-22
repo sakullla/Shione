@@ -144,3 +144,60 @@ func TestCountryCodeFromName(t *testing.T) {
 		}
 	}
 }
+
+func TestSteamCurrencyRegionDisplayAndStrictISO(t *testing.T) {
+	// Strict 2-letter ISO validation must NOT accept 3-letter currency codes.
+	for _, curr := range []string{"USD", "JPY", "HKD", "TWD", "GBP", "EUR", "SGD", "KRW", "TRY", "ARS", "UAH"} {
+		if got := CanonicalCountry(curr); got != "" {
+			t.Fatalf("CanonicalCountry(%q) = %q, want empty (strict 2-letter ISO)", curr, got)
+		}
+		if got := Flag(curr); got != "" {
+			t.Fatalf("Flag(%q) = %q, want empty (strict 2-letter ISO)", curr, got)
+		}
+		if got := CanonicalCurrency(strings.ToLower(curr)); got != curr {
+			t.Fatalf("CanonicalCurrency(%q) = %q, want %q", strings.ToLower(curr), got, curr)
+		}
+	}
+
+	cases := []struct {
+		code      string
+		country   string
+		badge     string
+		regionZH  string
+		regionEN  string
+	}{
+		{"USD", "US", "🇺🇸 USD", "🇺🇸 美国 (USD)", "🇺🇸 United States (USD)"},
+		{"jpy", "JP", "🇯🇵 JPY", "🇯🇵 日本 (JPY)", "🇯🇵 Japan (JPY)"},
+		{"HKD", "HK", "🇭🇰 HKD", "🇭🇰 香港 (HKD)", "🇭🇰 Hong Kong (HKD)"},
+		{"TWD", "TW", "🇹🇼 TWD", "🇹🇼 台湾 (TWD)", "🇹🇼 Taiwan (TWD)"},
+		{"GBP", "GB", "🇬🇧 GBP", "🇬🇧 英国 (GBP)", "🇬🇧 United Kingdom (GBP)"},
+		{"EUR", "", "🇪🇺 EUR", "🇪🇺 欧元区 (EUR)", "🇪🇺 Eurozone (EUR)"},
+		{"SGD", "SG", "🇸🇬 SGD", "🇸🇬 新加坡 (SGD)", "🇸🇬 Singapore (SGD)"},
+		{"KRW", "KR", "🇰🇷 KRW", "🇰🇷 韩国 (KRW)", "🇰🇷 South Korea (KRW)"},
+		{"TRY", "TR", "🇹🇷 TRY", "🇹🇷 土耳其 (TRY)", "🇹🇷 Turkey (TRY)"},
+		{"ARS", "AR", "🇦🇷 ARS", "🇦🇷 阿根廷 (ARS)", "🇦🇷 Argentina (ARS)"},
+		{"UAH", "UA", "🇺🇦 UAH", "🇺🇦 乌克兰 (UAH)", "🇺🇦 Ukraine (UAH)"},
+	}
+	for _, tc := range cases {
+		if got := CurrencyCountry(tc.code); got != tc.country {
+			t.Fatalf("CurrencyCountry(%q) = %q, want %q", tc.code, got, tc.country)
+		}
+		if got := CurrencyBadge(tc.code); got != tc.badge {
+			t.Fatalf("CurrencyBadge(%q) = %q, want %q", tc.code, got, tc.badge)
+		}
+		if got := Region(tc.code); got != tc.regionZH {
+			t.Fatalf("Region(%q) = %q, want %q", tc.code, got, tc.regionZH)
+		}
+		if got := RegionEN(tc.code); got != tc.regionEN {
+			t.Fatalf("RegionEN(%q) = %q, want %q", tc.code, got, tc.regionEN)
+		}
+	}
+
+	// Unknown 3-letter codes stay untouched and return empty for currency helpers.
+	if CanonicalCurrency("ZZZ") != "" || CurrencyBadge("ZZZ") != "" || CurrencyRegion("ZZZ") != "" {
+		t.Fatalf("unexpected match for unknown currency ZZZ")
+	}
+	if Region("ZZZ") != "ZZZ" || RegionEN("ZZZ") != "ZZZ" {
+		t.Fatalf("Region(ZZZ) = %q / %q", Region("ZZZ"), RegionEN("ZZZ"))
+	}
+}

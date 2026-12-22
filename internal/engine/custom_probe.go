@@ -35,12 +35,14 @@ func customProbeSpec(p model.CustomProbe) ItemSpec {
 	return ItemSpec{TestItem: model.TestItem{
 		ID:          p.ItemID(),
 		Label:       p.Name,
+		LabelEN:     strings.TrimSpace(p.NameEN),
 		Description: desc,
 		Kind:        model.MetricService,
 		Unit:        model.UnitText,
 		Direction:   model.DirectionNone,
 		Version:     Version,
 		Category:    CategoryService,
+		Group:       strings.TrimSpace(p.Group),
 		Enabled:     p.Enabled,
 	}}
 }
@@ -160,17 +162,27 @@ func TestCustomProbe(ctx context.Context, probe model.CustomProbe, path NodePath
 func evaluateCustomProbe(probe model.CustomProbe, res FetchResult) (conclusion, string) {
 	headerBlob := formatHeadersForRegex(res.Header)
 	region := extractCustomProbeRegion(probe, res, headerBlob)
+	staticURLRegion := probe.EffectiveRegionSource() == "url" &&
+		(strings.TrimSpace(res.FinalURL) == "" || strings.TrimSpace(res.FinalURL) == strings.TrimSpace(probe.URL))
+	regionSource := "自定义探测"
+	if probe.ID == "steam_currency" && netinfo.CanonicalCurrency(region) != "" {
+		regionSource = "商店货币"
+	}
+	nonSuccessRegion := region
+	if staticURLRegion {
+		nonSuccessRegion = ""
+	}
 
 	if matchProbeTier(probe.Restricted, probe.RestrictedURLRegex, res, headerBlob) {
 		c := serviceRestricted("地区受限", "http_probe_custom")
-		c.region = region
-		c.regionSource = "自定义探测"
+		c.region = nonSuccessRegion
+		c.regionSource = regionSource
 		return c, "restricted"
 	}
 	if matchProbeTier(probe.Full, probe.FullURLRegex, res, headerBlob) {
 		c := verified("完整解锁", "http_probe_custom")
 		c.region = region
-		c.regionSource = "自定义探测"
+		c.regionSource = regionSource
 		return c, "full"
 	}
 	if matchProbeTier(probe.Partial, probe.PartialURLRegex, res, headerBlob) {
@@ -180,24 +192,24 @@ func evaluateCustomProbe(probe model.CustomProbe, res FetchResult) (conclusion, 
 		}
 		c := partialUnlock(label, "http_probe_custom", label)
 		c.region = region
-		c.regionSource = "自定义探测"
+		c.regionSource = regionSource
 		return c, "partial"
 	}
 	if res.StatusCode == 429 {
 		c := inconclusive("服务限流")
-		c.region = region
-		c.regionSource = "自定义探测"
+		c.region = nonSuccessRegion
+		c.regionSource = regionSource
 		return c, "rate_limit"
 	}
 	if isCloudflareChallenge(res) {
 		c := inconclusive("需要人机验证")
-		c.region = region
-		c.regionSource = "自定义探测"
+		c.region = nonSuccessRegion
+		c.regionSource = regionSource
 		return c, "challenge"
 	}
 	c := inconclusive(fmt.Sprintf("未命中规则 · HTTP %d", res.StatusCode))
-	c.region = region
-	c.regionSource = "自定义探测"
+	c.region = nonSuccessRegion
+	c.regionSource = regionSource
 	return c, "none"
 }
 
@@ -292,6 +304,9 @@ func extractCustomProbeRegion(probe model.CustomProbe, res FetchResult, headerBl
 		source = headerBlob
 	case "url":
 		source = res.FinalURL
+		if strings.TrimSpace(source) == "" {
+			source = probe.URL
+		}
 	default:
 		source = res.Body
 	}
@@ -299,12 +314,24 @@ func extractCustomProbeRegion(probe model.CustomProbe, res FetchResult, headerBl
 	if len(sub) < 2 {
 		return ""
 	}
-	val := strings.TrimSpace(sub[1])
+	val := ""
+	for _, group := range sub[1:] {
+		if trimmed := strings.TrimSpace(group); trimmed != "" {
+			val = trimmed
+			break
+		}
+	}
+	if val == "" {
+		return ""
+	}
 	if cc := countryCode(val); cc != "" {
 		return cc
 	}
 	if cc := netinfo.CountryCodeFromName(val); cc != "" {
 		return cc
+	}
+	if curr := netinfo.CanonicalCurrency(val); curr != "" {
+		return curr
 	}
 	val = strings.ToUpper(val)
 	if customRegionTagPattern.MatchString(val) {

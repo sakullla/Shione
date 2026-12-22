@@ -680,6 +680,128 @@ var itemLabelsEN = map[string]string{
 	"service.copilot":      "Copilot",
 	"service.spotify":      "Spotify",
 	"service.viu":          "Viu",
+
+	// Built-in custom probe preset packs (zero CJK in English reports).
+	// Global
+	"service.custom.prime_video":    "Amazon Prime Video",
+	"service.custom.hbo_max":        "Max (HBO Max)",
+	"service.custom.dazn":           "DAZN",
+	"service.custom.hotstar":        "Hotstar",
+	"service.custom.iqiyi_intl":     "iQIYI Intl",
+	"service.custom.tvb_anywhere":   "TVBAnywhere+",
+	"service.custom.steam_currency": "Steam Store Currency",
+	"service.custom.wikipedia_edit": "Wikipedia Edit",
+	// AI
+	"service.custom.sora":            "OpenAI Sora",
+	"service.custom.google_gemini":   "Google Gemini",
+	"service.custom.perplexity":      "Perplexity AI",
+	"service.custom.google_location": "Google Location",
+	"service.custom.claude_web":      "Claude Web",
+	"service.custom.copilot_chat":    "Copilot Chat",
+	// Hong Kong
+	"service.custom.mytvsuper":       "MyTVSuper",
+	"service.custom.nowe":            "Now E",
+	"service.custom.viutv":           "ViuTV",
+	"service.custom.hoytv":           "HOY TV",
+	"service.custom.bilibili_hkmctw": "Bilibili HK/MO/TW",
+	// Taiwan
+	"service.custom.bahamut_anime": "Bahamut Anime",
+	"service.custom.kktv":          "KKTV",
+	"service.custom.litv":          "LiTV",
+	"service.custom.linetv_tw":     "LineTV TW",
+	"service.custom.hami_video":    "Hami Video",
+	"service.custom.catchplay":     "CatchPlay+",
+	"service.custom.myvideo_tw":    "MyVideo TW",
+	"service.custom.friday_video":  "Friday Video",
+	"service.custom.ofiii":         "ofiii",
+	"service.custom.bilibili_tw":   "Bilibili TW",
+	// Japan
+	"service.custom.abema_tv": "AbemaTV",
+	"service.custom.dmm_tv":   "DMM TV",
+	"service.custom.niconico": "Niconico",
+	"service.custom.unext":    "U-NEXT",
+	"service.custom.hulu_jp":  "Hulu Japan",
+	"service.custom.tver":     "TVer",
+	"service.custom.wowow":    "WOWOW",
+	"service.custom.fod_jp":   "FOD (JP)",
+	"service.custom.radiko":   "Radiko",
+	"service.custom.uma_jp":   "Uma Musume (JP)",
+	"service.custom.pcr_jp":   "Princess Connect (JP)",
+	// South Korea
+	"service.custom.wavve":        "Wavve",
+	"service.custom.tving":        "Tving",
+	"service.custom.coupang_play": "Coupang Play",
+	"service.custom.afreecatv":    "AfreecaTV",
+	// North America
+	"service.custom.hulu_us":        "Hulu US",
+	"service.custom.paramount_plus": "Paramount+",
+	"service.custom.peacock_tv":     "Peacock TV",
+	"service.custom.crunchyroll":    "Crunchyroll (US)",
+	"service.custom.tubi_tv":        "Tubi TV",
+	"service.custom.pluto_tv":       "Pluto TV",
+	"service.custom.fox_us":         "FOX",
+	"service.custom.starz":          "Starz",
+	"service.custom.nfl_plus":       "NFL+",
+	"service.custom.cbc_gem":        "CBC Gem (CA)",
+	"service.custom.crave_ca":       "Crave (CA)",
+	"service.custom.encoretvb":      "encoreTVB",
+	// Europe
+	"service.custom.bbc_iplayer":   "BBC iPlayer",
+	"service.custom.channel4_uk":   "Channel 4 (UK)",
+	"service.custom.itv_hub":       "ITV Hub (UK)",
+	"service.custom.britbox":       "BritBox",
+	"service.custom.canal_plus":    "Canal+ (FR)",
+	"service.custom.france_tv":     "France.tv (FR)",
+	"service.custom.zdf_de":        "ZDF (DE)",
+	"service.custom.raiplay_it":    "RaiPlay (IT)",
+	"service.custom.rakuten_tv_eu": "Rakuten TV (EU)",
+	"service.custom.skyshowtime":   "SkyShowtime (EU)",
+	// Southeast Asia
+	"service.custom.bglobal_sea": "B-Global SEA",
+	"service.custom.bglobal_th":  "B-Global TH",
+	"service.custom.bglobal_id":  "B-Global ID",
+	"service.custom.bglobal_vn":  "B-Global VN",
+	"service.custom.mewatch_sg":  "meWATCH (SG)",
+	"service.custom.ais_play_th": "AIS Play (TH)",
+	"service.custom.vidio_id":    "Vidio (ID)",
+	"service.custom.trueid_th":   "TrueID (TH)",
+	// Oceania
+	"service.custom.stan_au":       "Stan (AU)",
+	"service.custom.binge_au":      "Binge (AU)",
+	"service.custom.seven_plus_au": "7plus (AU)",
+	"service.custom.optus_sports":  "Optus Sports (AU)",
+	"service.custom.kayo_sports":   "Kayo Sports (AU)",
+	// South America
+	"service.custom.directv_go": "DirecTV GO",
+	// Africa
+	"service.custom.dstv":    "DStv",
+	"service.custom.showmax": "Showmax",
+	// Sports
+	"service.custom.espn_plus":    "ESPN+",
+	"service.custom.nba_tv":       "NBA TV",
+	"service.custom.fubo_tv":      "Fubo TV",
+	"service.custom.bein_connect": "beIN Sports Connect",
+	"service.custom.eurosport":    "Eurosport",
+}
+
+func formatCustomProbeFallbackEN(probeID string) string {
+	parts := strings.FieldsFunc(strings.TrimSpace(probeID), func(r rune) bool {
+		return r == '_' || r == '-'
+	})
+	if len(parts) == 0 {
+		return probeID
+	}
+	for i, part := range parts {
+		if len(part) == 0 {
+			continue
+		}
+		if len(part) <= 2 {
+			parts[i] = strings.ToUpper(part)
+		} else {
+			parts[i] = strings.ToUpper(part[:1]) + strings.ToLower(part[1:])
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 func localizeItemLabel(itemID, rawLabel, lang string, maskIP bool) string {
@@ -708,6 +830,12 @@ func localizeItemLabel(itemID, rawLabel, lang string, maskIP bool) string {
 	}
 	if enLabel, ok := itemLabelsEN[itemID]; ok {
 		return enLabel
+	}
+	if rawLabel != "" && !containsCJK(rawLabel) {
+		return rawLabel
+	}
+	if probeID, ok := model.CustomProbeID(itemID); ok {
+		return formatCustomProbeFallbackEN(probeID)
 	}
 	if rawLabel != "" {
 		return rawLabel
@@ -859,14 +987,16 @@ func localizeServiceSummary(m model.MetricView, lang string) string {
 	// or translate known Chinese prefixes when a ReportView was built directly.
 	regionSuffix := ""
 	if m.ServiceRegion != "" {
-		code := netinfo.CanonicalCountry(m.ServiceRegion)
-		if code == "" {
-			code = m.ServiceRegion
-		}
-		if flag := netinfo.Flag(code); flag != "" {
-			regionSuffix = " " + flag + " " + code
+		if code := netinfo.CanonicalCountry(m.ServiceRegion); code != "" {
+			if flag := netinfo.Flag(code); flag != "" {
+				regionSuffix = " " + flag + " " + code
+			} else {
+				regionSuffix = " " + code
+			}
+		} else if badge := netinfo.CurrencyBadge(m.ServiceRegion); badge != "" {
+			regionSuffix = " " + badge
 		} else {
-			regionSuffix = " " + code
+			regionSuffix = " " + m.ServiceRegion
 		}
 	}
 	// If Summary already looks English (no Chinese prefix), keep it.
@@ -945,7 +1075,13 @@ func translateChineseUnlockText(s string) (string, bool) {
 		{"仅网页可用", "Web Only"},
 		{"仅网页", "Web Only"},
 		{"仅大陆", "Mainland"},
+		{"仅海外内容", "Overseas"},
 		{"仅海外", "Overseas"},
+		{"仅限台湾", "TW Only"},
+		{"仅台湾", "TW Only"},
+		{"仅限日本", "JP Only"},
+		{"仅日本", "JP Only"},
+		{"仅限港澳台", "HK/MO/TW"},
 		{"内容地区受限", "Restricted"},
 		{"ISP 受限", "ISP Restricted"},
 		{"地区受限", "Restricted"},
@@ -1315,6 +1451,8 @@ func translateRegionSourceEN(src string) string {
 		return "Site Market"
 	case "自定义探测":
 		return "Custom Probe"
+	case "商店货币":
+		return "Store Currency"
 	default:
 		return src
 	}

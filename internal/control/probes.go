@@ -48,7 +48,8 @@ type ProbePresetApplyRequest struct {
 }
 
 // ProbePresetPacks returns curated, ready-to-use custom HTTP service probe
-// packs modeled after 1-stream/RegionRestrictionCheck across all 13 groups.
+// packs including the recommended featured_unlock bundle plus all 13 regional
+// and category groups.
 func (c *Controller) ProbePresetPacks() []model.ProbePresetPack {
 	return cloneProbePresetPacks(engine.ProbePresetPacks())
 }
@@ -86,11 +87,13 @@ func (c *Controller) loadedCustomProbesBestEffort(ctx context.Context) []model.C
 	return probes
 }
 
-// migrateLegacyCustomProbes upgrades untouched built-in preset rules stored in
-// system_settings whose upstream endpoints or response formats changed
-// (retired bard.google.com 404, Cloudflare-challenged claude.ai/, Copilot
-// {"chats":[],"result":{}}, and Google full-name RegionRegex). It preserves
-// each probe's Enabled/Order/Name/TimeoutSeconds and is idempotent at startup.
+// migrateLegacyCustomProbes gently upgrades untouched built-in preset rules
+// stored in system_settings whose upstream endpoints or detection rules were
+// refined (bard.google.com, claude.ai, copilot_chat, sora HEAD-only,
+// google_gemini restricted regions, prime_video headers/denial, hbo_max ->
+// max.com, bahamut_anime TW region, abema_tv 451, steam_currency age-gate).
+// Admin-customized rules are never overwritten, and each probe's
+// Enabled/Order/TimeoutSeconds are preserved. Idempotent at startup.
 func (c *Controller) migrateLegacyCustomProbes(ctx context.Context) error {
 	var stored []model.CustomProbe
 	ok, err := c.loadSettingJSON(ctx, customProbesSettingKey, &stored)
@@ -100,7 +103,9 @@ func (c *Controller) migrateLegacyCustomProbes(ctx context.Context) error {
 	presetByID := map[string]model.CustomProbe{}
 	for _, pack := range engine.ProbePresetPacks() {
 		for _, p := range pack.Probes {
-			presetByID[p.ID] = p.Normalized()
+			if _, exists := presetByID[p.ID]; !exists {
+				presetByID[p.ID] = p.Normalized()
+			}
 		}
 	}
 	changed := false
@@ -120,17 +125,26 @@ func (c *Controller) migrateLegacyCustomProbes(ctx context.Context) error {
 				changed = true
 			}
 		case "google_gemini":
-			if p.RegionRegex == `\[\[\\"([A-Z]{2,3})\\",\\"` {
+			if p.RegionRegex == `\[\[\\"([A-Z]{2,3})\\",\\"` ||
+				(strings.Contains(strings.ToLower(p.URL), "gemini.google.com/_/bardchatui/data/batchexecute") &&
+					p.Restricted.BodyRegex == `(?i)unsupported|not available in your country` &&
+					p.RestrictedURLRegex == "") {
+				p.Headers = preset.Clone().Headers
+				p.Restricted = preset.Restricted.Clone()
+				p.RestrictedURLRegex = preset.RestrictedURLRegex
+				p.Full = preset.Full.Clone()
 				p.RegionRegex = preset.RegionRegex
+				p.RegionSource = preset.RegionSource
+				p.Description = preset.Description
 				changed = true
 			}
 		case "claude_web":
 			if strings.TrimRight(strings.TrimSpace(strings.ToLower(p.URL)), "/") == "https://claude.ai" {
 				p.URL = preset.URL
 				p.Description = preset.Description
-				p.Restricted = preset.Restricted
+				p.Restricted = preset.Restricted.Clone()
 				p.RestrictedURLRegex = preset.RestrictedURLRegex
-				p.Full = preset.Full
+				p.Full = preset.Full.Clone()
 				p.FullURLRegex = preset.FullURLRegex
 				p.RegionRegex = preset.RegionRegex
 				p.RegionSource = preset.RegionSource
@@ -142,6 +156,93 @@ func (c *Controller) migrateLegacyCustomProbes(ctx context.Context) error {
 				p.Description = preset.Description
 				changed = true
 			}
+		case "sora":
+			if strings.EqualFold(p.EffectiveMethod(), "HEAD") &&
+				p.Full.HeaderRegex == `(?i)Location:` &&
+				strings.Contains(strings.ToLower(p.URL), "sora.com") {
+				p.URL = preset.URL
+				p.Method = preset.Method
+				p.FollowRedirects = preset.Clone().FollowRedirects
+				p.Headers = preset.Clone().Headers
+				p.Restricted = preset.Restricted.Clone()
+				p.RestrictedURLRegex = preset.RestrictedURLRegex
+				p.Full = preset.Full.Clone()
+				p.FullURLRegex = preset.FullURLRegex
+				p.Description = preset.Description
+				changed = true
+			}
+		case "prime_video":
+			if strings.TrimRight(strings.TrimSpace(strings.ToLower(p.URL)), "/") == "https://www.primevideo.com" &&
+				p.Restricted.BodyRegex == `(?i)not available in your location|vpn or proxy` &&
+				len(p.Headers) == 0 {
+				p.Headers = preset.Clone().Headers
+				p.Restricted = preset.Restricted.Clone()
+				p.RestrictedURLRegex = preset.RestrictedURLRegex
+				p.Full = preset.Full.Clone()
+				p.RegionRegex = preset.RegionRegex
+				p.RegionSource = preset.RegionSource
+				p.Description = preset.Description
+				changed = true
+			}
+		case "hbo_max":
+			if strings.TrimRight(strings.TrimSpace(strings.ToLower(p.URL)), "/") == "https://www.hbomax.com" &&
+				p.Restricted.BodyRegex == `(?i)not available in your region|geo-?blocked` {
+				p.URL = preset.URL
+				p.Headers = preset.Clone().Headers
+				p.Restricted = preset.Restricted.Clone()
+				p.RestrictedURLRegex = preset.RestrictedURLRegex
+				p.Full = preset.Full.Clone()
+				p.RegionRegex = preset.RegionRegex
+				p.RegionSource = preset.RegionSource
+				p.Description = preset.Description
+				if strings.TrimSpace(p.Name) == "HBO Max" {
+					p.Name = preset.Name
+				}
+				changed = true
+			}
+		case "bahamut_anime":
+			if strings.Contains(strings.ToLower(p.URL), "ani.gamer.com.tw/ajax/token.php") &&
+				strings.TrimSpace(p.RegionRegex) == "" &&
+				p.Restricted.BodyRegex == `(?i)error|無法觀看|地區限制` {
+				p.Headers = preset.Clone().Headers
+				p.Restricted = preset.Restricted.Clone()
+				p.Full = preset.Full.Clone()
+				p.RegionRegex = preset.RegionRegex
+				p.RegionSource = preset.RegionSource
+				p.Description = preset.Description
+				changed = true
+			}
+		case "abema_tv":
+			if strings.Contains(strings.ToLower(p.URL), "api.abema.io/v1/ip/check") &&
+				len(p.Restricted.StatusCodes) == 1 && p.Restricted.StatusCodes[0] == 403 &&
+				strings.TrimSpace(p.Restricted.BodyRegex) == "" {
+				p.Headers = preset.Clone().Headers
+				p.Restricted = preset.Restricted.Clone()
+				p.Description = preset.Description
+				changed = true
+			}
+		case "steam_currency":
+			if strings.Contains(strings.ToLower(p.URL), "store.steampowered.com/app/761830") &&
+				p.RegionRegex == `"priceCurrency"\s*:\s*"([A-Z]{3})"` &&
+				len(p.Headers) == 0 {
+				p.Headers = preset.Clone().Headers
+				p.Full = preset.Full.Clone()
+				p.RegionRegex = preset.RegionRegex
+				p.RegionSource = preset.RegionSource
+				p.Description = preset.Description
+				if strings.TrimSpace(p.Name) == "Steam 商店货币" {
+					p.Name = preset.Name
+				}
+				changed = true
+			}
+		}
+		if strings.TrimSpace(p.Group) == "" && preset.Group != "" {
+			p.Group = preset.Group
+			changed = true
+		}
+		if strings.TrimSpace(p.NameEN) == "" && preset.NameEN != "" && strings.TrimSpace(p.Name) == preset.Name {
+			p.NameEN = preset.NameEN
+			changed = true
 		}
 	}
 	if !changed {
@@ -531,9 +632,11 @@ func (c *Controller) testCustomProbeViaBackend(ctx context.Context, backend Back
 	item := model.TestItem{
 		ID:       probe.ItemID(),
 		Label:    probe.Name,
+		LabelEN:  probe.NameEN,
 		Kind:     model.MetricService,
 		Unit:     model.UnitText,
 		Category: engine.CategoryService,
+		Group:    probe.Group,
 		Enabled:  true,
 	}
 	start := time.Now()
