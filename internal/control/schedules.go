@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -382,7 +383,7 @@ func (c *Controller) CreateSchedule(ctx context.Context, actor string, in Schedu
 		}
 	}
 
-	sc, err := c.validateScheduleInput(ctx, canonical, groupID, g, settings, in, true)
+	sc, err := c.validateScheduleInput(ctx, canonical, canonical, groupID, g, settings, in, true)
 	if err != nil {
 		return Schedule{}, err
 	}
@@ -435,19 +436,23 @@ func (c *Controller) UpdateSchedule(ctx context.Context, actor, id string, in Sc
 		}
 	}
 
+	nextUserID := existing.UserID
+	if existing.GroupID != "" && canonical != existing.UserID {
+		if !c.actorIsAdmin(ctx, canonical) {
+			nextUserID = canonical
+		} else if tg, m, mErr := c.requireGroupMembership(ctx, canonical, existing.GroupID); mErr == nil && (m.Admin || !g.Policy.ListedOnly || slices.Contains(g.Policy.TelegramUsers, tg)) {
+			nextUserID = canonical
+		}
+	}
+
 	settings := c.LoadNotificationSettings(ctx)
-	sc, err := c.validateScheduleInput(ctx, canonical, existing.GroupID, g, settings, in, existing.Enabled)
+	sc, err := c.validateScheduleInput(ctx, canonical, nextUserID, existing.GroupID, g, settings, in, existing.Enabled)
 	if err != nil {
 		return Schedule{}, err
 	}
 	now := c.now()
 	sc.ID = existing.ID
-	sc.UserID = existing.UserID
-	if existing.GroupID != "" && canonical != existing.UserID {
-		if _, tgErr := c.TelegramIDForActor(ctx, canonical); tgErr == nil {
-			sc.UserID = canonical
-		}
-	}
+	sc.UserID = nextUserID
 	sc.GroupID = existing.GroupID
 	sc.SubscriptionID = subID
 	sc.LastRunAt = existing.LastRunAt
@@ -643,7 +648,7 @@ func (c *Controller) validateScheduleTelegramChatID(ctx context.Context, actor, 
 	return requestError(CodeForbidden, "telegram_chat_id must match this group or your bound Telegram account")
 }
 
-func (c *Controller) validateScheduleInput(ctx context.Context, actor, groupID string, g Group, settings NotificationSettings, in ScheduleInput, defaultEnabled bool) (Schedule, error) {
+func (c *Controller) validateScheduleInput(ctx context.Context, actor, ownerUserID, groupID string, g Group, settings NotificationSettings, in ScheduleInput, defaultEnabled bool) (Schedule, error) {
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
 		return Schedule{}, requestError(CodeInvalid, "schedule name is required")
@@ -661,7 +666,7 @@ func (c *Controller) validateScheduleInput(ctx context.Context, actor, groupID s
 	if err := in.AlertConfig.validate(); err != nil {
 		return Schedule{}, err
 	}
-	if err := c.validateScheduleTelegramChatID(ctx, actor, groupID, in.AlertConfig.TelegramChatID); err != nil {
+	if err := c.validateScheduleTelegramChatID(ctx, ownerUserID, groupID, in.AlertConfig.TelegramChatID); err != nil {
 		return Schedule{}, err
 	}
 	backends, err := c.validateOptionalScopedBackends(ctx, actor, g, in.Backends)

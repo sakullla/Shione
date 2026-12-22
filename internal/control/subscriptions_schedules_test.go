@@ -1567,3 +1567,246 @@ func TestScheduleInheritsRuleParamsAndGovernanceFixes(t *testing.T) {
 	}
 }
 
+func TestGroupScheduleUpdateOwnershipAndTelegramChatConsistency(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 22, 18, 0, 0, 0, time.Local)
+	env := newTestEnvWith(t, func(cfg *Config) {
+		cfg.AutoDispatch = false
+		cfg.Now = func() time.Time { return now }
+	})
+	env.registerBackend("b1", model.BackendOnline)
+
+	// Create an additional instance admin with a bound Telegram ID ("777") who is NOT in group -10094,
+	// while "root" remains an unbound instance admin.
+	if _, err := env.ctrl.CreateUser(ctx, "root", UserInput{ID: "admin_tg", Role: RoleAdmin}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.store.db.ExecContext(ctx, "INSERT INTO telegram_bindings(telegram_id, user_id) VALUES(?, ?)", "777", "admin_tg"); err != nil {
+		t.Fatal(err)
+	}
+
+	adminInGroup := false
+	adminIsGroupAdmin := false
+	env.ctrl.SetGroupMemberVerifier(func(ctx context.Context, groupID, telegramID string) (GroupMembership, error) {
+		switch telegramID {
+		case "940", "941":
+			return GroupMembership{Member: true, Admin: true}, nil
+		case "777":
+			return GroupMembership{Member: adminInGroup, Admin: adminIsGroupAdmin}, nil
+		default:
+			return GroupMembership{}, nil
+		}
+	})
+
+	if _, err := env.ctrl.AllocateGroup(ctx, "root", GroupAllocation{
+		ID: "-10094", Name: "OwnerGroup", Enabled: true, Backends: []string{"b1"}, Limits: GroupLimits{-1, -1, -1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gSub, err := env.ctrl.CreateSubscription(ctx, "940", SubscriptionInput{
+		GroupID: "-10094", Name: "Owner Sub", SourceKind: SubSourceNativeYAML, Source: multiNodeYAMLInput().Value,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gSched, err := env.ctrl.CreateSchedule(ctx, "940", ScheduleInput{
+		SubscriptionID: gSub.ID,
+		Name:           "Initial Group Check",
+		CronExpr:       "@hourly",
+		Backends:       []string{"b1"},
+		Items:          []string{engine.ItemTCPPing},
+		AlertConfig: AlertConfig{
+			Enabled:        true,
+			NotifyTelegram: true,
+			TelegramChatID: -10094,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Instance admin WITH bound Telegram ("admin_tg" -> "777") who is NOT a member of -10094
+	//    updates the schedule. Ownership MUST remain with "940" so RunDueSchedules succeeds.
+	updatedByNonMemberAdmin, err := env.ctrl.UpdateSchedule(ctx, "admin_tg", gSched.ID, ScheduleInput{
+		SubscriptionID: gSub.ID,
+		Name:           "Edited By Non-Member Admin",
+		CronExpr:       "@hourly",
+		Backends:       []string{"b1"},
+		Items:          []string{engine.ItemTCPPing},
+		AlertConfig: AlertConfig{
+			Enabled:        true,
+			NotifyTelegram: true,
+			TelegramChatID: 940, // original owner's DM remains valid because ownership stays with 940
+		},
+	})
+	if err != nil {
+		t.Fatalf("non-member instance admin update failed: %v", err)
+	}
+	if updatedByNonMemberAdmin.UserID != "940" {
+		t.Fatalf("non-member instance admin overwrote user_id to %q, want %q", updatedByNonMemberAdmin.UserID, "940")
+	}
+	if got := env.ctrl.resolveScheduleTelegramChat(ctx, updatedByNonMemberAdmin); got != 940 {
+		t.Fatalf("resolveScheduleTelegramChat = %d, want 940", got)
+	}
+	// RunDueSchedules must succeed cleanly without 403 or circuit-breaker failure.
+	now = now.Add(2 * time.Hour)
+	triggered, err := env.ctrl.RunDueSchedules(ctx, now)
+	if err != nil || triggered != 1 {
+		t.Fatalf("RunDueSchedules after non-member admin edit = %d err=%v, want 1", triggered, err)
+	}
+	reloaded, err := env.ctrl.loadSchedule(ctx, gSched.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.LastTaskID == "" || reloaded.ConsecutiveFailures != 0 || !reloaded.Enabled {
+		t.Fatalf("unexpected schedule state after RunDueSchedules: %+v", reloaded)
+	}
+	// Finish task so next RunDueSchedules won't skip due to active task.
+	rec1, err := env.ctrl.store.loadTask(reloaded.LastTaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.ApplyReceipt(ctx, Receipt{
+		TaskID:    rec1.Task.ID,
+		BackendID: "b1",
+		Attempt:   1,
+		Final:     true,
+		Measurements: []model.Measurement{
+			{NodeID: rec1.Nodes[0].InstanceID, BackendID: "b1", ItemID: engine.ItemTCPPing, Status: model.StatusSuccess, HasValue: true, Value: 30},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Write-time vs delivery-time TelegramChatID consistency:
+	//    When an unbound or non-member instance admin does NOT take ownership (sc.UserID stays "940"),
+	//    setting an arbitrary TelegramChatID must be rejected at write time (rather than silently dropped at delivery).
+	for _, editor := range []string{"root", "admin_tg"} {
+		if _, err := env.ctrl.UpdateSchedule(ctx, editor, gSched.ID, ScheduleInput{
+			SubscriptionID: gSub.ID,
+			Name:           "Custom Chat Attempt",
+			CronExpr:       "@hourly",
+			Backends:       []string{"b1"},
+			Items:          []string{engine.ItemTCPPing},
+			AlertConfig: AlertConfig{
+				Enabled:        true,
+				NotifyTelegram: true,
+				TelegramChatID: 555666777,
+			},
+		}); !IsCode(err, CodeForbidden) {
+			t.Fatalf("editor=%s custom TelegramChatID while owner stays non-admin err=%v, want forbidden", editor, err)
+		}
+	}
+
+	// 3. When group has ListedOnly=true and instance admin is a regular non-listed member,
+	//    ownership still stays with "940" so scheduled execution does not fail ListedOnly policy.
+	g, err := env.ctrl.Group(ctx, "-10094")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Policy.ListedOnly = true
+	if _, err := env.ctrl.ConfigureGroup(ctx, "940", "-10094", g.Policy); err != nil {
+		t.Fatal(err)
+	}
+	adminInGroup = true
+	adminIsGroupAdmin = false
+	updatedListed, err := env.ctrl.UpdateSchedule(ctx, "admin_tg", gSched.ID, ScheduleInput{
+		SubscriptionID: gSub.ID,
+		Name:           "ListedOnly Non-Listed Member Admin Edit",
+		CronExpr:       "@hourly",
+		Backends:       []string{"b1"},
+		Items:          []string{engine.ItemTCPPing},
+		AlertConfig: AlertConfig{
+			Enabled:        true,
+			NotifyTelegram: true,
+			TelegramChatID: -10094,
+		},
+	})
+	if err != nil {
+		t.Fatalf("update under ListedOnly failed: %v", err)
+	}
+	if updatedListed.UserID != "940" {
+		t.Fatalf("non-listed regular member instance admin overwrote user_id to %q, want %q", updatedListed.UserID, "940")
+	}
+
+	// 4. When instance admin IS a verified group admin (eligible to execute in the group),
+	//    ownership transfers to admin_tg, custom TelegramChatID is accepted at both write and delivery,
+	//    and RunDueSchedules succeeds.
+	adminIsGroupAdmin = true
+	updatedByMemberAdmin, err := env.ctrl.UpdateSchedule(ctx, "admin_tg", gSched.ID, ScheduleInput{
+		SubscriptionID: gSub.ID,
+		Name:           "Edited By Group-Member Instance Admin",
+		CronExpr:       "@hourly",
+		Backends:       []string{"b1"},
+		Items:          []string{engine.ItemTCPPing},
+		AlertConfig: AlertConfig{
+			Enabled:        true,
+			NotifyTelegram: true,
+			TelegramChatID: 555666777,
+		},
+	})
+	if err != nil {
+		t.Fatalf("member instance admin update failed: %v", err)
+	}
+	if updatedByMemberAdmin.UserID != "admin_tg" {
+		t.Fatalf("member instance admin user_id = %q, want %q", updatedByMemberAdmin.UserID, "admin_tg")
+	}
+	if got := env.ctrl.resolveScheduleTelegramChat(ctx, updatedByMemberAdmin); got != 555666777 {
+		t.Fatalf("resolveScheduleTelegramChat for admin owner = %d, want 555666777", got)
+	}
+	now = now.Add(2 * time.Hour)
+	triggered, err = env.ctrl.RunDueSchedules(ctx, now)
+	if err != nil || triggered != 1 {
+		t.Fatalf("RunDueSchedules for member instance admin owner = %d err=%v, want 1", triggered, err)
+	}
+	reloaded2, err := env.ctrl.loadSchedule(ctx, gSched.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec2, err := env.ctrl.store.loadTask(reloaded2.LastTaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.ctrl.ApplyReceipt(ctx, Receipt{
+		TaskID:    rec2.Task.ID,
+		BackendID: "b1",
+		Attempt:   1,
+		Final:     true,
+		Measurements: []model.Measurement{
+			{NodeID: rec2.Nodes[0].InstanceID, BackendID: "b1", ItemID: engine.ItemTCPPing, Status: model.StatusSuccess, HasValue: true, Value: 30},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 5. Another non-instance-admin group admin ("941") edits the schedule:
+	//    ownership transfers to "941", own TelegramChatID is accepted, and RunDueSchedules succeeds.
+	updatedByOtherGroupAdmin, err := env.ctrl.UpdateSchedule(ctx, "941", gSched.ID, ScheduleInput{
+		SubscriptionID: gSub.ID,
+		Name:           "Edited By Group Admin 941",
+		CronExpr:       "@hourly",
+		Backends:       []string{"b1"},
+		Items:          []string{engine.ItemTCPPing},
+		AlertConfig: AlertConfig{
+			Enabled:        true,
+			NotifyTelegram: true,
+			TelegramChatID: 941,
+		},
+	})
+	if err != nil {
+		t.Fatalf("other group admin update failed: %v", err)
+	}
+	if updatedByOtherGroupAdmin.UserID != "941" {
+		t.Fatalf("other group admin user_id = %q, want %q", updatedByOtherGroupAdmin.UserID, "941")
+	}
+	if got := env.ctrl.resolveScheduleTelegramChat(ctx, updatedByOtherGroupAdmin); got != 941 {
+		t.Fatalf("resolveScheduleTelegramChat for 941 = %d, want 941", got)
+	}
+	now = now.Add(2 * time.Hour)
+	triggered, err = env.ctrl.RunDueSchedules(ctx, now)
+	if err != nil || triggered != 1 {
+		t.Fatalf("RunDueSchedules for group admin 941 = %d err=%v, want 1", triggered, err)
+	}
+}
+
+
