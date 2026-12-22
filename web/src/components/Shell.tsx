@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   CalendarClock,
   ChevronRight,
+  Globe,
   History,
   Layers,
   LayoutDashboard,
@@ -25,7 +26,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { Badge, Drawer, Select } from "@/components/ui";
+import { Badge, Drawer, Select, useOverlayLayer } from "@/components/ui";
 import { CommandPalette } from "@/components/CommandPalette";
 import { t } from "@/i18n";
 import { useApp } from "@/context/AppContext";
@@ -110,6 +111,8 @@ export function Shell({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [activePopoverOpen, setActivePopoverOpen] = useState(false);
   const activePopoverRef = useRef<HTMLDivElement | null>(null);
+  const activePopoverTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const activePopoverSkipFocusRef = useRef(false);
   const isMac = useMemo(detectMacPlatform, []);
 
   const toggleSidebar = () => {
@@ -137,7 +140,19 @@ export function Shell({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // Close active tasks popover when empty or on outside click / Escape
+  // Coordinate active tasks popover focus entry, focus return, and stacked
+  // Escape handling with ui.tsx's overlay layer stack (e.g. CommandPalette).
+  useOverlayLayer({
+    open: activePopoverOpen && activeTasks.length > 0,
+    onClose: () => setActivePopoverOpen(false),
+    containerRef: activePopoverRef,
+    skipRestoreFocusRef: activePopoverSkipFocusRef,
+    restoreFocusRef: activePopoverTriggerRef,
+    autoFocusContainer: true,
+    lockScroll: false,
+  });
+
+  // Close active tasks popover when empty or on outside pointer click
   useEffect(() => {
     if (activeTasks.length === 0 && activePopoverOpen) {
       setActivePopoverOpen(false);
@@ -147,28 +162,25 @@ export function Shell({
   useEffect(() => {
     if (!activePopoverOpen) return;
     const onPointerDown = (e: PointerEvent) => {
+      if (paletteOpen) return;
       const target = e.target as Node | null;
       if (!target) return;
       if (activePopoverRef.current?.contains(target)) return;
-      const trigger = (target as HTMLElement).closest?.(
-        "[data-active-tasks-trigger]"
+      const el = target instanceof Element ? target : target.parentElement;
+      if (el?.closest("[data-active-tasks-trigger]")) return;
+      // Preserve focus on another interactive element if the user clicked one
+      activePopoverSkipFocusRef.current = Boolean(
+        el?.closest(
+          'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])'
+        )
       );
-      if (trigger) return;
       setActivePopoverOpen(false);
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setActivePopoverOpen(false);
-      }
-    };
     document.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
     };
-  }, [activePopoverOpen]);
+  }, [activePopoverOpen, paletteOpen]);
 
   // Close mobile drawer on route change
   useEffect(() => {
@@ -608,9 +620,14 @@ export function Shell({
             <button
               type="button"
               data-active-tasks-trigger="sidebar"
+              aria-haspopup="dialog"
               aria-expanded={activePopoverOpen}
               aria-label={t("进行中的任务（{0}）", activeTasks.length)}
-              onClick={() => setActivePopoverOpen((prev) => !prev)}
+              onClick={(e) => {
+                activePopoverTriggerRef.current = e.currentTarget;
+                activePopoverSkipFocusRef.current = false;
+                setActivePopoverOpen((prev) => !prev);
+              }}
               title={
                 sidebarCollapsed
                   ? t("{0} 个任务进行中 ({1}%)", activeTasks.length, aggregateActiveProgress)
@@ -667,9 +684,9 @@ export function Shell({
       {/* Right Shell Column: Compact Top Context Bar + Content Canvas */}
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="nav-glass sticky top-0 z-30 border-b border-[var(--line)]">
-          <div className="mx-auto flex h-[52px] w-full max-w-[1440px] items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
+          <div className="mx-auto flex h-[52px] w-full max-w-[1440px] items-center justify-between gap-1.5 px-3 sm:gap-3 sm:px-6">
             {/* Header Left: Mobile Menu + Brand / Desktop Page Context & Admin Return */}
-            <div className="flex min-w-0 items-center gap-2">
+            <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 aria-label={t("打开导航菜单")}
@@ -682,7 +699,8 @@ export function Shell({
               {/* Mobile brand lockup */}
               <a
                 href="#home"
-                className="flex shrink-0 items-center gap-2 rounded-lg py-1 pr-1 transition-opacity hover:opacity-85 md:hidden"
+                aria-label="Shione"
+                className="flex shrink-0 items-center gap-2 rounded-lg py-1 pr-0.5 transition-opacity hover:opacity-85 md:hidden"
               >
                 <img
                   src="/assets/mark.svg"
@@ -693,7 +711,7 @@ export function Shell({
                 />
                 <span
                   className={`text-sm font-semibold tracking-tight text-[var(--ink)] ${
-                    groups.length > 0 ? "hidden min-[400px]:inline" : "inline"
+                    isAdminMode ? "hidden" : "hidden min-[400px]:inline"
                   }`}
                 >
                   Shione
@@ -758,9 +776,14 @@ export function Shell({
                 <button
                   type="button"
                   data-active-tasks-trigger="topbar"
+                  aria-haspopup="dialog"
                   aria-expanded={activePopoverOpen}
                   aria-label={t("进行中的任务（{0}）", activeTasks.length)}
-                  onClick={() => setActivePopoverOpen((prev) => !prev)}
+                  onClick={(e) => {
+                    activePopoverTriggerRef.current = e.currentTarget;
+                    activePopoverSkipFocusRef.current = false;
+                    setActivePopoverOpen((prev) => !prev);
+                  }}
                   className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--brand-line)] bg-[var(--brand-soft)] px-2 text-xs font-semibold tabular-nums text-[var(--brand-ink)] transition-colors hover:bg-[var(--brand-soft)]/80 md:hidden"
                 >
                   <span
@@ -768,7 +791,7 @@ export function Shell({
                     className="status-pulse h-2 w-2 rounded-full bg-[var(--brand)] text-[var(--brand)]"
                   />
                   <span>{activeTasks.length}</span>
-                  <span className="hidden min-[380px]:inline text-[11px] opacity-85">
+                  <span className="hidden min-[420px]:inline text-[11px] opacity-85">
                     {aggregateActiveProgress}%
                   </span>
                 </button>
@@ -788,7 +811,7 @@ export function Shell({
                     options={workspaceOptions}
                     align="right"
                     minMenuWidth={212}
-                    className={`min-w-[70px] max-w-[126px] rounded-lg px-2 py-1 text-xs font-medium min-[420px]:max-w-[156px] sm:max-w-[188px] ${
+                    className={`min-w-[64px] max-w-[96px] rounded-lg px-2 py-1 text-xs font-medium min-[380px]:max-w-[132px] min-[440px]:max-w-[164px] sm:max-w-[118px] md:max-w-[188px] ${
                       activeGroup
                         ? "border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
                         : "border-[var(--line)] bg-[var(--surface-2)]/70"
@@ -816,7 +839,7 @@ export function Shell({
               <button
                 type="button"
                 onClick={toggleLang}
-                className="btn-ghost inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-lg px-2 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                className="btn-ghost hidden h-8 shrink-0 items-center whitespace-nowrap rounded-lg px-2 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)] sm:inline-flex"
               >
                 {lang === "en" ? "中文" : "EN"}
               </button>
@@ -828,7 +851,7 @@ export function Shell({
                   theme === "dark" ? t("切换到浅色") : t("切换到深色")
                 }
                 title={theme === "dark" ? t("切换到浅色") : t("切换到深色")}
-                className="btn-ghost inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--ink)]"
+                className="btn-ghost hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--ink)] sm:inline-flex"
               >
                 {theme === "dark" ? (
                   <Sun aria-hidden="true" className="h-4 w-4" />
@@ -842,7 +865,7 @@ export function Shell({
                 onClick={logout}
                 title={t("退出登录")}
                 aria-label={t("退出登录")}
-                className="btn-ghost inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--bad)]"
+                className="btn-ghost hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--bad)] sm:inline-flex"
               >
                 <LogOut aria-hidden="true" className="h-4 w-4" />
               </button>
@@ -877,7 +900,8 @@ export function Shell({
           ref={activePopoverRef}
           role="dialog"
           aria-label={t("活跃任务速览")}
-          className={`panel-elevated diag-popover fixed z-50 w-[min(340px,calc(100vw-1.5rem))] overflow-hidden rounded-xl ${
+          tabIndex={-1}
+          className={`panel-elevated diag-popover fixed z-50 w-[min(340px,calc(100vw-1.5rem))] overflow-hidden rounded-xl focus:outline-none ${
             sidebarCollapsed
               ? "right-3 top-[58px] md:bottom-4 md:left-[76px] md:right-auto md:top-auto"
               : "right-3 top-[58px] md:bottom-4 md:left-[248px] md:right-auto md:top-auto"
@@ -896,7 +920,10 @@ export function Shell({
             <button
               type="button"
               aria-label={t("关闭窗口")}
-              onClick={() => setActivePopoverOpen(false)}
+              onClick={() => {
+                activePopoverSkipFocusRef.current = false;
+                setActivePopoverOpen(false);
+              }}
               className="rounded-md p-1 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
             >
               <X className="h-3.5 w-3.5" />
@@ -912,6 +939,7 @@ export function Shell({
                   key={task.task_id}
                   type="button"
                   onClick={() => {
+                    activePopoverSkipFocusRef.current = true;
                     setActivePopoverOpen(false);
                     navigateTo(`task/${encodeURIComponent(task.task_id)}`);
                   }}
@@ -974,6 +1002,48 @@ export function Shell({
         }
         subtitle={
           activeGroupObj ? activeGroupObj.name : t("个人空间")
+        }
+        footer={
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={toggleLang}
+                className="btn-secondary inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium"
+              >
+                <Globe aria-hidden="true" className="h-3.5 w-3.5" />
+                <span>{lang === "en" ? "中文" : "EN"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={toggleTheme}
+                aria-label={
+                  theme === "dark" ? t("切换到浅色") : t("切换到深色")
+                }
+                className="btn-secondary inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium"
+              >
+                {theme === "dark" ? (
+                  <Sun aria-hidden="true" className="h-3.5 w-3.5" />
+                ) : (
+                  <Moon aria-hidden="true" className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {theme === "dark" ? t("切换到浅色") : t("切换到深色")}
+                </span>
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                void logout();
+              }}
+              className="btn-ghost inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-[var(--bad)] hover:bg-[var(--bad-soft)]"
+            >
+              <LogOut aria-hidden="true" className="h-3.5 w-3.5" />
+              <span>{t("退出登录")}</span>
+            </button>
+          </div>
         }
       >
         <div className="space-y-4">

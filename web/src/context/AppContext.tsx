@@ -28,6 +28,32 @@ export type BootStage = "loading" | "setup" | "login" | "ready" | "mini-error";
 
 const ACTIVE_TASK_STATES = new Set(["pending", "running", "canceling"]);
 
+function isIsolatedPublicLocation(): boolean {
+  if (typeof window === "undefined") return true;
+  const path = window.location.pathname || "";
+  const hash = window.location.hash || "";
+  return (
+    path === "/share" ||
+    path.startsWith("/share/") ||
+    hash.startsWith("#share") ||
+    hash.startsWith("#/share") ||
+    hash.startsWith("#invite") ||
+    hash.startsWith("#/invite")
+  );
+}
+
+function isHistoryLocation(): boolean {
+  if (typeof window === "undefined") return false;
+  const hash = window.location.hash || "";
+  return hash.startsWith("#history") || hash.startsWith("#/history");
+}
+
+function isTaskDetailLocation(): boolean {
+  if (typeof window === "undefined") return false;
+  const hash = window.location.hash || "";
+  return hash.startsWith("#task/") || hash.startsWith("#/task/");
+}
+
 export function notifyActiveTasksChanged(): void {
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event("shione-tasks-changed"));
@@ -87,8 +113,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [canManageGroup, setCanManageGroup] = useState(false);
   const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
   const [activeTasks, setActiveTasks] = useState<TaskStatus[]>([]);
-  const activeTasksInFlightRef = useRef(false);
+  const activeTasksSeqRef = useRef(0);
+  const activeTasksAbortRef = useRef<AbortController | null>(null);
+  const activeTasksCountRef = useRef(0);
+  activeTasksCountRef.current = activeTasks.length;
   const [online, setOnline] = useState(() => navigator.onLine !== false);
+  const onlineRef = useRef(online);
+  onlineRef.current = online;
+  const prevOnlineRef = useRef(online);
   const [theme, setThemeState] = useState<"light" | "dark">(() =>
     document.documentElement.dataset.theme === "dark" ? "dark" : "light"
   );
@@ -119,22 +151,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshActiveTasks = useCallback(async () => {
-    if (stage !== "ready" || !account || !online) return;
-    if (window.location.hash.startsWith("#invite")) return;
-    if (activeTasksInFlightRef.current) return;
-    activeTasksInFlightRef.current = true;
+    if (stage !== "ready" || !account || !onlineRef.current) return;
+    if (isIsolatedPublicLocation()) return;
+
+    activeTasksAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    activeTasksAbortRef.current = ctrl;
+    const seq = ++activeTasksSeqRef.current;
+
     try {
       const qs = new URLSearchParams({ limit: "20" });
       if (activeGroup) qs.set("group_id", activeGroup);
-      const res = await api<TaskListResponse>(`/v1/tasks?${qs.toString()}`);
+      const res = await api<TaskListResponse>(`/v1/tasks?${qs.toString()}`, {
+        signal: ctrl.signal,
+      });
+      if (ctrl.signal.aborted || seq !== activeTasksSeqRef.current) return;
       const list = Array.isArray(res?.tasks) ? res.tasks : [];
       setActiveTasks(list.filter((item) => ACTIVE_TASK_STATES.has(item.state)));
     } catch {
-      // Ignore transient network errors; retain last known state until next check
+      // Ignore abort & transient network errors; retain last known state until next check
     } finally {
-      activeTasksInFlightRef.current = false;
+      if (activeTasksAbortRef.current === ctrl) {
+        activeTasksAbortRef.current = null;
+      }
     }
-  }, [stage, account, online, activeGroup]);
+  }, [stage, account, activeGroup]);
 
   // loadGroups refreshes the group list and resolves the group of the
   // current URL. It reports the active group and whether the actor manages it.
@@ -265,6 +306,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       url.searchParams.delete("rule");
       url.hash = "#home";
       window.history.replaceState(null, "", url);
+      activeTasksAbortRef.current?.abort();
+      activeTasksAbortRef.current = null;
+      activeTasksSeqRef.current += 1;
+      setActiveTasks([]);
       setActiveGroupState(groupId);
       setContinuationId("");
       await checkGroupPermission(groupId);
@@ -328,6 +373,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setContinuationId("");
     setCanManageGroup(false);
     setSystemInfo(null);
+    activeTasksAbortRef.current?.abort();
+    activeTasksAbortRef.current = null;
+    activeTasksSeqRef.current += 1;
     setActiveTasks([]);
     window.history.replaceState(null, "", window.location.pathname);
     const tg = getTelegramBridge();
@@ -365,37 +413,83 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     paintThemeSurface(theme);
   }, [theme]);
 
-  // Global active task awareness: check on space/route/visibility changes and
-  // poll lightly every 5s only while there are running/queued tasks visible.
+  // Global active task awareness: abort and reset on space switch, refresh on
+  // boot/space-switch, explicit task change events, visibility, entering #task/,
+  // or while active tasks exist. Never race HistoryPage's /v1/tasks fetch or
+  // fire on isolated #share / #invite views.
   useEffect(() => {
+    activeTasksAbortRef.current?.abort();
+    activeTasksAbortRef.current = null;
+    activeTasksSeqRef.current += 1;
+    setActiveTasks([]);
+
     if (stage !== "ready" || !account) {
-      setActiveTasks([]);
       return;
     }
-    void refreshActiveTasks();
 
-    const onTasksChanged = () => void refreshActiveTasks();
+    if (!isHistoryLocation() && !isIsolatedPublicLocation()) {
+      void refreshActiveTasks();
+    }
+
+    const onTasksChanged = () => {
+      if (!isIsolatedPublicLocation()) {
+        void refreshActiveTasks();
+      }
+    };
+    const onHashChange = () => {
+      if (isHistoryLocation() || isIsolatedPublicLocation()) return;
+      if (isTaskDetailLocation() || activeTasksCountRef.current > 0) {
+        void refreshActiveTasks();
+      }
+    };
     const onVisibility = () => {
-      if (document.visibilityState === "visible") {
+      if (
+        document.visibilityState === "visible" &&
+        !isHistoryLocation() &&
+        !isIsolatedPublicLocation()
+      ) {
         void refreshActiveTasks();
       }
     };
     window.addEventListener("shione-tasks-changed", onTasksChanged);
-    window.addEventListener("hashchange", onTasksChanged);
+    window.addEventListener("hashchange", onHashChange);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      activeTasksAbortRef.current?.abort();
+      activeTasksAbortRef.current = null;
+      activeTasksSeqRef.current += 1;
       window.removeEventListener("shione-tasks-changed", onTasksChanged);
-      window.removeEventListener("hashchange", onTasksChanged);
+      window.removeEventListener("hashchange", onHashChange);
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [stage, account, activeGroup, refreshActiveTasks]);
+
+  // Refresh once when connectivity recovers from offline -> online
+  useEffect(() => {
+    const wasOnline = prevOnlineRef.current;
+    prevOnlineRef.current = online;
+    if (
+      !wasOnline &&
+      online &&
+      stage === "ready" &&
+      account &&
+      !isHistoryLocation() &&
+      !isIsolatedPublicLocation()
+    ) {
+      void refreshActiveTasks();
+    }
+  }, [online, stage, account, refreshActiveTasks]);
 
   useEffect(() => {
     if (stage !== "ready" || !account || !online || activeTasks.length === 0) {
       return;
     }
     const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
+      if (
+        document.visibilityState === "visible" &&
+        !isHistoryLocation() &&
+        !isIsolatedPublicLocation()
+      ) {
         void refreshActiveTasks();
       }
     }, 5000);

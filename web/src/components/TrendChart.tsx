@@ -1,4 +1,4 @@
-import React, { useId, useMemo, useState } from "react";
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Activity, ArrowUpRight, Gauge, ShieldCheck, Timer } from "lucide-react";
 import { Badge, SegmentedControl } from "@/components/ui";
 import { t } from "@/i18n";
@@ -102,6 +102,8 @@ export function TrendChart({
   const [internalMetric, setInternalMetric] =
     useState<TrendMetricKey>("pass_rate");
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [measuredWidth, setMeasuredWidth] = useState<number>(0);
   const gradId = useId();
 
   const metric = controlledMetric ?? internalMetric;
@@ -109,6 +111,10 @@ export function TrendChart({
     if (onMetricChange) onMetricChange(next);
     else setInternalMetric(next);
   };
+
+  useEffect(() => {
+    setHoverIdx(null);
+  }, [metric]);
 
   const sortedPoints = useMemo(() => {
     return [...points].sort(
@@ -208,13 +214,56 @@ export function TrendChart({
     }
   }, [metric, speedUnit]);
 
-  const width = 680;
-  const padLeft = 52;
-  const padRight = 18;
-  const padTop = 18;
-  const padBottom = 30;
-  const plotW = width - padLeft - padRight;
-  const plotH = Math.max(100, height - padTop - padBottom);
+  const hasMetricData = useMemo(
+    () =>
+      series.some(
+        (s) =>
+          (s.primary !== null && Number.isFinite(s.primary)) ||
+          (s.secondary !== null &&
+            s.secondary !== undefined &&
+            Number.isFinite(s.secondary))
+      ),
+    [series]
+  );
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0) {
+        setMeasuredWidth(Math.round(rect.width));
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect?.width;
+      if (w && w > 0) {
+        setMeasuredWidth(Math.round(w));
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasMetricData, points.length, metric]);
+
+  const hasMeasured = measuredWidth > 0;
+  const svgWidth = hasMeasured ? Math.max(240, measuredWidth) : 420;
+  const isCompact = svgWidth < 400;
+  const svgHeight = isCompact ? Math.min(height, 188) : height;
+  const padLeft =
+    metric === "download" || metric === "upload"
+      ? isCompact
+        ? 56
+        : 64
+      : isCompact
+        ? 42
+        : 52;
+  const padRight = isCompact ? 10 : 16;
+  const padTop = 16;
+  const padBottom = 26;
+  const plotW = Math.max(120, svgWidth - padLeft - padRight);
+  const plotH = Math.max(100, svgHeight - padTop - padBottom);
 
   const layout = useMemo(() => {
     const vals: number[] = [];
@@ -267,8 +316,8 @@ export function TrendChart({
         ? n === 1
           ? [0]
           : []
-        : n === 2
-          ? [0, 1]
+        : isCompact || n === 2
+          ? [0, n - 1]
           : [0, Math.floor((n - 1) / 2), n - 1];
 
     return {
@@ -282,7 +331,7 @@ export function TrendChart({
       xTickIndices,
       xAt,
     };
-  }, [series, chartMeta.fixedMax, plotW, plotH]);
+  }, [series, chartMeta.fixedMax, padLeft, plotW, plotH, isCompact]);
 
   const activeIdx =
     hoverIdx !== null && hoverIdx >= 0 && hoverIdx < series.length
@@ -383,208 +432,270 @@ export function TrendChart({
             {emptyText || t("暂无足够的历史巡检或测速趋势数据")}
           </p>
         </div>
+      ) : !hasMetricData ? (
+        <div className="flex h-44 flex-col items-center justify-center rounded-xl border border-dashed border-[var(--line-strong)] bg-[var(--surface-2)]/35 px-4 text-center">
+          <Activity className="mb-2 h-5 w-5 text-[var(--muted)]" />
+          <p className="text-xs font-medium text-[var(--ink-2)]">
+            {t("当前时间范围内暂无{0}记录", chartMeta.primaryLabel)}
+          </p>
+          <p className="mt-1 text-[11px] text-[var(--muted)]">
+            {t("已记录 {0} 次历史任务，但未包含此项指标数据", series.length)}
+          </p>
+        </div>
       ) : (
         <div
           className="relative rounded-xl border border-[var(--line)] bg-[var(--surface)]/70 p-2 sm:p-3"
           onMouseLeave={() => setHoverIdx(null)}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setHoverIdx(null);
+            }
+          }}
         >
-          <svg
-            viewBox={`0 0 ${width} ${height}`}
-            className="block w-full select-none overflow-visible"
-            style={{ height: `${height}px` }}
-            role="img"
-            aria-label={chartMeta.primaryLabel}
-          >
-            <defs>
-              <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                <stop
-                  offset="0%"
-                  stopColor={chartMeta.stroke}
-                  stopOpacity="0.22"
-                />
-                <stop
-                  offset="100%"
-                  stopColor={chartMeta.stroke}
-                  stopOpacity="0.01"
-                />
-              </linearGradient>
-            </defs>
+          <div ref={containerRef} className="w-full">
+            <svg
+              viewBox={`0 0 ${svgWidth} ${svgHeight}`}
+              className={`block w-full select-none touch-pan-y overflow-visible ${
+                hasMeasured ? "" : "h-auto"
+              }`}
+              style={hasMeasured ? { height: `${svgHeight}px` } : undefined}
+              role="img"
+              aria-label={chartMeta.primaryLabel}
+            >
+              <defs>
+                <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+                  <stop
+                    offset="0%"
+                    stopColor={chartMeta.stroke}
+                    stopOpacity="0.22"
+                  />
+                  <stop
+                    offset="100%"
+                    stopColor={chartMeta.stroke}
+                    stopOpacity="0.01"
+                  />
+                </linearGradient>
+              </defs>
 
-            {/* Horizontal grid lines & Y axis labels */}
-            {layout.yTicks.map((tick, idx) => (
-              <g key={idx}>
-                <line
-                  x1={padLeft}
-                  y1={tick.y}
-                  x2={width - padRight}
-                  y2={tick.y}
-                  stroke="var(--line)"
-                  strokeDasharray={idx === 0 ? undefined : "3 3"}
-                  strokeWidth={1}
-                />
+              {/* Horizontal grid lines & Y axis labels */}
+              {layout.yTicks.map((tick, idx) => (
+                <g key={idx}>
+                  <line
+                    x1={padLeft}
+                    y1={tick.y}
+                    x2={svgWidth - padRight}
+                    y2={tick.y}
+                    stroke="var(--line)"
+                    strokeDasharray={idx === 0 ? undefined : "3 3"}
+                    strokeWidth={1}
+                  />
+                  <text
+                    x={padLeft - 7}
+                    y={tick.y + 3.5}
+                    textAnchor="end"
+                    fill="var(--muted)"
+                    fontSize={isCompact ? "10" : "10.5"}
+                    className="tabular-nums"
+                  >
+                    {chartMeta.formatValue(tick.value)}
+                  </text>
+                </g>
+              ))}
+
+              {/* X axis labels */}
+              {layout.xTickIndices.map((idx) => (
                 <text
-                  x={padLeft - 8}
-                  y={tick.y + 3.5}
-                  textAnchor="end"
+                  key={idx}
+                  x={layout.xAt(idx)}
+                  y={svgHeight - 6}
+                  textAnchor={
+                    idx === 0
+                      ? "start"
+                      : idx === series.length - 1
+                        ? "end"
+                        : "middle"
+                  }
                   fill="var(--muted)"
-                  fontSize="10"
+                  fontSize={isCompact ? "10" : "10.5"}
                   className="tabular-nums"
                 >
-                  {chartMeta.formatValue(tick.value)}
+                  {formatShortAxisTime(series[idx].raw.recorded_at)}
                 </text>
-              </g>
-            ))}
+              ))}
 
-            {/* X axis labels */}
-            {layout.xTickIndices.map((idx) => (
-              <text
-                key={idx}
-                x={layout.xAt(idx)}
-                y={height - 8}
-                textAnchor={
-                  idx === 0
-                    ? "start"
-                    : idx === series.length - 1
-                      ? "end"
-                      : "middle"
-                }
-                fill="var(--muted)"
-                fontSize="10"
-                className="tabular-nums"
-              >
-                {formatShortAxisTime(series[idx].raw.recorded_at)}
-              </text>
-            ))}
+              {/* Primary gradient area fill */}
+              {layout.primaryArea && (
+                <path d={layout.primaryArea} fill={`url(#${gradId})`} />
+              )}
 
-            {/* Primary gradient area fill */}
-            {layout.primaryArea && (
-              <path d={layout.primaryArea} fill={`url(#${gradId})`} />
-            )}
+              {/* Secondary dashed curve (peak speed / min latency) */}
+              {layout.secondaryLine && (
+                <path
+                  d={layout.secondaryLine}
+                  fill="none"
+                  stroke={chartMeta.secondaryStroke}
+                  strokeWidth={1.5}
+                  strokeDasharray="4 3"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              )}
 
-            {/* Secondary dashed curve (peak speed / min latency) */}
-            {layout.secondaryLine && (
-              <path
-                d={layout.secondaryLine}
-                fill="none"
-                stroke={chartMeta.secondaryStroke}
-                strokeWidth={1.5}
-                strokeDasharray="4 3"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            )}
+              {/* Primary curve */}
+              {layout.primaryLine && (
+                <path
+                  d={layout.primaryLine}
+                  fill="none"
+                  stroke={chartMeta.stroke}
+                  strokeWidth={2.2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              )}
 
-            {/* Primary curve */}
-            {layout.primaryLine && (
-              <path
-                d={layout.primaryLine}
-                fill="none"
-                stroke={chartMeta.stroke}
-                strokeWidth={2.2}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            )}
+              {/* Active vertical crosshair */}
+              {activeIdx !== null && (
+                <line
+                  x1={layout.xAt(activeIdx)}
+                  y1={padTop}
+                  x2={layout.xAt(activeIdx)}
+                  y2={padTop + plotH}
+                  stroke="var(--line-strong)"
+                  strokeWidth={1}
+                  strokeDasharray="3 3"
+                />
+              )}
 
-            {/* Active vertical crosshair */}
-            {activeIdx !== null && (
-              <line
-                x1={layout.xAt(activeIdx)}
-                y1={padTop}
-                x2={layout.xAt(activeIdx)}
-                y2={padTop + plotH}
-                stroke="var(--line-strong)"
-                strokeWidth={1}
-                strokeDasharray="3 3"
-              />
-            )}
+              {/* Interactive data points */}
+              {series.map((pt, idx) => {
+                const pCoord = layout.primaryCoords[idx];
+                const sCoord = layout.secondaryCoords[idx];
+                const isActive = activeIdx === idx;
+                const clickable = Boolean(onSelectPoint && pt.raw.task_id);
+                const sliceW =
+                  series.length > 1
+                    ? Math.max(12, plotW / Math.max(1, series.length - 1))
+                    : plotW;
+                const hitX = layout.xAt(idx) - sliceW / 2;
 
-            {/* Interactive data points */}
-            {series.map((pt, idx) => {
-              const pCoord = layout.primaryCoords[idx];
-              const sCoord = layout.secondaryCoords[idx];
-              const isActive = activeIdx === idx;
-              const clickable = Boolean(onSelectPoint && pt.raw.task_id);
-              const sliceW =
-                series.length > 1
-                  ? Math.max(12, plotW / Math.max(1, series.length - 1))
-                  : plotW;
-              const hitX = layout.xAt(idx) - sliceW / 2;
-
-              return (
-                <g key={pt.raw.id || `${pt.ts}-${idx}`}>
-                  {sCoord && (
-                    <circle
-                      cx={sCoord.x}
-                      cy={sCoord.y}
-                      r={isActive ? 4 : 2.5}
-                      fill="var(--surface)"
-                      stroke={chartMeta.secondaryStroke}
-                      strokeWidth={1.75}
-                    />
-                  )}
-                  {pCoord && (
-                    <circle
-                      cx={pCoord.x}
-                      cy={pCoord.y}
-                      r={isActive ? 5 : series.length <= 16 ? 3.5 : 2.5}
-                      fill={isActive ? chartMeta.stroke : "var(--surface)"}
-                      stroke={chartMeta.stroke}
-                      strokeWidth={2}
-                    />
-                  )}
-                  <rect
-                    x={Math.max(padLeft - 6, hitX)}
-                    y={padTop}
-                    width={sliceW}
-                    height={plotH}
-                    fill="transparent"
-                    tabIndex={clickable ? 0 : -1}
-                    role={clickable ? "button" : undefined}
-                    aria-label={
-                      clickable
-                        ? `${formatDateTime(pt.raw.recorded_at)} · ${
-                            pt.primary !== null
-                              ? chartMeta.formatValue(pt.primary)
-                              : "—"
-                          }`
-                        : undefined
-                    }
-                    className={
-                      clickable ? "cursor-pointer focus:outline-none" : ""
-                    }
-                    onMouseEnter={() => setHoverIdx(idx)}
-                    onFocus={() => setHoverIdx(idx)}
-                    onBlur={() => setHoverIdx(null)}
-                    onClick={() => {
-                      if (clickable) onSelectPoint?.(pt.raw);
-                    }}
-                    onKeyDown={(e) => {
-                      if (
-                        clickable &&
-                        (e.key === "Enter" || e.key === " ")
-                      ) {
-                        e.preventDefault();
-                        onSelectPoint?.(pt.raw);
+                return (
+                  <g key={pt.raw.id || `${pt.ts}-${idx}`}>
+                    {sCoord && (
+                      <circle
+                        cx={sCoord.x}
+                        cy={sCoord.y}
+                        r={isActive ? 4 : 2.5}
+                        fill="var(--surface)"
+                        stroke={chartMeta.secondaryStroke}
+                        strokeWidth={1.75}
+                      />
+                    )}
+                    {pCoord && (
+                      <circle
+                        cx={pCoord.x}
+                        cy={pCoord.y}
+                        r={isActive ? 5 : series.length <= 16 ? 3.5 : 2.5}
+                        fill={isActive ? chartMeta.stroke : "var(--surface)"}
+                        stroke={chartMeta.stroke}
+                        strokeWidth={2}
+                      />
+                    )}
+                    <rect
+                      x={Math.max(padLeft - 6, hitX)}
+                      y={padTop}
+                      width={sliceW}
+                      height={plotH}
+                      fill="transparent"
+                      tabIndex={clickable ? 0 : -1}
+                      role={clickable ? "button" : undefined}
+                      aria-label={
+                        clickable
+                          ? `${formatDateTime(pt.raw.recorded_at)} · ${
+                              pt.primary !== null
+                                ? chartMeta.formatValue(pt.primary)
+                                : "—"
+                            }`
+                          : undefined
                       }
-                    }}
-                  />
-                </g>
-              );
-            })}
-          </svg>
+                      className={
+                        clickable ? "cursor-pointer focus:outline-none" : ""
+                      }
+                      onMouseEnter={() => setHoverIdx(idx)}
+                      onTouchStart={() => setHoverIdx(idx)}
+                      onFocus={() => setHoverIdx(idx)}
+                      onClick={() => {
+                        setHoverIdx(idx);
+                        if (clickable && !isCompact) onSelectPoint?.(pt.raw);
+                      }}
+                      onKeyDown={(e) => {
+                        if (
+                          clickable &&
+                          (e.key === "Enter" || e.key === " ")
+                        ) {
+                          e.preventDefault();
+                          onSelectPoint?.(pt.raw);
+                        }
+                      }}
+                    />
+                  </g>
+                );
+              })}
+            </svg>
+          </div>
 
-          {/* Floating inspection tooltip */}
+          {/* Compact inspection readout on narrow viewports so tooltip never obscures the chart */}
+          {activePoint && (
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/65 px-2.5 py-2 text-xs tabular-nums sm:hidden">
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-mono text-[11px] text-[var(--muted)]">
+                    {formatDateTime(activePoint.raw.recorded_at)}
+                  </span>
+                  <Badge tone={statusTone(activePoint.raw.state)}>
+                    {statusLabel(activePoint.raw.state)}
+                  </Badge>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <span className="font-semibold text-[var(--ink)]">
+                    {chartMeta.primaryLabel}:{" "}
+                    {activePoint.primary !== null
+                      ? chartMeta.formatValue(activePoint.primary)
+                      : "—"}
+                  </span>
+                  {chartMeta.secondaryLabel &&
+                    activePoint.secondary !== null &&
+                    activePoint.secondary !== undefined && (
+                      <span className="text-[var(--ink-2)]">
+                        {chartMeta.secondaryLabel}:{" "}
+                        {chartMeta.formatValue(activePoint.secondary)}
+                      </span>
+                    )}
+                </div>
+              </div>
+              {onSelectPoint && activePoint.raw.task_id && (
+                <button
+                  type="button"
+                  onClick={() => onSelectPoint(activePoint.raw)}
+                  className="btn-secondary inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--brand-ink)]"
+                >
+                  <span>{t("查看报告")}</span>
+                  <ArrowUpRight className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Floating inspection tooltip on sm+ viewports */}
           {activePoint && activeCoord && (
             <div
-              className="panel-elevated pointer-events-none absolute top-3 z-20 w-56 rounded-xl p-3 text-xs"
+              className="panel-elevated pointer-events-none absolute top-3 z-20 hidden w-56 rounded-xl p-3 text-xs sm:block"
               style={{
                 left:
-                  activeCoord.x > width * 0.56
+                  activeCoord.x > svgWidth * 0.56
                     ? "12px"
                     : undefined,
                 right:
-                  activeCoord.x <= width * 0.56
+                  activeCoord.x <= svgWidth * 0.56
                     ? "12px"
                     : undefined,
               }}

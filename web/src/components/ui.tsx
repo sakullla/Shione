@@ -321,13 +321,17 @@ export function useOverlayLayer({
   onClose,
   containerRef,
   skipRestoreFocusRef,
+  restoreFocusRef,
   autoFocusContainer = false,
+  lockScroll = true,
 }: {
   open: boolean;
   onClose: () => void;
   containerRef?: React.RefObject<HTMLElement | null>;
   skipRestoreFocusRef?: React.MutableRefObject<boolean>;
+  restoreFocusRef?: React.RefObject<HTMLElement | null>;
   autoFocusContainer?: boolean;
+  lockScroll?: boolean;
 }): void {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -340,7 +344,7 @@ export function useOverlayLayer({
         ? document.activeElement
         : null;
 
-    const releaseScrollLock = acquireBodyScrollLock();
+    const releaseScrollLock = lockScroll ? acquireBodyScrollLock() : () => {};
 
     const entryId = nextOverlayEscapeId++;
     overlayEscapeStack.push({ id: entryId, onCloseRef });
@@ -391,16 +395,19 @@ export function useOverlayLayer({
       }
       releaseScrollLock();
 
-      if (
-        !skipRestoreFocusRef?.current &&
-        previouslyFocused &&
-        previouslyFocused.isConnected &&
-        previouslyFocused !== document.body
-      ) {
-        previouslyFocused.focus({ preventScroll: true });
+      if (!skipRestoreFocusRef?.current) {
+        const focusTarget =
+          previouslyFocused &&
+          previouslyFocused.isConnected &&
+          previouslyFocused !== document.body
+            ? previouslyFocused
+            : restoreFocusRef?.current && restoreFocusRef.current.isConnected
+              ? restoreFocusRef.current
+              : null;
+        focusTarget?.focus({ preventScroll: true });
       }
     };
-  }, [open, autoFocusContainer, containerRef, skipRestoreFocusRef]);
+  }, [open, autoFocusContainer, lockScroll, containerRef, skipRestoreFocusRef, restoreFocusRef]);
 }
 
 export function Modal({
