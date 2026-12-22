@@ -65,9 +65,11 @@ type ExportNodesResponse struct {
 }
 
 // ExportNodes filters a retained task's original node configurations by test
-// metrics and exports them as lossless Mihomo YAML or strict share links /
-// Base64. Access is strictly restricted to the task initiator (never other
-// group members, group admins, or instance admins) and never consumes quota.
+// metrics and exports them as lossless Mihomo YAML, sing-box JSON, or strict
+// share links / Base64. Access is strictly restricted to the task initiator
+// (never other group members, group admins, or instance admins), and for
+// protected group-subscription tasks additionally requires group management
+// privilege; it never consumes quota.
 func (c *Controller) ExportNodes(ctx context.Context, actorID, taskID string, req ExportNodesRequest) (ExportNodesResponse, error) {
 	if actorID == "" {
 		return ExportNodesResponse{}, requestError(CodeUnauthorized, "authentication required")
@@ -98,6 +100,12 @@ func (c *Controller) ExportNodes(ctx context.Context, actorID, taskID string, re
 			return ExportNodesResponse{}, requestError(CodeForbidden, "only the task initiator can export node configurations")
 		}
 		return ExportNodesResponse{}, err
+	}
+	if !c.canExportTaskNodes(ctx, actorID, rec) {
+		if rec.GroupID != "" && rec.SubscriptionID != "" {
+			return ExportNodesResponse{}, requestError(CodeForbidden, "only group admins can export nodes from a protected group subscription")
+		}
+		return ExportNodesResponse{}, requestError(CodeForbidden, "only the task initiator can export node configurations")
 	}
 	if c.isEphemeralPending(taskID) {
 		return ExportNodesResponse{}, requestError(CodeConflict, "zero-retention task does not retain node snapshots for export")
