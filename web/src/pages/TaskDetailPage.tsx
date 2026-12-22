@@ -19,6 +19,7 @@ import {
   RefreshCw,
   RotateCcw,
   Share2,
+  Sparkles,
   StopCircle,
   Table as TableIcon,
 } from "lucide-react";
@@ -79,16 +80,22 @@ import { navigateTo } from "@/lib/router";
 import { computeColumnPeaks } from "@/components/NodeMetricBadges";
 import { ExportNodesModal } from "@/components/ExportNodesModal";
 import { PngLightbox } from "@/components/PngLightbox";
+import { QrCodeModal } from "@/components/QrCodeModal";
 import {
   DiagnosticWorkspace,
   LiveProgressBanner,
   NodeDiagnosticDrawer,
   NodeResultsTable,
   PngStudioPanel,
+  ReportInsightsPanel,
   ReportKpiStrip,
   TaskShareModal,
   TopologyFlowView,
+  UnlockMatrixView,
+  extractUnlockServiceItems,
+  matchesInsightFacet,
   usePngPreview,
+  type InsightFacetFilter,
 } from "@/components/report";
 import {
   AlertBanner,
@@ -104,6 +111,7 @@ import {
 } from "@/components/ui";
 import type {
   CatalogView,
+  ExportNodesResponse,
   GroupManageView,
   Measurement,
   ReportColorPreset,
@@ -118,7 +126,13 @@ import type {
   UserPreferences,
 } from "@/types/api";
 
-type ReportViewMode = "diagnostic" | "table" | "compare" | "topology" | "png";
+type ReportViewMode =
+  | "diagnostic"
+  | "table"
+  | "unlocks"
+  | "compare"
+  | "topology"
+  | "png";
 
 export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   const { account, activeGroup, theme, lang } = useApp();
@@ -165,6 +179,33 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   const [activeBackendTab, setActiveBackendTab] = useState<string>("");
   const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
   const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [exportInitialNodeIds, setExportInitialNodeIds] = useState<
+    string[] | undefined
+  >(undefined);
+  const [activeFacet, setActiveFacet] = useState<InsightFacetFilter | null>(
+    null
+  );
+  const [selectedNodeIds, setSelectedNodeIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [nodeActionBusy, setNodeActionBusy] = useState("");
+  const [singleQrState, setSingleQrState] = useState<{
+    open: boolean;
+    nodeId: string;
+    nodeName: string;
+    protocol: string;
+    link: string;
+    naming: "original" | "with_metrics";
+    loading: boolean;
+  }>({
+    open: false,
+    nodeId: "",
+    nodeName: "",
+    protocol: "",
+    link: "",
+    naming: "original",
+    loading: false,
+  });
 
   const handleViewModeChange = useCallback((next: ReportViewMode) => {
     userPickedViewRef.current = true;
@@ -302,6 +343,10 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     setPngScaleTiers(7);
     setEffectiveThresholds({});
     setExportModalOpen(false);
+    setExportInitialNodeIds(undefined);
+    setActiveFacet(null);
+    setSelectedNodeIds(new Set());
+    setSingleQrState((prev) => ({ ...prev, open: false }));
 
     try {
       const resolved = await api<{ number: number; resource: TaskStatus }>(
@@ -592,16 +637,27 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     }
   }
 
-  async function retest(failedOnly: boolean) {
+  async function retest(failedOnly: boolean, nodeIds?: string[]) {
     if (!taskId || status?.diagnostic_mode || resolveDiagnosticMode(status, result)) return;
     setRetesting(true);
+    if (nodeIds?.length === 1) {
+      setNodeActionBusy(`retest:${nodeIds[0]}`);
+    }
     try {
+      const payload =
+        nodeIds && nodeIds.length > 0
+          ? { node_ids: nodeIds }
+          : { failed_only: failedOnly };
       const created = await apiPost<{ task_id: string }>(
         `/v1/tasks/${encodeURIComponent(taskId)}/retest`,
-        { failed_only: failedOnly }
+        payload
       );
       toast(
-        failedOnly ? t("已发起失败节点复测。") : t("已重新发起测试。"),
+        nodeIds && nodeIds.length > 0
+          ? t("已对所选 {0} 个节点发起复测。", nodeIds.length)
+          : failedOnly
+            ? t("已发起失败节点复测。")
+            : t("已重新发起测试。"),
         "ok"
       );
       navigateTo(`task/${encodeURIComponent(created.task_id)}`);
@@ -609,8 +665,145 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       toast(e instanceof Error ? e.message : t("复测失败"), "error");
     } finally {
       setRetesting(false);
+      setNodeActionBusy("");
     }
   }
+
+  const handleCopySingleNodeLink = useCallback(
+    async (nodeId: string) => {
+      if (!taskId || !nodeId) return;
+      setNodeActionBusy(`copy:${nodeId}`);
+      try {
+        const res = await apiPost<ExportNodesResponse>(
+          `/v1/tasks/${encodeURIComponent(taskId)}/export-nodes`,
+          {
+            format: "share_links",
+            naming: "original",
+            node_ids: [nodeId],
+            preview_only: false,
+          }
+        );
+        const link = res.links?.[0]?.trim() || res.content?.trim() || "";
+        if (link) {
+          const ok = await copyText(link);
+          toast(
+            ok ? t("已复制该节点的分享链接。") : t("复制失败"),
+            ok ? "ok" : "error"
+          );
+          return;
+        }
+        // Fallback to lossless Mihomo YAML for single node when URI cannot represent it
+        const yamlRes = await apiPost<ExportNodesResponse>(
+          `/v1/tasks/${encodeURIComponent(taskId)}/export-nodes`,
+          {
+            format: "mihomo_yaml",
+            naming: "original",
+            node_ids: [nodeId],
+            preview_only: false,
+          }
+        );
+        if (yamlRes.content) {
+          const ok = await copyText(yamlRes.content);
+          toast(
+            ok
+              ? t("该节点含复杂传输字段，已自动改用 Mihomo YAML 复制到剪贴板。")
+              : t("复制失败"),
+            ok ? "info" : "error"
+          );
+        } else {
+          toast(t("无法导出该节点配置。"), "warn");
+        }
+      } catch (e) {
+        toast(e instanceof Error ? e.message : t("导出节点链接失败"), "error");
+      } finally {
+        setNodeActionBusy("");
+      }
+    },
+    [taskId, toast]
+  );
+
+  const fetchSingleNodeQrLink = useCallback(
+    async (nodeId: string, naming: "original" | "with_metrics") => {
+      const res = await apiPost<ExportNodesResponse>(
+        `/v1/tasks/${encodeURIComponent(taskId)}/export-nodes`,
+        {
+          format: "share_links",
+          naming,
+          node_ids: [nodeId],
+          preview_only: false,
+        }
+      );
+      const link = res.links?.[0]?.trim() || res.content?.trim() || "";
+      const skippedReason = res.skipped?.[0]
+        ? lang === "en"
+          ? res.skipped[0].reason_en || res.skipped[0].reason
+          : res.skipped[0].reason
+        : "";
+      return { link, skippedReason };
+    },
+    [taskId, lang]
+  );
+
+  const handleShowSingleNodeQr = useCallback(
+    async (nodeId: string) => {
+      if (!taskId || !nodeId) return;
+      const nodeName = result?.node_names?.[nodeId] || nodeId;
+      const protocol = result?.node_protocols?.[nodeId] || "";
+      setNodeActionBusy(`qr:${nodeId}`);
+      try {
+        const { link, skippedReason } = await fetchSingleNodeQrLink(
+          nodeId,
+          "original"
+        );
+        if (!link) {
+          toast(
+            skippedReason
+              ? t("该节点无法无损生成分享链接（{0}），请改用 Mihomo YAML 或 sing-box JSON 导出。", skippedReason)
+              : t("该节点无法无损生成分享链接，请改用 Mihomo YAML 或 sing-box JSON 导出。"),
+            "warn"
+          );
+          return;
+        }
+        setSingleQrState({
+          open: true,
+          nodeId,
+          nodeName,
+          protocol,
+          link,
+          naming: "original",
+          loading: false,
+        });
+      } catch (e) {
+        toast(e instanceof Error ? e.message : t("生成二维码失败"), "error");
+      } finally {
+        setNodeActionBusy("");
+      }
+    },
+    [taskId, result, fetchSingleNodeQrLink, toast]
+  );
+
+  const handleToggleSelectNode = useCallback((nodeId: string) => {
+    setSelectedNodeIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(nodeId)) next.delete(nodeId);
+      else next.add(nodeId);
+      return next;
+    });
+  }, []);
+
+  const handleToggleSelectAll = useCallback(
+    (nodeIds: string[], select: boolean) => {
+      setSelectedNodeIds((prev) => {
+        const next = new Set(prev);
+        for (const id of nodeIds) {
+          if (select) next.add(id);
+          else next.delete(id);
+        }
+        return next;
+      });
+    },
+    []
+  );
 
   const itemMeta = useMemo(() => {
     const map = new Map<string, string>([["diagnostics.route", t("线路诊断")]]);
@@ -745,9 +938,24 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
     }
   }, [status, result]);
 
-  const displayedRows = useMemo(
-    () => filterAndSortReportRows(rows, { search, rowFilter, sortCol, sortDir }),
-    [rows, search, rowFilter, sortCol, sortDir]
+  const displayedRows = useMemo(() => {
+    const base = filterAndSortReportRows(rows, {
+      search,
+      rowFilter,
+      sortCol,
+      sortDir,
+    });
+    if (!activeFacet) return base;
+    return base.filter((row) => matchesInsightFacet(row, activeFacet, lang));
+  }, [rows, search, rowFilter, sortCol, sortDir, activeFacet, lang]);
+
+  const unlockServiceItems = useMemo(
+    () => extractUnlockServiceItems(result),
+    [result]
+  );
+  const hasUnlockMatrix = unlockServiceItems.length >= 2;
+  const canRetestSubset = Boolean(
+    isTerminal && canExportNodes && !status?.ephemeral && !diagnosticMode
   );
 
   const topologyFlow = useMemo(
@@ -830,13 +1038,22 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
 
   useEffect(() => {
     if (viewMode === "diagnostic" && !isDiagnosticTask && !loading) setViewMode("table");
+    if (viewMode === "unlocks" && !hasUnlockMatrix) setViewMode("table");
     if (viewMode === "compare" && !hasMultiBackend) setViewMode("table");
     if (viewMode === "topology" && !hasTopology) setViewMode("table");
     if (!hasTopology && pngViewMode === "topology") {
       setPngViewMode("matrix");
       setPngPage(1);
     }
-  }, [viewMode, isDiagnosticTask, loading, hasMultiBackend, hasTopology, pngViewMode]);
+  }, [
+    viewMode,
+    isDiagnosticTask,
+    loading,
+    hasUnlockMatrix,
+    hasMultiBackend,
+    hasTopology,
+    pngViewMode,
+  ]);
 
   const fallbackTotalPngPages = useMemo(() => {
     const count =
@@ -1182,6 +1399,16 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       label: t("节点明细"),
       icon: <TableIcon className="h-3.5 w-3.5" />,
     },
+    ...(hasUnlockMatrix
+      ? [
+          {
+            value: "unlocks" as const,
+            label: t("解锁矩阵"),
+            icon: <Sparkles className="h-3.5 w-3.5" />,
+            badge: unlockServiceItems.length,
+          },
+        ]
+      : []),
     ...(hasMultiBackend
       ? [
           {
@@ -1255,7 +1482,10 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
               {canExportNodes ? (
                 <button
                   type="button"
-                  onClick={() => setExportModalOpen(true)}
+                  onClick={() => {
+                    setExportInitialNodeIds(undefined);
+                    setExportModalOpen(true);
+                  }}
                   className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium"
                 >
                   <PackageOpen className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
@@ -1350,6 +1580,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           onShowIssues={() => {
             setSearch("");
             setRowFilter("issues");
+            setActiveFacet(null);
             handleViewModeChange("table");
             requestAnimationFrame(() => {
               const table = document.getElementById("node-results");
@@ -1366,6 +1597,27 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         />
       )}
 
+      {/* Report Insights Panel: Top Recommended Nodes & Clickable Distributions */}
+      {viewMode !== "diagnostic" &&
+        viewMode !== "png" &&
+        hasMatchingResult &&
+        rows.length > 0 && (
+          <ReportInsightsPanel
+            rows={rows}
+            lang={lang}
+            speedUnit={speedUnit}
+            colorScales={colorScales}
+            activeFacet={activeFacet}
+            onToggleFacet={(next) => {
+              setActiveFacet(next);
+              if (next && viewMode !== "table") {
+                handleViewModeChange("table");
+              }
+            }}
+            onSelectNode={setDrawerNodeId}
+          />
+        )}
+
       {/* View Switcher + Multi-backend Selector */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="max-w-full overflow-x-auto">
@@ -1377,8 +1629,10 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           />
         </div>
 
-        {/* Multi-backend switcher for single-backend table & topology modes */}
-        {(viewMode === "table" || viewMode === "topology") &&
+        {/* Multi-backend switcher for single-backend table, unlock matrix & topology modes */}
+        {(viewMode === "table" ||
+          viewMode === "unlocks" ||
+          viewMode === "topology") &&
           (result?.backends?.length || 0) > 1 && (
             <div className="max-w-full overflow-x-auto">
               <SegmentedControl<string>
@@ -1491,7 +1745,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           />
         )}
 
-      {/* Mode 1: Precision Node Details Table (topology decoupled to dedicated tab) */}
+      {/* Mode 1: Precision Node Details Table / Card / Grouped View with Multi-Select */}
       {viewMode === "table" && hasMatchingResult && result && rows.length > 0 && (
         <NodeResultsTable
           drawerOpen={Boolean(drawerRow)}
@@ -1503,6 +1757,8 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
             rowFilter,
             sortCol,
             sortDir,
+            activeFacet?.kind || "",
+            activeFacet?.key || "",
           ])}
           result={result}
           rows={displayedRows}
@@ -1523,6 +1779,51 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           speedUnit={speedUnit}
           onSpeedUnitChange={handleSpeedUnitChange}
           colorScales={colorScales}
+          lang={lang}
+          activeFacetLabel={activeFacet?.label}
+          onClearFacet={activeFacet ? () => setActiveFacet(null) : undefined}
+          selectable
+          selectedNodeIds={selectedNodeIds}
+          onToggleSelectNode={handleToggleSelectNode}
+          onToggleSelectAll={handleToggleSelectAll}
+          onClearSelection={() => setSelectedNodeIds(new Set())}
+          onExportSelected={
+            canExportNodes
+              ? (ids) => {
+                  setExportInitialNodeIds(ids);
+                  setExportModalOpen(true);
+                }
+              : undefined
+          }
+          onRetestSelected={
+            canRetestSubset
+              ? (ids) => {
+                  void retest(false, ids);
+                }
+              : undefined
+          }
+          onCopyNodeLink={
+            canExportNodes
+              ? (nid) => {
+                  void handleCopySingleNodeLink(nid);
+                }
+              : undefined
+          }
+          onShowNodeQr={
+            canExportNodes
+              ? (nid) => {
+                  void handleShowSingleNodeQr(nid);
+                }
+              : undefined
+          }
+          onRetestSingleNode={
+            canRetestSubset
+              ? (nid) => {
+                  void retest(false, [nid]);
+                }
+              : undefined
+          }
+          retestingBatch={retesting}
           counts={{
             all: rows.length,
             healthy: kpis.healthy,
@@ -1530,6 +1831,23 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           }}
         />
       )}
+
+      {/* Mode 1B: High-Density Streaming & AI Unlock Matrix View */}
+      {viewMode === "unlocks" &&
+        hasUnlockMatrix &&
+        hasMatchingResult &&
+        result &&
+        rows.length > 0 && (
+          <UnlockMatrixView
+            result={result}
+            rows={rows}
+            itemLabels={itemMeta}
+            lang={lang}
+            colorScales={colorScales}
+            onSelectNode={setDrawerNodeId}
+            listKey={`${taskKey}:${activeBackend}:unlocks`}
+          />
+        )}
 
       {/* Mode 2: Multi-Backend Side-by-Side Comparison (Desktop + Mobile Cards) */}
       {viewMode === "compare" &&
@@ -1761,19 +2079,100 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
             ? () => setDrawerNodeId(drawerNavList[drawerNodeIdx + 1].nodeId)
             : undefined
         }
+        onCopyNodeLink={canExportNodes ? handleCopySingleNodeLink : undefined}
+        onShowNodeQr={canExportNodes ? handleShowSingleNodeQr : undefined}
+        onRetestNode={
+          canRetestSubset
+            ? (nid) => {
+                void retest(false, [nid]);
+              }
+            : undefined
+        }
+        nodeActionBusy={nodeActionBusy}
       />
 
       {/* Initiator-only Filtered Node Export Modal */}
       {canExportNodes && result && (
         <ExportNodesModal
           open={exportModalOpen}
-          onClose={() => setExportModalOpen(false)}
+          onClose={() => {
+            setExportModalOpen(false);
+            setExportInitialNodeIds(undefined);
+          }}
           taskId={taskId}
           result={result}
           initialSearch={search}
           initialStatus={rowFilter}
           initialBackendId={activeBackend}
+          initialNodeIds={exportInitialNodeIds}
           itemLabels={itemMeta}
+        />
+      )}
+
+      {/* Initiator-only Single-Node Offline QR Code Modal */}
+      {canExportNodes && (
+        <QrCodeModal
+          open={singleQrState.open}
+          onClose={() =>
+            setSingleQrState((prev) => ({ ...prev, open: false }))
+          }
+          value={singleQrState.link}
+          nodeName={singleQrState.nodeName}
+          headerSlot={
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[var(--ink-2)]">
+                {t("二维码节点命名")}
+              </span>
+              <div className="flex items-center gap-1.5">
+                {singleQrState.loading && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--brand)]" />
+                )}
+                <SegmentedControl<"original" | "with_metrics">
+                  size="sm"
+                  ariaLabel={t("二维码节点命名")}
+                  value={singleQrState.naming}
+                  onChange={async (nextNaming) => {
+                    if (
+                      nextNaming === singleQrState.naming ||
+                      singleQrState.loading ||
+                      !singleQrState.nodeId
+                    ) {
+                      return;
+                    }
+                    setSingleQrState((prev) => ({
+                      ...prev,
+                      naming: nextNaming,
+                      loading: true,
+                    }));
+                    try {
+                      const { link } = await fetchSingleNodeQrLink(
+                        singleQrState.nodeId,
+                        nextNaming
+                      );
+                      setSingleQrState((prev) => ({
+                        ...prev,
+                        link: link || prev.link,
+                        loading: false,
+                      }));
+                    } catch (e) {
+                      setSingleQrState((prev) => ({
+                        ...prev,
+                        loading: false,
+                      }));
+                      toast(
+                        e instanceof Error ? e.message : t("更新二维码失败"),
+                        "error"
+                      );
+                    }
+                  }}
+                  options={[
+                    { value: "original", label: t("原名") },
+                    { value: "with_metrics", label: t("附加实测") },
+                  ]}
+                />
+              </div>
+            </div>
+          }
         />
       )}
 

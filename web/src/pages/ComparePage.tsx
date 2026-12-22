@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
+  ArrowUpRight,
   ChevronRight,
   Columns3,
   Filter,
@@ -700,18 +701,29 @@ export function ComparePage({
                   <Badge tone="brand">{t(diagnosticLabels[diagModeA])}</Badge>
                 )}
               </span>
-              {resultA && (resultA.backends || []).length > 1 && (
-                <Select
-                  ariaLabel={t("任务 A 测速后端")}
-                  value={backendA}
-                  onChange={setBackendA}
-                  className="w-auto min-w-[120px] py-1 text-[11px]"
-                  options={(resultA.backends || []).map((bid) => ({
-                    value: bid,
-                    label: resultA.backend_names?.[bid] || bid,
-                  }))}
-                />
-              )}
+              <div className="flex items-center gap-1.5">
+                {taskAId && (
+                  <a
+                    href={`#task/${encodeURIComponent(taskAId)}`}
+                    className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--muted)] hover:text-[var(--brand-ink)]"
+                  >
+                    <span>{t("查看报告")}</span>
+                    <ArrowUpRight className="h-3 w-3" />
+                  </a>
+                )}
+                {resultA && (resultA.backends || []).length > 1 && (
+                  <Select
+                    ariaLabel={t("任务 A 测速后端")}
+                    value={backendA}
+                    onChange={setBackendA}
+                    className="w-auto min-w-[120px] py-1 text-[11px]"
+                    options={(resultA.backends || []).map((bid) => ({
+                      value: bid,
+                      label: resultA.backend_names?.[bid] || bid,
+                    }))}
+                  />
+                )}
+              </div>
             </div>
             <Select
               ariaLabel={t("选择基准任务 A")}
@@ -744,18 +756,29 @@ export function ComparePage({
                   <Badge tone="brand">{t(diagnosticLabels[diagModeB])}</Badge>
                 )}
               </span>
-              {resultB && (resultB.backends || []).length > 1 && (
-                <Select
-                  ariaLabel={t("任务 B 测速后端")}
-                  value={backendB}
-                  onChange={setBackendB}
-                  className="w-auto min-w-[120px] py-1 text-[11px]"
-                  options={(resultB.backends || []).map((bid) => ({
-                    value: bid,
-                    label: resultB.backend_names?.[bid] || bid,
-                  }))}
-                />
-              )}
+              <div className="flex items-center gap-1.5">
+                {taskBId && (
+                  <a
+                    href={`#task/${encodeURIComponent(taskBId)}`}
+                    className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--muted)] hover:text-[var(--brand-ink)]"
+                  >
+                    <span>{t("查看报告")}</span>
+                    <ArrowUpRight className="h-3 w-3" />
+                  </a>
+                )}
+                {resultB && (resultB.backends || []).length > 1 && (
+                  <Select
+                    ariaLabel={t("任务 B 测速后端")}
+                    value={backendB}
+                    onChange={setBackendB}
+                    className="w-auto min-w-[120px] py-1 text-[11px]"
+                    options={(resultB.backends || []).map((bid) => ({
+                      value: bid,
+                      label: resultB.backend_names?.[bid] || bid,
+                    }))}
+                  />
+                )}
+              </div>
             </div>
             <Select
               ariaLabel={t("选择对比任务 B")}

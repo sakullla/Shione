@@ -20,7 +20,7 @@ import type {
 
 // 8-color topology flow palette synchronized 1:1 with Go internal/report/theme.go
 const LIGHT_FLOW_PALETTE = [
-  "#0F628B", // Brand Petrol Blue
+  "#2563EB", // Brand Cobalt
   "#4F46E5", // Royal Indigo
   "#D97706", // Warm Amber
   "#059669", // Emerald
@@ -32,8 +32,8 @@ const LIGHT_FLOW_PALETTE = [
 
 const DARK_FLOW_PALETTE = [
   "#38BDF8", // Sky
-  "#2DD4BF", // Teal
   "#818CF8", // Indigo
+  "#2DD4BF", // Teal
   "#34D399", // Emerald
   "#FBBF24", // Amber
   "#C084FC", // Purple

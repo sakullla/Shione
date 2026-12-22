@@ -9,6 +9,10 @@ import {
   ChevronRight,
   Copy,
   Globe,
+  Link2,
+  Loader2,
+  QrCode,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
@@ -72,6 +76,97 @@ export interface NodeDiagnosticDrawerProps {
   totalNodes?: number;
   onPrevNode?: () => void;
   onNextNode?: () => void;
+  /** Initiator-only single-node quick actions (strictly omitted on SharePage & InviteReportView). */
+  onCopyNodeLink?: (nodeId: string) => void | Promise<void>;
+  onShowNodeQr?: (nodeId: string) => void | Promise<void>;
+  onRetestNode?: (nodeId: string) => void | Promise<void>;
+  nodeActionBusy?: string;
+}
+
+function ipRiskColor(score: number | undefined, riskLevel?: string): {
+  stroke: string;
+  tone: "ok" | "warn" | "bad" | "neutral";
+  label: string;
+} {
+  const lvl = (riskLevel || "").toLowerCase();
+  if (
+    lvl.includes("critical") ||
+    lvl.includes("very_high") ||
+    lvl.includes("high") ||
+    (typeof score === "number" && score >= 70)
+  ) {
+    return { stroke: "var(--bad)", tone: "bad", label: t("高风险") };
+  }
+  if (
+    lvl.includes("medium") ||
+    lvl.includes("moderate") ||
+    (typeof score === "number" && score >= 35)
+  ) {
+    return { stroke: "var(--warn)", tone: "warn", label: t("中风险") };
+  }
+  if (typeof score === "number" || lvl.includes("low") || lvl.includes("clean")) {
+    return { stroke: "var(--ok)", tone: "ok", label: t("纯净 / 低风险") };
+  }
+  return { stroke: "var(--muted)", tone: "neutral", label: t("未知") };
+}
+
+function IpRiskGauge({
+  score,
+  riskLevel,
+}: {
+  score?: number;
+  riskLevel?: string;
+}) {
+  const hasScore = typeof score === "number" && Number.isFinite(score);
+  const clamped = hasScore ? Math.max(0, Math.min(100, Math.round(score))) : 0;
+  const meta = ipRiskColor(hasScore ? clamped : undefined, riskLevel);
+  const r = 34;
+  const cx = 44;
+  const cy = 42;
+  const arcLen = Math.PI * r;
+  const dashOffset = arcLen * (1 - (hasScore ? clamped / 100 : 0));
+
+  return (
+    <div className="flex flex-col items-center justify-center rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3 py-2.5">
+      <div className="relative h-[54px] w-[88px]">
+        <svg viewBox="0 0 88 52" className="h-full w-full overflow-visible">
+          <path
+            d={`M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`}
+            fill="none"
+            stroke="var(--surface-3)"
+            strokeWidth="7"
+            strokeLinecap="round"
+          />
+          {hasScore && clamped > 0 && (
+            <path
+              d={`M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`}
+              fill="none"
+              stroke={meta.stroke}
+              strokeWidth="7"
+              strokeLinecap="round"
+              strokeDasharray={arcLen}
+              strokeDashoffset={dashOffset}
+              className="transition-[stroke-dashoffset] duration-300"
+            />
+          )}
+        </svg>
+        <div className="absolute inset-x-0 bottom-0 flex flex-col items-center leading-none tabular-nums">
+          <span
+            className="text-lg font-bold tracking-tight"
+            style={{ color: hasScore ? meta.stroke : "var(--ink)" }}
+          >
+            {hasScore ? clamped : "—"}
+          </span>
+          <span className="mt-0.5 text-[9.5px] font-medium text-[var(--muted)]">
+            / 100
+          </span>
+        </div>
+      </div>
+      <Badge tone={meta.tone} className="mt-1.5 text-[10.5px]">
+        {meta.label}
+      </Badge>
+    </div>
+  );
 }
 
 export function NodeDiagnosticDrawer({
@@ -96,6 +191,10 @@ export function NodeDiagnosticDrawer({
   totalNodes,
   onPrevNode,
   onNextNode,
+  onCopyNodeLink,
+  onShowNodeQr,
+  onRetestNode,
+  nodeActionBusy = "",
 }: NodeDiagnosticDrawerProps) {
   const [copiedName, setCopiedName] = useState(false);
 
@@ -313,6 +412,57 @@ export function NodeDiagnosticDrawer({
     >
       {row && (
         <div className="space-y-4">
+          {/* Initiator-only single-node quick actions */}
+          {(onCopyNodeLink || onShowNodeQr || onRetestNode) && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3 py-2.5">
+              {onCopyNodeLink && (
+                <button
+                  type="button"
+                  disabled={Boolean(nodeActionBusy)}
+                  onClick={() => void onCopyNodeLink(row.nodeId)}
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                >
+                  {nodeActionBusy === `copy:${row.nodeId}` ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--brand)]" />
+                  ) : (
+                    <Link2 className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
+                  )}
+                  <span>{t("复制链接")}</span>
+                </button>
+              )}
+              {onShowNodeQr && (
+                <button
+                  type="button"
+                  disabled={Boolean(nodeActionBusy)}
+                  onClick={() => void onShowNodeQr(row.nodeId)}
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                >
+                  {nodeActionBusy === `qr:${row.nodeId}` ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--brand)]" />
+                  ) : (
+                    <QrCode className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
+                  )}
+                  <span>{t("离线二维码")}</span>
+                </button>
+              )}
+              {onRetestNode && (
+                <button
+                  type="button"
+                  disabled={Boolean(nodeActionBusy)}
+                  onClick={() => void onRetestNode(row.nodeId)}
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                >
+                  {nodeActionBusy === `retest:${row.nodeId}` ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--brand)]" />
+                  ) : (
+                    <RotateCcw className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
+                  )}
+                  <span>{t("单节点重测")}</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Quick multi-backend switcher & speed unit control inside drawer body */}
           {((backends.length > 1 && onSelectBackend) ||
             (onSpeedUnitChange && (downloadMeas || uploadMeas))) && (
@@ -452,20 +602,22 @@ export function NodeDiagnosticDrawer({
             colorScales={colorScales}
           />
 
-          {/* IP Risk Quick Profile Card (single authoritative risk section) */}
+          {/* IP Purity & Risk Gauge Dashboard (single authoritative risk section) */}
           {ipQualityMeas?.ip_quality && (() => {
+            const iq = ipQualityMeas.ip_quality;
             const iqReason = readableReason(ipQualityMeas);
             const iqOwner = failureOwnerLabel(ipQualityMeas.failure_owner);
             const iqRaw =
               ipQualityMeas.message && ipQualityMeas.message !== iqReason
                 ? ipQualityMeas.message
                 : "";
+            const hasRiskFlags = Boolean(iq.proxy || iq.vpn || iq.tor);
             return (
               <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-3.5 sm:p-4">
-                <div className="mb-2.5 flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
+                <div className="mb-3 flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
                   <span className="inline-flex items-center gap-1.5">
                     <ShieldCheck className="h-3.5 w-3.5 text-[var(--brand)]" />
-                    <span>{t("IP 风险画像")}</span>
+                    <span>{t("IP 纯净度与风险仪表盘")}</span>
                   </span>
                   <ServiceMetricBadge
                     measurement={ipQualityMeas}
@@ -473,34 +625,57 @@ export function NodeDiagnosticDrawer({
                     colorScales={colorScales}
                   />
                 </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {typeof ipQualityMeas.ip_quality.score === "number" && (
-                    <Badge tone={formatMetricCell(ipQualityMeas).tone}>
-                      {t("风险分")} {Math.round(ipQualityMeas.ip_quality.score)}/100
-                    </Badge>
-                  )}
-                  {ipQualityMeas.ip_quality.ip_type && (
-                    <Badge tone="neutral">
-                      {formatIPType(ipQualityMeas.ip_quality.ip_type)}
-                    </Badge>
-                  )}
-                  {ipQualityMeas.ip_quality.native === true && (
-                    <Badge tone="ok">{t("原生 IP")}</Badge>
-                  )}
-                  {ipQualityMeas.ip_quality.native === false && (
-                    <Badge tone="warn">{t("广播 IP")}</Badge>
-                  )}
-                  {ipQualityMeas.ip_quality.proxy && <Badge tone="warn">Proxy</Badge>}
-                  {ipQualityMeas.ip_quality.vpn && <Badge tone="warn">VPN</Badge>}
-                  {ipQualityMeas.ip_quality.tor && <Badge tone="bad">Tor</Badge>}
-                  {(ipQualityMeas.ip_quality.tags || []).slice(0, 6).map((tag) => (
-                    <Badge key={tag} tone="neutral">
-                      {tag}
-                    </Badge>
-                  ))}
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-[124px_minmax(0,1fr)] sm:items-stretch">
+                  <IpRiskGauge score={iq.score} riskLevel={iq.risk_level} />
+
+                  <div className="flex flex-col justify-between gap-2.5">
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2.5 py-2">
+                        <div className="text-[10px] font-medium text-[var(--muted)]">
+                          {t("归属属性")}
+                        </div>
+                        <div className="mt-1">
+                          {iq.native === true ? (
+                            <Badge tone="ok">{t("原生 IP")}</Badge>
+                          ) : iq.native === false ? (
+                            <Badge tone="warn">{t("广播 IP")}</Badge>
+                          ) : (
+                            <span className="text-[11px] text-[var(--muted)]">—</span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2.5 py-2">
+                        <div className="text-[10px] font-medium text-[var(--muted)]">
+                          {t("网络类型")}
+                        </div>
+                        <div className="mt-1 truncate font-semibold text-[var(--ink)]">
+                          {iq.ip_type ? formatIPType(iq.ip_type) : "—"}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {!hasRiskFlags ? (
+                        <Badge tone="ok">{t("无 Proxy / VPN / Tor 风险标记")}</Badge>
+                      ) : (
+                        <>
+                          {iq.proxy && <Badge tone="warn">Proxy</Badge>}
+                          {iq.vpn && <Badge tone="warn">VPN</Badge>}
+                          {iq.tor && <Badge tone="bad">Tor</Badge>}
+                        </>
+                      )}
+                      {(iq.tags || []).slice(0, 6).map((tag) => (
+                        <Badge key={tag} tone="neutral">
+                          {tag}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
                 </div>
+
                 {iqOwner && (
-                  <div className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-[var(--warn)]">
+                  <div className="mt-2.5 inline-flex items-center gap-1 text-[11px] font-medium text-[var(--warn)]">
                     <AlertTriangle className="h-3 w-3" />
                     {iqOwner}
                   </div>
@@ -524,70 +699,110 @@ export function NodeDiagnosticDrawer({
             );
           })()}
 
-          {/* Streaming & AI Unlock Matrix Card (single authoritative unlock section using colorScales.chrome) */}
-          {unlockItems.length > 0 && (
-            <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-3.5 sm:p-4">
-              <div className="mb-2.5 flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
-                <span className="inline-flex items-center gap-1.5">
-                  <Sparkles className="h-3.5 w-3.5 text-[var(--brand)]" />
-                  <span>{t("流媒体与 AI 解锁")}</span>
-                </span>
-                <span className="font-mono tabular-nums">
-                  {row.unlockCount}/{unlockItems.length}
-                </span>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {unlockItems.map(({ id, label, m }) =>
-                  !m && (row.queued || row.inProgress) ? (
-                    <Badge key={id} tone="info">
-                      <span className="font-semibold">{label}</span>
-                      <span className="opacity-80">
-                        · {row.queued ? t("排队中") : t("检测中")}
-                      </span>
-                    </Badge>
-                  ) : (
-                    <ServiceMetricBadge
-                      key={id}
-                      label={label}
-                      measurement={m}
-                      compact
-                      colorScales={colorScales}
+          {/* Streaming & AI Unlock Lamp Matrix Card */}
+          {unlockItems.length > 0 && (() => {
+            const fullCount = unlockItems.filter(
+              (u) => u.m?.status === "success"
+            ).length;
+            const partialCount = unlockItems.filter(
+              (u) => u.m?.status === "partial"
+            ).length;
+            const totalCount = unlockItems.length;
+            const fullPct = totalCount > 0 ? (fullCount / totalCount) * 100 : 0;
+            const partialPct =
+              totalCount > 0 ? (partialCount / totalCount) * 100 : 0;
+
+            return (
+              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-3.5 sm:p-4">
+                <div className="mb-2 flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5 text-[var(--brand)]" />
+                    <span>{t("流媒体与 AI 解锁灯阵")}</span>
+                  </span>
+                  <span className="font-mono tabular-nums text-[var(--ink-2)]">
+                    {row.unlockCount}/{totalCount}
+                  </span>
+                </div>
+
+                {/* Unlock hit ratio micro-bar */}
+                <div className="mb-3 flex h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-3)]/80">
+                  {fullPct > 0 && (
+                    <div
+                      className="h-full bg-[var(--ok)] transition-[width] duration-300"
+                      style={{ width: `${fullPct}%` }}
                     />
-                  )
+                  )}
+                  {partialPct > 0 && (
+                    <div
+                      className="h-full bg-[var(--warn)] transition-[width] duration-300"
+                      style={{ width: `${partialPct}%` }}
+                    />
+                  )}
+                </div>
+
+                {/* Structured lamp grid */}
+                <div className="grid grid-cols-1 gap-1.5 min-[400px]:grid-cols-2">
+                  {unlockItems.map(({ id, label, m }) => {
+                    const pending = !m && (row.queued || row.inProgress);
+                    return (
+                      <div
+                        key={id}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5"
+                      >
+                        <span className="truncate text-xs font-medium text-[var(--ink)]">
+                          {label}
+                        </span>
+                        <div className="shrink-0">
+                          {pending ? (
+                            <Badge tone="info" className="text-[10.5px]">
+                              {row.queued ? t("排队中") : t("检测中")}
+                            </Badge>
+                          ) : (
+                            <ServiceMetricBadge
+                              measurement={m}
+                              compact
+                              colorScales={colorScales}
+                            />
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {unlockIssueNotes.length > 0 && (
+                  <div className="mt-2.5 space-y-1.5 border-t border-[var(--line)] pt-2.5 text-xs">
+                    {unlockIssueNotes.map((note) => (
+                      <div key={note.id} className="space-y-1">
+                        <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[var(--ink-2)]">
+                          <span className="font-semibold text-[var(--ink)]">
+                            {note.label}
+                          </span>
+                          {note.owner && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--warn)]">
+                              <AlertTriangle className="h-3 w-3" />
+                              {note.owner}
+                            </span>
+                          )}
+                          {note.reason && <span>{note.reason}</span>}
+                        </div>
+                        {note.raw && (
+                          <details>
+                            <summary className="cursor-pointer text-[11px] font-medium text-[var(--muted)] hover:text-[var(--ink-2)]">
+                              {t("原始技术详情")}
+                            </summary>
+                            <pre className="mt-1 overflow-x-auto rounded-lg border border-[var(--line)] bg-[var(--surface)] p-2 font-mono text-[11px] leading-relaxed text-[var(--ink-2)]">
+                              {note.raw}
+                            </pre>
+                          </details>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
-              {unlockIssueNotes.length > 0 && (
-                <div className="mt-2.5 space-y-1.5 border-t border-[var(--line)] pt-2.5 text-xs">
-                  {unlockIssueNotes.map((note) => (
-                    <div key={note.id} className="space-y-1">
-                      <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[var(--ink-2)]">
-                        <span className="font-semibold text-[var(--ink)]">
-                          {note.label}
-                        </span>
-                        {note.owner && (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--warn)]">
-                            <AlertTriangle className="h-3 w-3" />
-                            {note.owner}
-                          </span>
-                        )}
-                        {note.reason && <span>{note.reason}</span>}
-                      </div>
-                      {note.raw && (
-                        <details>
-                          <summary className="cursor-pointer text-[11px] font-medium text-[var(--muted)] hover:text-[var(--ink-2)]">
-                            {t("原始技术详情")}
-                          </summary>
-                          <pre className="mt-1 overflow-x-auto rounded-lg border border-[var(--line)] bg-[var(--surface)] p-2 font-mono text-[11px] leading-relaxed text-[var(--ink-2)]">
-                            {note.raw}
-                          </pre>
-                        </details>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+            );
+          })()}
 
           {/* Per-Item Diagnostic List */}
           {detailItems.length > 0 && <div className="space-y-2.5">

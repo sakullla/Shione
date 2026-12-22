@@ -8,6 +8,7 @@ import {
   GitBranch,
   Image as ImageIcon,
   RefreshCw,
+  Sparkles,
   Table as TableIcon,
 } from "lucide-react";
 import { t } from "@/i18n";
@@ -65,9 +66,14 @@ import {
   NodeDiagnosticDrawer,
   NodeResultsTable,
   PngStudioPanel,
+  ReportInsightsPanel,
   ReportKpiStrip,
   TopologyFlowView,
+  UnlockMatrixView,
+  extractUnlockServiceItems,
+  matchesInsightFacet,
   usePngPreview,
+  type InsightFacetFilter,
 } from "@/components/report";
 import {
   AlertBanner,
@@ -93,7 +99,13 @@ import type {
   TaskStatus,
 } from "@/types/api";
 
-type InviteReportTab = "diagnostic" | "png" | "table" | "compare" | "topology";
+type InviteReportTab =
+  | "diagnostic"
+  | "png"
+  | "table"
+  | "unlocks"
+  | "compare"
+  | "topology";
 
 export interface InviteReportViewProps {
   cleanId: string;
@@ -146,6 +158,9 @@ export function InviteReportView({
   const [sortDir, setSortDir] = useState<ReportSortDir>("asc");
   const [activeBackendTab, setActiveBackendTab] = useState<string>("");
   const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
+  const [activeFacet, setActiveFacet] = useState<InsightFacetFilter | null>(
+    null
+  );
 
   const handleViewTabChange = useCallback((next: InviteReportTab) => {
     userPickedViewRef.current = true;
@@ -246,6 +261,7 @@ export function InviteReportView({
     setSortCol("original");
     setActiveBackendTab("");
     setDrawerNodeId(null);
+    setActiveFacet(null);
     setPngPageSize(0);
     setPngPage(1);
     setPngViewMode("matrix");
@@ -413,10 +429,22 @@ export function InviteReportView({
     [rows, isTaskActive]
   );
 
-  const displayedRows = useMemo(
-    () => filterAndSortReportRows(rows, { search, rowFilter, sortCol, sortDir }),
-    [rows, search, rowFilter, sortCol, sortDir]
+  const displayedRows = useMemo(() => {
+    const base = filterAndSortReportRows(rows, {
+      search,
+      rowFilter,
+      sortCol,
+      sortDir,
+    });
+    if (!activeFacet) return base;
+    return base.filter((row) => matchesInsightFacet(row, activeFacet, lang));
+  }, [rows, search, rowFilter, sortCol, sortDir, activeFacet, lang]);
+
+  const unlockServiceItems = useMemo(
+    () => extractUnlockServiceItems(result),
+    [result]
   );
+  const hasUnlockMatrix = unlockServiceItems.length >= 2;
 
   const topologyFlow = useMemo(
     () =>
@@ -465,11 +493,21 @@ export function InviteReportView({
     if (viewTab === "compare" && !hasMultiBackend) {
       return isDiagnosticTask ? "diagnostic" : "table";
     }
+    if (viewTab === "unlocks" && !hasUnlockMatrix) {
+      return isDiagnosticTask ? "diagnostic" : "table";
+    }
     if (viewTab === "topology" && !hasTopology) {
       return isDiagnosticTask ? "diagnostic" : "table";
     }
     return viewTab;
-  }, [viewTab, isDiagnosticTask, isTaskTerminal, hasMultiBackend, hasTopology]);
+  }, [
+    viewTab,
+    isDiagnosticTask,
+    isTaskTerminal,
+    hasMultiBackend,
+    hasUnlockMatrix,
+    hasTopology,
+  ]);
 
   const allCompareRows = useMemo(() => {
     if (!result || !hasMultiBackend || effectiveView !== "compare") return [];
@@ -737,6 +775,16 @@ export function InviteReportView({
       label: t("节点明细"),
       icon: <TableIcon className="h-3.5 w-3.5" />,
     },
+    ...(hasUnlockMatrix
+      ? [
+          {
+            value: "unlocks" as const,
+            label: t("解锁矩阵"),
+            icon: <Sparkles className="h-3.5 w-3.5" />,
+            badge: unlockServiceItems.length,
+          },
+        ]
+      : []),
     ...(hasMultiBackend
       ? [
           {
@@ -857,6 +905,7 @@ export function InviteReportView({
           onShowIssues={() => {
             setSearch("");
             setRowFilter("issues");
+            setActiveFacet(null);
             handleViewTabChange("table");
             requestAnimationFrame(() => {
               const table = document.getElementById("node-results");
@@ -873,6 +922,27 @@ export function InviteReportView({
         />
       )}
 
+      {/* Report Insights Panel */}
+      {effectiveView !== "diagnostic" &&
+        effectiveView !== "png" &&
+        hasMatchingResult &&
+        rows.length > 0 && (
+          <ReportInsightsPanel
+            rows={rows}
+            lang={lang}
+            speedUnit={speedUnit}
+            colorScales={colorScales}
+            activeFacet={activeFacet}
+            onToggleFacet={(next) => {
+              setActiveFacet(next);
+              if (next && effectiveView !== "table") {
+                handleViewTabChange("table");
+              }
+            }}
+            onSelectNode={setDrawerNodeId}
+          />
+        )}
+
       {/* View Switcher + Multi-Backend Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="max-w-full overflow-x-auto">
@@ -884,7 +954,9 @@ export function InviteReportView({
           />
         </div>
 
-        {(effectiveView === "table" || effectiveView === "topology") &&
+        {(effectiveView === "table" ||
+          effectiveView === "unlocks" ||
+          effectiveView === "topology") &&
           (result?.backends?.length || 0) > 1 && (
             <div className="max-w-full overflow-x-auto">
               <SegmentedControl<string>
@@ -1126,6 +1198,8 @@ export function InviteReportView({
               rowFilter,
               sortCol,
               sortDir,
+              activeFacet?.kind || "",
+              activeFacet?.key || "",
             ])}
             result={result}
             rows={displayedRows}
@@ -1146,11 +1220,33 @@ export function InviteReportView({
             speedUnit={speedUnit}
             onSpeedUnitChange={handleSpeedUnitChange}
             colorScales={colorScales}
+            lang={lang}
+            activeFacetLabel={activeFacet?.label}
+            onClearFacet={
+              activeFacet ? () => setActiveFacet(null) : undefined
+            }
             counts={{
               all: rows.length,
               healthy: kpis.healthy,
               issues: kpis.issues,
             }}
+          />
+        )}
+
+      {/* Mode 2B: Unlock Matrix View */}
+      {effectiveView === "unlocks" &&
+        hasUnlockMatrix &&
+        hasMatchingResult &&
+        result &&
+        rows.length > 0 && (
+          <UnlockMatrixView
+            result={result}
+            rows={rows}
+            itemLabels={itemMeta}
+            lang={lang}
+            colorScales={colorScales}
+            onSelectNode={setDrawerNodeId}
+            listKey={`${cleanId}:${activeBackend}:unlocks`}
           />
         )}
 

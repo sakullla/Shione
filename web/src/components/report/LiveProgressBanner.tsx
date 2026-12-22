@@ -18,10 +18,11 @@ export function LiveProgressBanner({
   className?: string;
 }) {
   const progressTotal = status.progress?.total || 0;
-  const progressDone =
-    (status.progress?.done || 0) +
-    (status.progress?.failed || 0) +
-    (status.progress?.skipped || 0);
+  const progressOk = status.progress?.done || 0;
+  const progressFailed = status.progress?.failed || 0;
+  const progressSkipped = status.progress?.skipped || 0;
+  const progressDone = progressOk + progressFailed + progressSkipped;
+  const progressRemaining = Math.max(0, progressTotal - progressDone);
   const progressPct =
     progressTotal > 0
       ? Math.min(100, Math.round((progressDone / progressTotal) * 100))
@@ -32,6 +33,17 @@ export function LiveProgressBanner({
   const queueLen = Math.max(queuePos, Number(status.queue_length || 0));
 
   const backendEntries = Object.entries(status.backend_progress || {});
+
+  const stageLabel =
+    status.state === "canceling"
+      ? t("正在停止")
+      : isQueued
+        ? t("排队调度")
+        : progressPct >= 92 && progressTotal > 0
+          ? t("收尾汇总中")
+          : progressDone > 0
+            ? t("正在并发检测")
+            : t("初始化连接");
 
   const streamLabel =
     streamMode === "sse"
@@ -47,17 +59,17 @@ export function LiveProgressBanner({
       className={`card-surface rounded-xl px-4 py-3 sm:px-5 sm:py-3.5 ${className}`}
       aria-live="polite"
     >
-      {/* Row 1: Percentage / State + Stream pill + Top-right actions */}
+      {/* Row 1: Percentage / State + Stage + Stream pill + Top-right actions */}
       <div className="flex items-center justify-between gap-2.5">
         <div className="flex min-w-0 flex-wrap items-center gap-2 tabular-nums">
           <span
             aria-hidden="true"
             className={`h-2 w-2 shrink-0 rounded-full ${
               isQueued
-                ? "bg-[var(--warn)] animate-pulse"
+                ? "bg-[var(--warn)] text-[var(--warn)] status-pulse"
                 : status.state === "canceling"
                   ? "bg-[var(--muted)]"
-                  : "bg-[var(--brand)] animate-pulse"
+                  : "bg-[var(--brand)] text-[var(--brand)] status-pulse"
             }`}
           />
           {status.state === "canceling" ? (
@@ -75,6 +87,9 @@ export function LiveProgressBanner({
               {progressPct}%
             </span>
           )}
+          <span className="inline-flex items-center rounded-md border border-[var(--line)] bg-[var(--surface-2)]/75 px-2 py-0.5 text-[11px] font-medium text-[var(--ink-2)]">
+            {stageLabel}
+          </span>
           {streamLabel && (
             <span
               className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium ${
@@ -94,8 +109,8 @@ export function LiveProgressBanner({
         )}
       </div>
 
-      {/* Row 2: Calm single-hue progress strip */}
-      <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
+      {/* Row 2: Precision progress bar */}
+      <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
         {isQueued ? (
           <div
             className="h-full rounded-full bg-[var(--warn)]/50 transition-[width] duration-300"
@@ -103,13 +118,13 @@ export function LiveProgressBanner({
           />
         ) : (
           <div
-            className="h-full rounded-full bg-[var(--brand)] transition-[width] duration-300"
+            className="tide-progress-bar h-full rounded-full transition-[width] duration-300"
             style={{ width: `${Math.max(progressPct, 2)}%` }}
           />
         )}
       </div>
 
-      {/* Row 3: Compact metrics + concise status note */}
+      {/* Row 3: Live counters + elapsed time */}
       <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-[var(--muted)] tabular-nums">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
           {!isQueued && (
@@ -121,6 +136,24 @@ export function LiveProgressBanner({
               <span>
                 {t("检测项")} {progressDone}/{progressTotal}
               </span>
+              {progressDone > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-[var(--ok)]">
+                    {t("通过")} {progressOk}
+                  </span>
+                  {progressFailed > 0 && (
+                    <span className="text-[var(--bad)]">
+                      {t("失败")} {progressFailed}
+                    </span>
+                  )}
+                  {progressRemaining > 0 && (
+                    <span>
+                      {t("待测")} {progressRemaining}
+                    </span>
+                  )}
+                </>
+              )}
               <span aria-hidden="true">·</span>
             </>
           )}

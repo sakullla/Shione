@@ -15,6 +15,7 @@ import {
   MoreHorizontal,
   RefreshCw,
   Shield,
+  Sparkles,
   Sun,
   Table as TableIcon,
 } from "lucide-react";
@@ -77,9 +78,14 @@ import {
   NodeDiagnosticDrawer,
   NodeResultsTable,
   PngStudioPanel,
+  ReportInsightsPanel,
   ReportKpiStrip,
   TopologyFlowView,
+  UnlockMatrixView,
+  extractUnlockServiceItems,
+  matchesInsightFacet,
   usePngPreview,
+  type InsightFacetFilter,
 } from "@/components/report";
 import {
   Badge,
@@ -103,7 +109,13 @@ import type {
   TaskStatus,
 } from "@/types/api";
 
-type ShareViewMode = "diagnostic" | "table" | "compare" | "topology" | "png";
+type ShareViewMode =
+  | "diagnostic"
+  | "table"
+  | "unlocks"
+  | "compare"
+  | "topology"
+  | "png";
 
 export function SharePage({ token }: { token: string }) {
   const { theme, lang, toggleTheme, toggleLang } = useApp();
@@ -129,6 +141,9 @@ export function SharePage({ token }: { token: string }) {
   const [sortDir, setSortDir] = useState<ReportSortDir>("asc");
   const [activeBackendTab, setActiveBackendTab] = useState<string>("");
   const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
+  const [activeFacet, setActiveFacet] = useState<InsightFacetFilter | null>(
+    null
+  );
 
   const handleViewModeChange = useCallback((next: ShareViewMode) => {
     userPickedViewRef.current = true;
@@ -322,6 +337,7 @@ export function SharePage({ token }: { token: string }) {
     setDiagNodeId("");
     setViewMode("table");
     setDrawerNodeId(null);
+    setActiveFacet(null);
     setPngPage(1);
     setPngViewMode("matrix");
     setPngOverrides({
@@ -449,10 +465,22 @@ export function SharePage({ token }: { token: string }) {
 
   const kpis = useMemo(() => computeReportKpis(rows, isActive), [rows, isActive]);
 
-  const displayedRows = useMemo(
-    () => filterAndSortReportRows(rows, { search, rowFilter, sortCol, sortDir }),
-    [rows, search, rowFilter, sortCol, sortDir]
+  const displayedRows = useMemo(() => {
+    const base = filterAndSortReportRows(rows, {
+      search,
+      rowFilter,
+      sortCol,
+      sortDir,
+    });
+    if (!activeFacet) return base;
+    return base.filter((row) => matchesInsightFacet(row, activeFacet, lang));
+  }, [rows, search, rowFilter, sortCol, sortDir, activeFacet, lang]);
+
+  const unlockServiceItems = useMemo(
+    () => extractUnlockServiceItems(result),
+    [result]
   );
+  const hasUnlockMatrix = unlockServiceItems.length >= 2;
 
   const topologyFlow = useMemo(
     () =>
@@ -551,13 +579,22 @@ export function SharePage({ token }: { token: string }) {
 
   useEffect(() => {
     if (viewMode === "diagnostic" && !isDiagnosticTask && !loading) setViewMode("table");
+    if (viewMode === "unlocks" && !hasUnlockMatrix) setViewMode("table");
     if (viewMode === "compare" && !hasMultiBackend) setViewMode("table");
     if (viewMode === "topology" && !hasTopology) setViewMode("table");
     if (!hasTopology && pngViewMode === "topology") {
       setPngViewMode("matrix");
       setPngPage(1);
     }
-  }, [viewMode, isDiagnosticTask, loading, hasMultiBackend, hasTopology, pngViewMode]);
+  }, [
+    viewMode,
+    isDiagnosticTask,
+    loading,
+    hasUnlockMatrix,
+    hasMultiBackend,
+    hasTopology,
+    pngViewMode,
+  ]);
 
   const fallbackTotalPngPages = useMemo(() => {
     const count =
@@ -713,6 +750,16 @@ export function SharePage({ token }: { token: string }) {
       label: t("节点明细"),
       icon: <TableIcon className="h-3.5 w-3.5" />,
     },
+    ...(hasUnlockMatrix
+      ? [
+          {
+            value: "unlocks" as const,
+            label: t("解锁矩阵"),
+            icon: <Sparkles className="h-3.5 w-3.5" />,
+            badge: unlockServiceItems.length,
+          },
+        ]
+      : []),
     ...(hasMultiBackend
       ? [
           {
@@ -926,6 +973,7 @@ export function SharePage({ token }: { token: string }) {
                 onShowIssues={() => {
                   setSearch("");
                   setRowFilter("issues");
+                  setActiveFacet(null);
                   handleViewModeChange("table");
                   requestAnimationFrame(() => {
                     const table = document.getElementById("node-results");
@@ -942,6 +990,26 @@ export function SharePage({ token }: { token: string }) {
               />
             )}
 
+            {viewMode !== "diagnostic" &&
+              viewMode !== "png" &&
+              result &&
+              rows.length > 0 && (
+                <ReportInsightsPanel
+                  rows={rows}
+                  lang={lang}
+                  speedUnit={speedUnit}
+                  colorScales={colorScales}
+                  activeFacet={activeFacet}
+                  onToggleFacet={(next) => {
+                    setActiveFacet(next);
+                    if (next && viewMode !== "table") {
+                      handleViewModeChange("table");
+                    }
+                  }}
+                  onSelectNode={setDrawerNodeId}
+                />
+              )}
+
             {/* View Switcher + Multi-Backend Tabs */}
             <div className="flex flex-wrap items-center justify-between gap-2.5">
               <div className="max-w-full overflow-x-auto">
@@ -953,7 +1021,9 @@ export function SharePage({ token }: { token: string }) {
                 />
               </div>
 
-              {(viewMode === "table" || viewMode === "topology") &&
+              {(viewMode === "table" ||
+                viewMode === "unlocks" ||
+                viewMode === "topology") &&
                 (result?.backends?.length || 0) > 1 && (
                   <div className="max-w-full overflow-x-auto">
                     <SegmentedControl<string>
@@ -1042,6 +1112,8 @@ export function SharePage({ token }: { token: string }) {
                   rowFilter,
                   sortCol,
                   sortDir,
+                  activeFacet?.kind || "",
+                  activeFacet?.key || "",
                 ])}
                 result={result}
                 rows={displayedRows}
@@ -1062,6 +1134,11 @@ export function SharePage({ token }: { token: string }) {
                 speedUnit={speedUnit}
                 onSpeedUnitChange={handleSpeedUnitChange}
                 colorScales={colorScales}
+                lang={lang}
+                activeFacetLabel={activeFacet?.label}
+                onClearFacet={
+                  activeFacet ? () => setActiveFacet(null) : undefined
+                }
                 counts={{
                   all: rows.length,
                   healthy: kpis.healthy,
@@ -1069,6 +1146,21 @@ export function SharePage({ token }: { token: string }) {
                 }}
               />
             )}
+
+            {viewMode === "unlocks" &&
+              hasUnlockMatrix &&
+              result &&
+              rows.length > 0 && (
+                <UnlockMatrixView
+                  result={result}
+                  rows={rows}
+                  itemLabels={itemMeta}
+                  lang={lang}
+                  colorScales={colorScales}
+                  onSelectNode={setDrawerNodeId}
+                  listKey={`${cleanToken}:${activeBackend}:unlocks`}
+                />
+              )}
 
             {viewMode === "compare" && result && hasMultiBackend && rows.length > 0 && (
               <NodeResultsTable

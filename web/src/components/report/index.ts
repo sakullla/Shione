@@ -36,6 +36,20 @@ export {
   type ReportKpiStripProps,
 } from "./ReportKpiStrip";
 export {
+  ReportInsightsPanel,
+  getRowExitRegion,
+  matchesInsightFacet,
+  type ExitRegionInfo,
+  type InsightFacetFilter,
+  type InsightLatencyBucket,
+  type ReportInsightsPanelProps,
+} from "./ReportInsightsPanel";
+export {
+  UnlockMatrixView,
+  extractUnlockServiceItems,
+  type UnlockMatrixViewProps,
+} from "./UnlockMatrixView";
+export {
   usePngPreview,
   type UsePngPreviewOptions,
   type UsePngPreviewResult,
