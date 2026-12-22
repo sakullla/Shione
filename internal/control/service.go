@@ -1364,12 +1364,14 @@ func customProbeTestItem(probe model.CustomProbe) model.TestItem {
 	return model.TestItem{
 		ID:          probe.ItemID(),
 		Label:       probe.Name,
+		LabelEN:     strings.TrimSpace(probe.NameEN),
 		Description: desc,
 		Kind:        model.MetricService,
 		Unit:        model.UnitText,
 		Direction:   model.DirectionNone,
 		Version:     engine.Version,
 		Category:    engine.CategoryService,
+		Group:       strings.TrimSpace(probe.Group),
 		Enabled:     probe.Enabled,
 	}
 }

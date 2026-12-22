@@ -781,34 +781,42 @@ function handler() {
   });
   if (!r) return _out({ status: "failed", summary: "经节点连接服务失败", message: "fetch failed" });
   var headerBlob = _formatHeaders(r.headers);
+  var finalURL = String(r.url || "").trim();
   var region = "";
   if (String(_cfg.regionRegex || "").trim()) {
     var reR = _compileRe(_cfg.regionRegex);
     if (reR) {
       var src = String(r.body || "");
       if (_cfg.regionSource === "header") src = headerBlob;
-      else if (_cfg.regionSource === "url") src = String(r.url || "");
+      else if (_cfg.regionSource === "url") src = finalURL || String(_cfg.url || "");
       var rm = src.match(reR);
-      if (rm && rm.length > 1) region = String(rm[1] || "").trim();
+      if (rm && rm.length > 1) {
+        for (var i = 1; i < rm.length; i++) {
+          var grp = String(rm[i] || "").trim();
+          if (grp) { region = grp; break; }
+        }
+      }
     }
   }
+  var staticURLRegion = (_cfg.regionSource === "url") && (!finalURL || finalURL === String(_cfg.url || "").trim());
+  var nonSuccessRegion = staticURLRegion ? "" : region;
   if (_matchTier(_cfg.restricted, _cfg.restrictedUrlRegex, r, headerBlob)) {
-    return _out({ status: "restricted", summary: "地区受限", evidence: "http_probe_custom", region: region, region_source: "自定义探测" });
+    return _out({ status: "restricted", summary: "地区受限", evidence: "http_probe_custom", region: nonSuccessRegion });
   }
   if (_matchTier(_cfg.full, _cfg.fullUrlRegex, r, headerBlob)) {
-    return _out({ status: "success", summary: "完整解锁", evidence: "http_probe_custom", region: region, region_source: "自定义探测" });
+    return _out({ status: "success", summary: "完整解锁", evidence: "http_probe_custom", region: region });
   }
   if (_matchTier(_cfg.partial, _cfg.partialUrlRegex, r, headerBlob)) {
     var lbl = String(_cfg.partialLabel || "").trim() || "部分解锁";
-    return _out({ status: "partial", summary: lbl, partial_label: lbl, evidence: "http_probe_custom", region: region, region_source: "自定义探测" });
+    return _out({ status: "partial", summary: lbl, partial_label: lbl, evidence: "http_probe_custom", region: region });
   }
   if (r.statusCode === 429) {
-    return _out({ status: "unknown", summary: "服务限流", region: region, region_source: "自定义探测" });
+    return _out({ status: "unknown", summary: "服务限流", region: nonSuccessRegion });
   }
   if (_isCF(r)) {
-    return _out({ status: "unknown", summary: "需要人机验证", region: region, region_source: "自定义探测" });
+    return _out({ status: "unknown", summary: "需要人机验证", region: nonSuccessRegion });
   }
-  return _out({ status: "unknown", summary: "未命中规则 · HTTP " + r.statusCode, region: region, region_source: "自定义探测" });
+  return _out({ status: "unknown", summary: "未命中规则 · HTTP " + r.statusCode, region: nonSuccessRegion });
 }
 `
 }
@@ -916,10 +924,12 @@ func applyBridgePayload(base model.Measurement, p bridgeScriptPayload) model.Mea
 			m.ServiceRegion = cc
 		} else if cc := netinfo.CountryCodeFromName(p.Region); cc != "" {
 			m.ServiceRegion = cc
+		} else if curr := netinfo.CanonicalCurrency(p.Region); curr != "" {
+			m.ServiceRegion = curr
 		} else {
 			m.ServiceRegion = strings.TrimSpace(p.Region)
 		}
-		if p.RegionSource != "" {
+		if p.RegionSource != "" && !(m.ItemID == model.CustomProbeItemPrefix+"steam_currency" && p.RegionSource == "自定义探测" && netinfo.CanonicalCurrency(m.ServiceRegion) != "") {
 			m.RegionSource = p.RegionSource
 		}
 		if sc := netinfo.CanonicalCountry(p.SiteRegion); sc != "" {

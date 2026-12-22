@@ -484,3 +484,152 @@ func TestPacketLossEmptyJSONIsUnknownAndBridgeScriptIDsAreCollisionFree(t *testi
 		t.Fatalf("bridgeScriptID collided for '-' vs '_': %q == %q", idA, idB)
 	}
 }
+
+func TestCustomProbeBridgeSteamCurrencyBahamutAndUpgradedPresetsParity(t *testing.T) {
+	presetByID := map[string]model.CustomProbe{}
+	for _, pack := range engine.ProbePresetPacks() {
+		for _, p := range pack.Probes {
+			presetByID[p.ID] = p.Normalized()
+		}
+	}
+
+	runBridgeScenario := func(t *testing.T, probes []model.CustomProbe, handler func(req engine.FetchRequest) (engine.FetchResult, error)) map[string]model.Measurement {
+		t.Helper()
+		exec := NewEngineExecutor(EngineExecutorOptions{
+			BackendID: "compat-bridge-parity",
+			Paths:     &stubPaths{path: &stubPath{}},
+			Prober:    &stubProber{handler: handler},
+		})
+		srv := httptest.NewServer(testServer(t, Config{Executor: exec, MaxConcurrentNodes: 2}))
+		defer srv.Close()
+
+		client, err := NewSlaveClient(Slave{
+			ID:      "bridge-ms-parity",
+			Address: strings.TrimPrefix(srv.URL, "http://"),
+			Path:    "/miaospeed",
+			Token:   fixtureToken,
+			Option:  Configs{ApiVersion: 3},
+		}, "123")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+
+		items := make([]string, 0, len(probes))
+		for _, p := range probes {
+			items = append(items, p.ItemID())
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		res, err := client.Run(ctx, worker.ExecRequest{
+			TaskID:       "task-bridge-parity",
+			BackendID:    "koipy-parity",
+			Attempt:      1,
+			Nodes:        []model.ProxyNode{{InstanceID: "n1", Config: map[string]any{"name": "n1", "type": "ss", "server": "127.0.0.1", "port": 1080}}},
+			Selection:    selectionForIDs(items...),
+			CustomProbes: probes,
+		})
+		if err != nil {
+			t.Fatalf("bridge Run failed: %v", err)
+		}
+		if res.Failure != nil {
+			t.Fatalf("unexpected backend failure: %+v", res.Failure)
+		}
+		byItem := make(map[string]model.Measurement, len(res.Measurements))
+		for _, m := range res.Measurements {
+			byItem[m.ItemID] = m
+		}
+		return byItem
+	}
+
+	// Scenario 1: steam_currency <meta> EUR + bahamut_anime unlocked + multi-group custom probe
+	multiGroupProbe := model.CustomProbe{
+		ID:          "multi_group_region",
+		Name:        "Multi Group",
+		Enabled:     true,
+		URL:         "https://multi.example.test/check",
+		Full:        model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `ok`},
+		RegionRegex: `(?:"cc":"([A-Z]{2})"|content="([A-Z]{2})")`,
+	}
+	probes1 := []model.CustomProbe{presetByID["steam_currency"], presetByID["bahamut_anime"], multiGroupProbe}
+	got1 := runBridgeScenario(t, probes1, func(req engine.FetchRequest) (engine.FetchResult, error) {
+		switch {
+		case strings.Contains(req.URL, "store.steampowered.com"):
+			return engine.FetchResult{StatusCode: 200, FinalURL: req.URL, Body: `<meta itemprop="priceCurrency" content="EUR">`}, nil
+		case strings.Contains(req.URL, "ani.gamer.com.tw"):
+			return engine.FetchResult{StatusCode: 200, FinalURL: req.URL, Body: `{"animeSn":38832}`}, nil
+		case strings.Contains(req.URL, "multi.example.test"):
+			return engine.FetchResult{StatusCode: 200, FinalURL: req.URL, Body: `ok <meta content="SG">`}, nil
+		default:
+			return engine.FetchResult{StatusCode: 404, FinalURL: req.URL}, nil
+		}
+	})
+
+	steamMeta := got1[presetByID["steam_currency"].ItemID()]
+	if steamMeta.Status != model.StatusSuccess || steamMeta.ServiceRegion != "EUR" || steamMeta.RegionSource != "商店货币" {
+		t.Fatalf("steam_currency <meta> via bridge = %+v, want success/EUR/商店货币", steamMeta)
+	}
+	if !strings.Contains(steamMeta.Text, "欧元区 (EUR)") || steamMeta.UnlockSummaryLang(model.ReportLangEN) != "Unlocked 🇪🇺 EUR" {
+		t.Fatalf("steam_currency <meta> formatting text=%q en=%q", steamMeta.Text, steamMeta.UnlockSummaryLang(model.ReportLangEN))
+	}
+
+	bahaOK := got1[presetByID["bahamut_anime"].ItemID()]
+	if bahaOK.Status != model.StatusSuccess || bahaOK.ServiceRegion != "TW" || bahaOK.RegionSource != "自定义探测" {
+		t.Fatalf("bahamut_anime unlocked via bridge = %+v, want success/TW/自定义探测", bahaOK)
+	}
+
+	multi := got1[multiGroupProbe.ItemID()]
+	if multi.Status != model.StatusSuccess || multi.ServiceRegion != "SG" {
+		t.Fatalf("multi_group_region capture group 2 via bridge = %+v, want success/SG", multi)
+	}
+
+	// Scenario 2: bahamut_anime geo-blocked must NOT stamp TW region; adversarial presets must NOT report Full
+	probes2 := []model.CustomProbe{
+		presetByID["bahamut_anime"],
+		presetByID["hbo_max"],
+		presetByID["perplexity"],
+		presetByID["sora"],
+		presetByID["google_gemini"],
+	}
+	got2 := runBridgeScenario(t, probes2, func(req engine.FetchRequest) (engine.FetchResult, error) {
+		switch {
+		case strings.Contains(req.URL, "ani.gamer.com.tw"):
+			return engine.FetchResult{StatusCode: 200, FinalURL: req.URL, Body: `{"error":{"code":1001,"message":"此影片僅限台灣地區觀看"}}`}, nil
+		case strings.Contains(req.URL, "max.com"):
+			return engine.FetchResult{StatusCode: 200, FinalURL: req.URL, Body: `<html><link rel="canonical" href="https://www.max.com/"><p>Max isn’t available in your region yet</p></html>`}, nil
+		case strings.Contains(req.URL, "perplexity.ai"):
+			return engine.FetchResult{StatusCode: 200, FinalURL: req.URL, Body: "fl=1\nh=www.perplexity.ai\nloc=XX\n"}, nil
+		case strings.Contains(req.URL, "sora.com"):
+			return engine.FetchResult{StatusCode: 200, FinalURL: "https://sora.chatgpt.com/", Body: `<html><title>Sora</title><p>Sora isn't available in your country</p></html>`}, nil
+		case strings.Contains(req.URL, "gemini.google.com"):
+			return engine.FetchResult{StatusCode: 200, FinalURL: req.URL, Body: `[["wrb.fr","K4WWud","[[\"Hong Kong SAR China\",\"SWML_DESCRIPTION_FROM_YOUR_INTERNET_ADDRESS\"]]"]]`}, nil
+		default:
+			return engine.FetchResult{StatusCode: 404, FinalURL: req.URL}, nil
+		}
+	})
+
+	bahaBlocked := got2[presetByID["bahamut_anime"].ItemID()]
+	if bahaBlocked.Status != model.StatusRestricted || bahaBlocked.ServiceRegion != "" {
+		t.Fatalf("bahamut_anime blocked via bridge = %+v, want restricted with empty region", bahaBlocked)
+	}
+	if m := got2[presetByID["hbo_max"].ItemID()]; m.Status != model.StatusRestricted {
+		t.Fatalf("hbo_max curly apostrophe via bridge = %+v, want restricted", m)
+	}
+	if m := got2[presetByID["perplexity"].ItemID()]; m.Status != model.StatusUnknown || m.ServiceRegion != "" {
+		t.Fatalf("perplexity loc=XX via bridge = %+v, want unknown with empty region", m)
+	}
+	if m := got2[presetByID["sora"].ItemID()]; m.Status != model.StatusRestricted {
+		t.Fatalf("sora isn't available via bridge = %+v, want restricted", m)
+	}
+	if m := got2[presetByID["google_gemini"].ItemID()]; m.Status != model.StatusRestricted || m.ServiceRegion != "HK" {
+		t.Fatalf("google_gemini Hong Kong SAR China via bridge = %+v, want restricted/HK", m)
+	}
+
+	// Scenario 3: bahamut_anime 429 rate-limit must also suppress static TW region
+	got3 := runBridgeScenario(t, []model.CustomProbe{presetByID["bahamut_anime"]}, func(req engine.FetchRequest) (engine.FetchResult, error) {
+		return engine.FetchResult{StatusCode: 429, FinalURL: req.URL, Body: "Too Many Requests"}, nil
+	})
+	if m := got3[presetByID["bahamut_anime"].ItemID()]; m.Status != model.StatusUnknown || m.ServiceRegion != "" {
+		t.Fatalf("bahamut_anime 429 via bridge = %+v, want unknown with empty region", m)
+	}
+}

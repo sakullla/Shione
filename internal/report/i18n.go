@@ -805,6 +805,10 @@ func formatCustomProbeFallbackEN(probeID string) string {
 }
 
 func localizeItemLabel(itemID, rawLabel, lang string, maskIP bool) string {
+	return localizeItemLabelWithEN(itemID, rawLabel, "", lang, maskIP)
+}
+
+func localizeItemLabelWithEN(itemID, rawLabel, labelEN, lang string, maskIP bool) string {
 	if itemID == "topology.node_entry" {
 		return entryColTitleLang(maskIP, lang)
 	}
@@ -827,6 +831,9 @@ func localizeItemLabel(itemID, rawLabel, lang string, maskIP bool) string {
 			return "IPv6 出口"
 		}
 		return itemID
+	}
+	if en := strings.TrimSpace(labelEN); en != "" && !containsCJK(en) {
+		return en
 	}
 	if enLabel, ok := itemLabelsEN[itemID]; ok {
 		return enLabel

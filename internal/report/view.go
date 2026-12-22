@@ -839,8 +839,8 @@ func BuildView(result model.ResultSet, page model.Page, opts Options) model.Repo
 		}
 		observed, failed, missing, pending, canceled := false, false, false, false, false
 		for _, itemID := range selected {
-			label, unit, direction, kind := itemMeta(result.Selection, itemID)
-			label = localizeItemLabel(itemID, label, lang, maskIP)
+			label, labelEN, unit, direction, kind := itemMeta(result.Selection, itemID)
+			label = localizeItemLabelWithEN(itemID, label, labelEN, lang, maskIP)
 			for _, backendID := range backends {
 				metric := model.MetricView{
 					ItemID: itemID, BackendID: backendID, Label: label, Kind: kind,
@@ -1684,7 +1684,7 @@ func itemViewsLang(result model.ResultSet, lang string, maskIP bool) []model.Ite
 	for _, item := range selection.Offered {
 		seen[item.ID] = true
 		out = append(out, model.ItemView{
-			ItemID: item.ID, Label: localizeItemLabel(item.ID, item.Label, lang, maskIP), Unit: item.Unit, Direction: item.Direction,
+			ItemID: item.ID, Label: localizeItemLabelWithEN(item.ID, item.Label, item.LabelEN, lang, maskIP), Unit: item.Unit, Direction: item.Direction,
 			Selected: selected[item.ID], Enabled: item.Enabled,
 		})
 	}
@@ -1693,24 +1693,24 @@ func itemViewsLang(result model.ResultSet, lang string, maskIP bool) []model.Ite
 			continue
 		}
 		seen[id] = true
-		label, unit, direction, _ := itemMeta(selection, id)
+		label, labelEN, unit, direction, _ := itemMeta(selection, id)
 		out = append(out, model.ItemView{
-			ItemID: id, Label: localizeItemLabel(id, label, lang, maskIP), Unit: unit, Direction: direction,
+			ItemID: id, Label: localizeItemLabelWithEN(id, label, labelEN, lang, maskIP), Unit: unit, Direction: direction,
 			Selected: true, Enabled: true,
 		})
 	}
 	return out
 }
 
-func itemMeta(selection model.ItemSelection, itemID string) (label string, unit model.Unit, direction model.Direction, kind model.MetricKind) {
+func itemMeta(selection model.ItemSelection, itemID string) (label, labelEN string, unit model.Unit, direction model.Direction, kind model.MetricKind) {
 	if item, ok := selection.Item(itemID); ok {
 		label = item.Label
 		if label == "" {
 			label = itemID
 		}
-		return label, item.Unit, item.Direction, item.Kind
+		return label, item.LabelEN, item.Unit, item.Direction, item.Kind
 	}
-	return itemID, model.UnitNone, model.DirectionNone, ""
+	return itemID, "", model.UnitNone, model.DirectionNone, ""
 }
 
 // DisplayValue is the single display formatter shared by text lines and the

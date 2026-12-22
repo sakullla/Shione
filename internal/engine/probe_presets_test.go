@@ -2,6 +2,7 @@ package engine
 
 import (
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -101,6 +102,9 @@ func TestUpgradedHighFrequencyUnlockProbes(t *testing.T) {
 	if byID["bahamut_anime"].RegionRegex == "" || byID["bahamut_anime"].EffectiveRegionSource() != "url" {
 		t.Fatalf("bahamut_anime missing TW region extraction: %+v", byID["bahamut_anime"])
 	}
+	if re := regexp.MustCompile(byID["steam_currency"].RegionRegex); re.NumSubexp() != 1 {
+		t.Fatalf("steam_currency RegionRegex NumSubexp = %d, want 1", re.NumSubexp())
+	}
 
 	cases := []struct {
 		name        string
@@ -142,6 +146,37 @@ func TestUpgradedHighFrequencyUnlockProbes(t *testing.T) {
 			wantStatus:  model.StatusUnknown,
 			wantMatched: "rate_limit",
 		},
+		{
+			name:        "perplexity_trace_tor_t1_not_full",
+			probeID:     "perplexity",
+			res:         FetchResult{StatusCode: 200, FinalURL: "https://www.perplexity.ai/cdn-cgi/trace", Body: "fl=1\nh=www.perplexity.ai\nloc=T1\n"},
+			wantStatus:  model.StatusUnknown,
+			wantMatched: "none",
+			wantRegion:  "",
+		},
+		{
+			name:        "perplexity_trace_unknown_xx_not_full_or_region",
+			probeID:     "perplexity",
+			res:         FetchResult{StatusCode: 200, FinalURL: "https://www.perplexity.ai/cdn-cgi/trace", Body: "fl=1\nh=www.perplexity.ai\nloc=XX\n"},
+			wantStatus:  model.StatusUnknown,
+			wantMatched: "none",
+			wantRegion:  "",
+		},
+		{
+			name:        "perplexity_200_waf_interstitial_not_full",
+			probeID:     "perplexity",
+			res:         FetchResult{StatusCode: 200, FinalURL: "https://www.perplexity.ai/cdn-cgi/trace", Body: "<html><title>Security Check</title><p>Checking access to www.perplexity.ai</p></html>"},
+			wantStatus:  model.StatusUnknown,
+			wantMatched: "none",
+			wantRegion:  "",
+		},
+		{
+			name:        "perplexity_curly_apostrophe_restricted",
+			probeID:     "perplexity",
+			res:         FetchResult{StatusCode: 200, FinalURL: "https://www.perplexity.ai/", Body: "Perplexity isn’t available in your country yet."},
+			wantStatus:  model.StatusRestricted,
+			wantMatched: "restricted",
+		},
 
 		// Google Gemini (upgraded with restricted region detection)
 		{
@@ -159,6 +194,22 @@ func TestUpgradedHighFrequencyUnlockProbes(t *testing.T) {
 			wantStatus:  model.StatusRestricted,
 			wantMatched: "restricted",
 			wantRegion:  "HK",
+		},
+		{
+			name:        "gemini_hk_sar_china_restricted",
+			probeID:     "google_gemini",
+			res:         FetchResult{StatusCode: 200, Body: `[["wrb.fr","K4WWud","[[\"Hong Kong SAR China\",\"SWML_DESCRIPTION_FROM_YOUR_INTERNET_ADDRESS\"]]"]]`},
+			wantStatus:  model.StatusRestricted,
+			wantMatched: "restricted",
+			wantRegion:  "HK",
+		},
+		{
+			name:        "gemini_macao_sar_china_restricted",
+			probeID:     "google_gemini",
+			res:         FetchResult{StatusCode: 200, Body: `[["wrb.fr","K4WWud","[[\"Macao SAR China\",\"SWML_DESCRIPTION_FROM_YOUR_INTERNET_ADDRESS\"]]"]]`},
+			wantStatus:  model.StatusRestricted,
+			wantMatched: "restricted",
+			wantRegion:  "MO",
 		},
 		{
 			name:        "gemini_cn_city_restricted",
@@ -190,6 +241,34 @@ func TestUpgradedHighFrequencyUnlockProbes(t *testing.T) {
 			res:         FetchResult{StatusCode: 200, FinalURL: "https://sora.chatgpt.com/", Body: `Sorry, Sora is not available in your country yet.`},
 			wantStatus:  model.StatusRestricted,
 			wantMatched: "restricted",
+		},
+		{
+			name:        "sora_body_isnt_available_country",
+			probeID:     "sora",
+			res:         FetchResult{StatusCode: 200, FinalURL: "https://sora.chatgpt.com/", Body: `<html><title>Sora</title><p>Sora isn't available in your country</p></html>`},
+			wantStatus:  model.StatusRestricted,
+			wantMatched: "restricted",
+		},
+		{
+			name:        "sora_body_curly_apostrophe_and_not_yet_available",
+			probeID:     "sora",
+			res:         FetchResult{StatusCode: 200, FinalURL: "https://sora.chatgpt.com/", Body: `<html><title>Sora</title><p>Sora isn’t yet available in your region</p></html>`},
+			wantStatus:  model.StatusRestricted,
+			wantMatched: "restricted",
+		},
+		{
+			name:        "sora_body_html_entity_apostrophe",
+			probeID:     "sora",
+			res:         FetchResult{StatusCode: 200, FinalURL: "https://sora.chatgpt.com/", Body: `<html><title>Sora</title><p>Sora isn&#x27;t available in your country</p></html>`},
+			wantStatus:  model.StatusRestricted,
+			wantMatched: "restricted",
+		},
+		{
+			name:        "sora_200_waf_interstitial_not_full",
+			probeID:     "sora",
+			res:         FetchResult{StatusCode: 200, FinalURL: "https://sora.chatgpt.com/", Body: `<html><title>Just a moment...</title><p>Checking if sora.com connection is secure</p></html>`},
+			wantStatus:  model.StatusUnknown,
+			wantMatched: "none",
 		},
 		{
 			name:        "sora_cf_challenge_not_restricted_or_full",
@@ -246,6 +325,27 @@ func TestUpgradedHighFrequencyUnlockProbes(t *testing.T) {
 			res:         FetchResult{StatusCode: 200, FinalURL: "https://www.max.com/", Body: `Max isn't available in your region yet.`},
 			wantStatus:  model.StatusRestricted,
 			wantMatched: "restricted",
+		},
+		{
+			name:        "max_com_curly_apostrophe_with_canonical",
+			probeID:     "hbo_max",
+			res:         FetchResult{StatusCode: 200, FinalURL: "https://www.max.com/", Body: `<html><link rel="canonical" href="https://www.max.com/"><p>Max isn’t available in your region yet</p></html>`},
+			wantStatus:  model.StatusRestricted,
+			wantMatched: "restricted",
+		},
+		{
+			name:        "max_com_html_entity_and_not_yet_available",
+			probeID:     "hbo_max",
+			res:         FetchResult{StatusCode: 200, FinalURL: "https://www.max.com/", Body: `<html><link rel="canonical" href="https://www.max.com/"><p>Max is not yet available in your country</p></html>`},
+			wantStatus:  model.StatusRestricted,
+			wantMatched: "restricted",
+		},
+		{
+			name:        "max_com_200_waf_interstitial_not_full",
+			probeID:     "hbo_max",
+			res:         FetchResult{StatusCode: 200, FinalURL: "https://www.max.com/", Body: `<html><title>Access Verification</title><link rel="canonical" href="https://www.max.com/">hbomax</html>`},
+			wantStatus:  model.StatusUnknown,
+			wantMatched: "none",
 		},
 
 		// Bahamut Anime (TW region on full unlock, no misleading TW region on restricted/challenge)

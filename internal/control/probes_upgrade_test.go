@@ -302,16 +302,56 @@ func TestAllBuiltinPresetProbesZeroCJKInEnglishReportView(t *testing.T) {
 		}
 	}
 
-	// Also include an ad-hoc user-created custom probe with Chinese name & partial label.
-	offered = append(offered, model.TestItem{
-		ID:       model.CustomProbeItemPrefix + "my_custom_site",
-		Label:    "自定义中文站点",
-		Kind:     model.MetricService,
-		Unit:     model.UnitText,
-		Category: engine.CategoryService,
-		Enabled:  true,
-	})
-	selected = append(selected, model.CustomProbeItemPrefix+"my_custom_site")
+	// Also include ad-hoc user-created custom probes:
+	// (1) Chinese Label + explicit CJK-free LabelEN ("My Streaming" must win over fallback "My Stream")
+	// (2) Chinese Label + empty LabelEN (fallback to formatted ID)
+	// (3) Chinese Label + CJK LabelEN (must ignore CJK LabelEN and fall back safely)
+	offered = append(offered,
+		model.TestItem{
+			ID:       model.CustomProbeItemPrefix + "my_stream",
+			Label:    "我的媒体",
+			LabelEN:  "My Streaming",
+			Kind:     model.MetricService,
+			Unit:     model.UnitText,
+			Category: engine.CategoryService,
+			Enabled:  true,
+		},
+		model.TestItem{
+			ID:       model.CustomProbeItemPrefix + "my_custom_site",
+			Label:    "自定义中文站点",
+			Kind:     model.MetricService,
+			Unit:     model.UnitText,
+			Category: engine.CategoryService,
+			Enabled:  true,
+		},
+		model.TestItem{
+			ID:       model.CustomProbeItemPrefix + "my_cjk_en",
+			Label:    "中文站点",
+			LabelEN:  "中文英文名",
+			Kind:     model.MetricService,
+			Unit:     model.UnitText,
+			Category: engine.CategoryService,
+			Enabled:  true,
+		},
+	)
+	selected = append(selected,
+		model.CustomProbeItemPrefix+"my_stream",
+		model.CustomProbeItemPrefix+"my_custom_site",
+		model.CustomProbeItemPrefix+"my_cjk_en",
+	)
+	myStream := model.Measurement{
+		NodeID:        "n1",
+		BackendID:     "b1",
+		ItemID:        model.CustomProbeItemPrefix + "my_stream",
+		Kind:          model.MetricService,
+		Unit:          model.UnitText,
+		Status:        model.StatusSuccess,
+		Evidence:      "http_probe_custom",
+		ServiceRegion: "US",
+		HasText:       true,
+		Text:          "完整解锁 · US",
+	}
+	myStream.DescribeServiceRegion()
 	adhoc := model.Measurement{
 		NodeID:       "n1",
 		BackendID:    "b1",
@@ -325,7 +365,18 @@ func TestAllBuiltinPresetProbesZeroCJKInEnglishReportView(t *testing.T) {
 		Text:         "仅限本地测试",
 	}
 	adhoc.DescribeServiceRegion()
-	measurements = append(measurements, adhoc)
+	cjkEN := model.Measurement{
+		NodeID:    "n1",
+		BackendID: "b1",
+		ItemID:    model.CustomProbeItemPrefix + "my_cjk_en",
+		Kind:      model.MetricService,
+		Unit:      model.UnitText,
+		Status:    model.StatusSuccess,
+		Evidence:  "http_probe_custom",
+		HasText:   true,
+		Text:      "完整解锁",
+	}
+	measurements = append(measurements, myStream, adhoc, cjkEN)
 
 	rs := model.ResultSet{
 		TaskID:        "en-preset-zero-cjk",
@@ -348,10 +399,18 @@ func TestAllBuiltinPresetProbesZeroCJKInEnglishReportView(t *testing.T) {
 	if len(view.Items) != len(selected) {
 		t.Fatalf("view.Items = %d, want %d", len(view.Items), len(selected))
 	}
+	itemLabels := make(map[string]string, len(view.Items))
 	for _, it := range view.Items {
 		if containsCJKRunes(it.Label) {
 			t.Fatalf("English ReportView item %q leaked CJK label: %q", it.ItemID, it.Label)
 		}
+		itemLabels[it.ItemID] = it.Label
+	}
+	if got := itemLabels[model.CustomProbeItemPrefix+"my_stream"]; got != "My Streaming" {
+		t.Fatalf("custom probe my_stream EN ItemView label = %q, want My Streaming", got)
+	}
+	if got := itemLabels[model.CustomProbeItemPrefix+"my_cjk_en"]; got != "MY Cjk EN" {
+		t.Fatalf("custom probe my_cjk_en EN ItemView label = %q, want MY Cjk EN", got)
 	}
 	for _, node := range view.Nodes {
 		for _, mv := range node.Metrics {
@@ -361,12 +420,75 @@ func TestAllBuiltinPresetProbesZeroCJKInEnglishReportView(t *testing.T) {
 			if containsCJKRunes(mv.Summary) {
 				t.Fatalf("English ReportView metric %q leaked CJK summary: %q", mv.ItemID, mv.Summary)
 			}
+			if mv.ItemID == model.CustomProbeItemPrefix+"my_stream" && mv.Label != "My Streaming" {
+				t.Fatalf("custom probe my_stream EN MetricView label = %q, want My Streaming", mv.Label)
+			}
 			if mv.ItemID == "service.custom.steam_currency" && mv.Summary != "Unlocked 🇯🇵 JPY" {
 				t.Fatalf("steam_currency EN summary = %q, want Unlocked 🇯🇵 JPY", mv.Summary)
 			}
 			if mv.ItemID == "service.custom.bahamut_anime" && mv.Summary != "Unlocked 🇹🇼 TW" {
 				t.Fatalf("bahamut_anime EN summary = %q, want Unlocked 🇹🇼 TW", mv.Summary)
 			}
+		}
+	}
+}
+
+func TestCatalogPreservesCustomProbeLabelENAndGroupWhenAvailabilityUnknown(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false)
+
+	// Apply featured_unlock and add an admin-defined custom probe with explicit NameEN and Group.
+	saved, _, err := env.ctrl.ApplyProbePresetPacks(ctx, "root", []string{"featured_unlock"}, false)
+	if err != nil {
+		t.Fatalf("ApplyProbePresetPacks: %v", err)
+	}
+	saved = append(saved, model.CustomProbe{
+		ID:      "my_stream",
+		Name:    "我的媒体",
+		NameEN:  "My Streaming",
+		Group:   "global",
+		Enabled: true,
+		URL:     "https://stream.example.com/",
+		Full:    model.ProbeMatch{StatusCodes: []int{200}},
+	})
+	if _, err := env.ctrl.SaveCustomProbes(ctx, "root", saved); err != nil {
+		t.Fatalf("SaveCustomProbes: %v", err)
+	}
+
+	// Register a remote backend (non-local/non-agent/non-miaospeed) so availability is unknown (known == false)
+	// and Controller.Catalog exercises customProbeTestItem directly.
+	if _, err := env.ctrl.RegisterBackend(ctx, "root", BackendInput{
+		ID:      "remote-1",
+		Name:    "Remote Backend",
+		Kind:    model.BackendRemote,
+		Address: "http://127.0.0.1:19991",
+		State:   model.BackendOnline,
+	}); err != nil {
+		t.Fatalf("RegisterBackend: %v", err)
+	}
+
+	catalog, err := env.ctrl.Catalog(ctx, "root", "", []string{"remote-1"})
+	if err != nil {
+		t.Fatalf("Catalog: %v", err)
+	}
+	byID := make(map[string]model.TestItem, len(catalog.Items))
+	for _, it := range catalog.Items {
+		byID[it.ID] = it
+	}
+
+	for id, want := range map[string][2]string{
+		"service.custom.perplexity":     {"Perplexity AI", "ai"},
+		"service.custom.steam_currency": {"Steam Store Currency", "global"},
+		"service.custom.bahamut_anime":  {"Bahamut Anime", "tw"},
+		"service.custom.my_stream":      {"My Streaming", "global"},
+	} {
+		it, ok := byID[id]
+		if !ok {
+			t.Fatalf("remote catalog missing %q", id)
+		}
+		if it.LabelEN != want[0] || it.Group != want[1] {
+			t.Fatalf("remote catalog %q = (LabelEN=%q, Group=%q), want (%q, %q)",
+				id, it.LabelEN, it.Group, want[0], want[1])
 		}
 	}
 }

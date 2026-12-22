@@ -1178,9 +1178,9 @@ func presetHBOMax() model.CustomProbe {
 			"Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
 			"Accept-Language": "en-US,en;q=0.9",
 		},
-		Restricted:         model.ProbeMatch{BodyRegex: `(?i)not available in your (?:region|country|location)|geo-?blocked|max isn'?t available in your region|coming soon to your region`},
+		Restricted:         model.ProbeMatch{BodyRegex: `(?i)(?:not\s+(?:yet\s+)?available|isn(?:['’]|&#(?:x27|39);)?t\s+(?:yet\s+)?available)\s+in\s+your\s+(?:region|country|location)|geo-?blocked|coming\s+soon\s+to\s+your\s+(?:region|country)`},
 		RestrictedURLRegex: `(?i)geo-availability|unavailable|not-available`,
-		Full:               model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `(?i)"url"\s*:\s*"/[a-z]{2}/[a-z]{2}"|hbomax|max\.com|"countryCode"\s*:\s*"[A-Z]{2}"`},
+		Full:               model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `(?i)"url"\s*:\s*"/[a-z]{2}/[a-z]{2}"|(?:max|hbomax)\.com/[a-z]{2}/[a-z]{2}|"countryCode"\s*:\s*"[A-Z]{2}"`},
 		RegionRegex:        `(?i)/([a-z]{2})/[a-z]{2}`,
 		RegionSource:       "url",
 	}
@@ -1203,7 +1203,7 @@ func presetSteamCurrency() model.CustomProbe {
 		},
 		Full:         model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `(?i)"priceCurrency"\s*:\s*"[A-Z]{3}"|itemprop="priceCurrency"\s+content="[A-Z]{3}"`},
 		Restricted:   model.ProbeMatch{StatusCodes: []int{403, 451}},
-		RegionRegex:  `(?i)(?:"priceCurrency"\s*:\s*"([A-Z]{3})"|itemprop="priceCurrency"\s+content="([A-Z]{3})")`,
+		RegionRegex:  `(?i)(?:"priceCurrency"\s*:\s*"|itemprop="priceCurrency"\s+content=")([A-Z]{3})"`,
 		RegionSource: "body",
 	}
 }
@@ -1224,12 +1224,12 @@ func presetSora() model.CustomProbe {
 			"Accept-Language": "en-US,en;q=0.9",
 		},
 		Restricted: model.ProbeMatch{
-			BodyRegex: `(?i)unsupported_country_region_territory|sora is not available|not available in your (?:country|region|location)|country_not_supported`,
+			BodyRegex: `(?i)unsupported_country_region_territory|country_not_supported|sora\s+(?:is\s+not|isn(?:['’]|&#(?:x27|39);)?t)\s+(?:yet\s+)?available|(?:not|isn(?:['’]|&#(?:x27|39);)?t)\s+(?:yet\s+)?available\s+in\s+your\s+(?:country|region|location)`,
 		},
 		RestrictedURLRegex: `(?i)unsupported|not[-_]?available|unavailable|geo[-_]?block`,
 		Full: model.ProbeMatch{
 			StatusCodes: []int{200},
-			BodyRegex:   `(?i)sora|openai|chatgpt`,
+			BodyRegex:   `(?i)<title[^>]*>[^<]*(?:sora|log\s*in|sign\s*in|openai|chatgpt)[^<]*</title>|__NEXT_DATA__|data-testid="login-button"|window\.__remixContext`,
 			URLRegex:    `(?i)^https://(?:sora\.chatgpt\.com|sora\.com|auth\.openai\.com|chatgpt\.com)(?:/|$)`,
 		},
 	}
@@ -1254,7 +1254,7 @@ func presetGoogleGemini() model.CustomProbe {
 		},
 		Body: `f.req=[[["K4WWud","[[0],[\"en-US\"]]",null,"generic"]]]`,
 		Restricted: model.ProbeMatch{
-			BodyRegex: `(?i)unsupported|not available in your (?:country|region|location)|region[_ ]?not[_ ]?supported|\[\[\\"(?:[^"\\]*,\s*)?(?:Hong Kong|Hong Kong SAR|China|Macau|Macao|Russia|Russian Federation|Belarus|North Korea|Iran|Syria|Cuba|香港|中国|澳门|俄罗斯)\\",\\"`,
+			BodyRegex: `(?i)unsupported|(?:not|isn(?:['’]|&#(?:x27|39);)?t)\s+(?:yet\s+)?available\s+in\s+your\s+(?:country|region|location)|region[_ ]?not[_ ]?supported|\[\[\\"(?:[^"\\]*,\s*)?(?:Hong Kong(?:\s+SAR(?:\s+China)?)?|China|Macau(?:\s+SAR(?:\s+China)?)?|Macao(?:\s+SAR(?:\s+China)?)?|Russia|Russian Federation|Belarus|North Korea|Iran|Syria|Cuba|香港(?:特别行政区)?|中国|澳门(?:特别行政区)?|俄罗斯)\\",\\"`,
 		},
 		RestrictedURLRegex: `(?i)unsupported|not[-_]?available|geo[-_]?block`,
 		Full:               model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `K4WWud`},
@@ -1278,11 +1278,11 @@ func presetPerplexity() model.CustomProbe {
 			"Accept-Language": "en-US,en;q=0.9",
 		},
 		Restricted: model.ProbeMatch{
-			BodyRegex: `(?mi)^loc=(?:CN|HK|MO|RU|BY|KP|IR|SY|CU)$|not available in your (?:country|region|location)|perplexity is not available|geo[-_]?block`,
+			BodyRegex: `(?mi)^loc=(?:CN|HK|MO|RU|BY|KP|IR|SY|CU)\r?$|not\s+(?:yet\s+)?available\s+in\s+your\s+(?:country|region|location)|perplexity\s+(?:is\s+not|isn(?:['’]|&#(?:x27|39);)?t)\s+(?:yet\s+)?available|geo[-_]?block`,
 		},
 		RestrictedURLRegex: `(?i)unavailable|not[-_]?available|blocked`,
-		Full:               model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `(?mi)^loc=[A-Z]{2}$|perplexity`},
-		RegionRegex:        `(?m)^loc=([A-Z]{2})$`,
+		Full:               model.ProbeMatch{StatusCodes: []int{200}, BodyRegex: `(?mi)^loc=(?:[A-WYZ][A-Z]|X[A-WY-Z])\r?$`},
+		RegionRegex:        `(?m)^loc=([A-WYZ][A-Z]|X[A-WY-Z])\r?$`,
 		RegionSource:       "body",
 	}
 }
