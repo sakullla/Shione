@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  Activity,
+  CalendarClock,
   ChevronDown,
   ChevronRight,
   ChevronUp,
   Clock,
   Gauge,
+  Layers,
   Loader2,
   RotateCcw,
   Route,
@@ -71,8 +72,7 @@ export function RecentTasksBar({
           </span>
 
           {activeCount > 0 && (
-            <Badge tone="info" className="tabular-nums">
-              <Activity className="h-3 w-3 animate-pulse" />
+            <Badge tone="brand" dot pulse className="tabular-nums">
               {t("{0} 个任务进行中", activeCount)}
             </Badge>
           )}
@@ -136,7 +136,7 @@ export function RecentTasksBar({
                   <span
                     className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
                       !terminal
-                        ? "bg-[var(--info)] animate-pulse"
+                        ? "status-pulse bg-[var(--brand)] text-[var(--brand)]"
                         : task.state === "completed"
                           ? "bg-[var(--ok)]"
                           : task.state === "partial"
@@ -158,6 +158,17 @@ export function RecentTasksBar({
                         <span>
                           · {task.progress.nodes_total} {t("节点")}
                         </span>
+                      ) : null}
+                      {task.schedule_id ? (
+                        <Badge tone="info">
+                          <CalendarClock className="h-2.5 w-2.5 shrink-0" />
+                          {t("巡检")}
+                        </Badge>
+                      ) : task.subscription_id ? (
+                        <Badge tone="neutral">
+                          <Layers className="h-2.5 w-2.5 shrink-0" />
+                          {t("订阅")}
+                        </Badge>
                       ) : null}
                       {diagMode && (
                         <Badge tone="brand">

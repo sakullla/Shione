@@ -220,7 +220,7 @@ export function InviteChrome({
 
   return (
     <div className="relative flex min-h-[100dvh] flex-col bg-[var(--bg)] text-[var(--ink)]">
-      <header className="nav-glass sticky top-0 z-30 border-b border-[var(--line)]">
+      <header className="nav-glass sticky top-0 z-30 border-b border-[var(--line)] pt-[max(0px,env(safe-area-inset-top,0px),var(--tg-safe-area-inset-top,0px))]">
         <div
           className={`mx-auto flex h-[52px] ${widthClass} items-center justify-between gap-3 px-4 transition-[max-width] duration-200 sm:px-6`}
         >
@@ -288,7 +288,7 @@ export function InviteChrome({
       </main>
 
       {footer && (
-        <div className="nav-glass fixed inset-x-0 bottom-0 z-30 border-t border-[var(--line)]">
+        <div className="nav-glass fixed inset-x-0 bottom-0 z-30 border-t border-[var(--line)] shadow-[var(--shadow-md)]">
           <div
             className={`mx-auto ${widthClass} px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom,0px),var(--tg-safe-area-inset-bottom,0px))] sm:px-6`}
           >
@@ -828,7 +828,7 @@ export function InvitePendingConfirmState({
             <div className="mb-3.5 flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]">
               <Hourglass className="h-5 w-5 animate-pulse" />
             </div>
-            <Badge tone="warn" dot>{t("等待发起人确认")}</Badge>
+            <Badge tone="warn" dot pulse>{t("等待发起人确认")}</Badge>
             <h2 className="mt-2.5 text-base font-bold text-[var(--ink)]">
               {t("已接收 {0} 个节点，等待确认开测", invite.draft_nodes || 0)}
             </h2>

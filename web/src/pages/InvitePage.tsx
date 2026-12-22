@@ -77,6 +77,7 @@ import {
   SegmentedControl,
 } from "@/components/ui";
 import { BackendPicker, type BackendPickerItem } from "@/components/BackendPicker";
+import { FlagText } from "@/components/FlagText";
 import {
   FATAL_INVITE_ERROR_CODES,
   InviteChrome,
@@ -2998,27 +2999,27 @@ function InviteSession({
             }
           >
             <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="rounded-lg bg-[var(--surface-2)]/70 px-2.5 py-2">
+              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 px-2.5 py-2.5">
                 <div className="text-[11px] text-[var(--muted)]">
                   {t("识别条数")}
                 </div>
-                <div className="mt-0.5 text-sm font-semibold text-[var(--ink)] tabular-nums">
+                <div className="mt-1 text-base font-semibold text-[var(--ink)] tabular-nums">
                   {preview.recognized}
                 </div>
               </div>
-              <div className="rounded-lg bg-[var(--surface-2)]/70 px-2.5 py-2">
+              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 px-2.5 py-2.5">
                 <div className="text-[11px] text-[var(--muted)]">
                   {t("有效节点")}
                 </div>
-                <div className="mt-0.5 text-sm font-semibold text-[var(--ok)] tabular-nums">
+                <div className="mt-1 text-base font-semibold text-[var(--ok)] tabular-nums">
                   {preview.valid}
                 </div>
               </div>
-              <div className="rounded-lg bg-[var(--surface-2)]/70 px-2.5 py-2">
+              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 px-2.5 py-2.5">
                 <div className="text-[11px] text-[var(--muted)]">
                   {t("待测命中")}
                 </div>
-                <div className="mt-0.5 text-sm font-semibold text-[var(--brand-ink)] tabular-nums">
+                <div className="mt-1 text-base font-semibold text-[var(--brand-ink)] tabular-nums">
                   {preview.filtered}
                 </div>
               </div>
@@ -3055,29 +3056,30 @@ function InviteSession({
 
             {preview.nodes && preview.nodes.length > 0 && (
               <div className="mt-3">
-                <div className="mb-1.5 text-[11px] font-medium text-[var(--muted)]">
+                <div className="mb-2 text-[11px] font-medium text-[var(--muted)]">
                   {t("待测节点预览")}
                 </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {preview.nodes.slice(0, 10).map((n) => (
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  {preview.nodes.slice(0, 12).map((n) => (
                     <span
                       key={n.instance_id}
-                      className="inline-flex max-w-[200px] items-center gap-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/60 px-2 py-1 text-[11px]"
+                      title={n.name}
+                      className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/45 px-2.5 py-1.5 text-xs"
                     >
-                      <span className="truncate font-medium text-[var(--ink)]">
-                        {n.name}
+                      <span className="min-w-0 flex-1 truncate font-medium text-[var(--ink)]">
+                        <FlagText text={n.name} size="xs" />
                       </span>
-                      <span className="shrink-0 font-mono text-[10px] uppercase text-[var(--muted)]">
+                      <span className="shrink-0 rounded bg-[var(--surface)]/80 px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--muted)]">
                         {n.protocol}
                       </span>
                     </span>
                   ))}
-                  {preview.nodes.length > 10 && (
-                    <span className="inline-flex items-center rounded-lg border border-dashed border-[var(--line-strong)] px-2 py-1 text-[11px] text-[var(--muted)] tabular-nums">
-                      {t("+{0} 个更多节点", preview.nodes.length - 10)}
-                    </span>
-                  )}
                 </div>
+                {preview.nodes.length > 12 && (
+                  <div className="mt-2 text-center text-[11px] text-[var(--muted)] tabular-nums">
+                    {t("+{0} 个更多节点", preview.nodes.length - 12)}
+                  </div>
+                )}
               </div>
             )}
 

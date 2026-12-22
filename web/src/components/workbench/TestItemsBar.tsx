@@ -15,7 +15,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { t } from "@/i18n";
+import { getLang, t } from "@/i18n";
 import { PagedList } from "@/components/PagedList";
 import { Badge, SearchInput } from "@/components/ui";
 import type { ItemAvailability } from "@/lib/itemAvailability";
@@ -135,6 +135,10 @@ export function TestItemsBar({
     selectedItems.length - visibleSelectedTags.length
   );
 
+  const isEn = getLang() === "en";
+  const displayItemLabel = (item?: TestItem | null, fallback = "") =>
+    isEn ? item?.label_en || item?.label || fallback : item?.label || fallback;
+
   const groupedItems = useMemo(() => {
     const q = itemSearch.trim().toLowerCase();
     const groups = new Map<string, TestItem[]>();
@@ -142,6 +146,7 @@ export function TestItemsBar({
       if (
         q &&
         !item.label.toLowerCase().includes(q) &&
+        !(item.label_en || "").toLowerCase().includes(q) &&
         !item.id.toLowerCase().includes(q) &&
         !(item.description || "").toLowerCase().includes(q)
       ) {
@@ -321,7 +326,7 @@ export function TestItemsBar({
             <>
               {visibleSelectedTags.map((id) => {
                 const item = itemsById.get(id);
-                const label = item?.label || id;
+                const label = displayItemLabel(item, id);
                 const isUnavailable = unavailableSet.has(id);
                 return (
                   <span
@@ -477,7 +482,7 @@ export function TestItemsBar({
                           ) : (
                             checked && <Check className="h-3 w-3" />
                           )}
-                          <span>{item.label}</span>
+                          <span>{displayItemLabel(item, item.id)}</span>
                         </button>
                       );
                     })}

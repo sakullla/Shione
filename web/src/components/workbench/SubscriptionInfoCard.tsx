@@ -39,7 +39,7 @@ export function SubscriptionInfoCard({
 
   return (
     <div
-      className={`rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/55 px-3.5 py-3 text-xs ${className}`}
+      className={`rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/45 px-3.5 py-3 text-xs ${className}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
