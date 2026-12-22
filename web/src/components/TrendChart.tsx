@@ -643,9 +643,9 @@ export function TrendChart({
             </svg>
           </div>
 
-          {/* Compact inspection readout on narrow viewports so tooltip never obscures the chart */}
-          {activePoint && (
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/65 px-2.5 py-2 text-xs tabular-nums sm:hidden">
+          {/* Compact inspection readout for narrow containers (<400px) so tooltip never obscures the chart */}
+          {activePoint && isCompact && (
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/65 px-2.5 py-2 text-xs tabular-nums">
               <div className="min-w-0 space-y-0.5">
                 <div className="flex items-center gap-1.5">
                   <span className="font-mono text-[11px] text-[var(--muted)]">
@@ -685,10 +685,10 @@ export function TrendChart({
             </div>
           )}
 
-          {/* Floating inspection tooltip on sm+ viewports */}
-          {activePoint && activeCoord && (
+          {/* Floating inspection tooltip for standard containers (>=400px) */}
+          {activePoint && activeCoord && !isCompact && (
             <div
-              className="panel-elevated pointer-events-none absolute top-3 z-20 hidden w-56 rounded-xl p-3 text-xs sm:block"
+              className="panel-elevated pointer-events-none absolute top-3 z-20 w-56 max-w-[calc(100%-24px)] rounded-xl p-3 text-xs"
               style={{
                 left:
                   activeCoord.x > svgWidth * 0.56

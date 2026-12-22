@@ -415,8 +415,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // Global active task awareness: abort and reset on space switch, refresh on
   // boot/space-switch, explicit task change events, visibility, entering #task/,
-  // or while active tasks exist. Never race HistoryPage's /v1/tasks fetch or
-  // fire on isolated #share / #invite views.
+  // or while active tasks exist. Never race HistoryPage's initial /v1/tasks fetch
+  // on boot/hashchange or fire on isolated #share / #invite views.
   useEffect(() => {
     activeTasksAbortRef.current?.abort();
     activeTasksAbortRef.current = null;
@@ -445,8 +445,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const onVisibility = () => {
       if (
         document.visibilityState === "visible" &&
-        !isHistoryLocation() &&
-        !isIsolatedPublicLocation()
+        !isIsolatedPublicLocation() &&
+        (!isHistoryLocation() || activeTasksCountRef.current > 0)
       ) {
         void refreshActiveTasks();
       }
@@ -473,8 +473,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       online &&
       stage === "ready" &&
       account &&
-      !isHistoryLocation() &&
-      !isIsolatedPublicLocation()
+      !isIsolatedPublicLocation() &&
+      (!isHistoryLocation() || activeTasksCountRef.current > 0)
     ) {
       void refreshActiveTasks();
     }
@@ -487,7 +487,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const timer = window.setInterval(() => {
       if (
         document.visibilityState === "visible" &&
-        !isHistoryLocation() &&
         !isIsolatedPublicLocation()
       ) {
         void refreshActiveTasks();
