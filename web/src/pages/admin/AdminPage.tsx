@@ -37,20 +37,55 @@ export function AdminPage({
   const [backends, setBackends] = useState<AdminBackendDetail[]>([]);
   const [notificationSettings, setNotificationSettings] =
     useState<NotificationSettingsView | null>(null);
+  const [notificationSettingsError, setNotificationSettingsError] =
+    useState("");
+
+  const reloadNotificationSettings = useCallback(async () => {
+    setNotificationSettingsError("");
+    try {
+      const n = await api<NotificationSettingsView>(
+        "/v1/admin/settings/notifications"
+      );
+      setNotificationSettings(n);
+      return n;
+    } catch (e) {
+      setNotificationSettings(null);
+      setNotificationSettingsError(
+        e instanceof Error ? e.message : t("加载通知与巡检配置失败。")
+      );
+      return null;
+    }
+  }, []);
 
   const loadAll = useCallback(async () => {
     setError("");
+    setNotificationSettingsError("");
     try {
-      const [s, b, n] = await Promise.all([
+      const notifPromise = api<NotificationSettingsView>(
+        "/v1/admin/settings/notifications"
+      )
+        .then((data) => ({ ok: true as const, data }))
+        .catch((err) => ({
+          ok: false as const,
+          error:
+            err instanceof Error
+              ? err.message
+              : t("加载通知与巡检配置失败。"),
+        }));
+      const [s, b, nRes] = await Promise.all([
         api<SystemSettingsView>("/v1/admin/settings"),
         api<{ backends: AdminBackendDetail[] }>("/v1/admin/backends"),
-        api<NotificationSettingsView>("/v1/admin/settings/notifications").catch(
-          () => null
-        ),
+        notifPromise,
       ]);
       setSettings(s);
       setBackends(b.backends || []);
-      setNotificationSettings(n);
+      if (nRes.ok) {
+        setNotificationSettings(nRes.data);
+        setNotificationSettingsError("");
+      } else {
+        setNotificationSettings(null);
+        setNotificationSettingsError(nRes.error);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : t("加载管理控制台失败。"));
     } finally {
@@ -220,6 +255,8 @@ export function AdminPage({
               settings={settings}
               backends={backends}
               notificationSettings={notificationSettings}
+              notificationSettingsError={notificationSettingsError}
+              onRetryNotifications={reloadNotificationSettings}
             />
           ) : module === "backends" ? (
             <AdminBackends
@@ -243,7 +280,9 @@ export function AdminPage({
               settings={settings}
               backends={backends}
               notificationSettings={notificationSettings}
+              notificationSettingsError={notificationSettingsError}
               onReload={loadAll}
+              onReloadNotifications={reloadNotificationSettings}
               onSubTabChange={(nextSub) =>
                 navigateTo(
                   nextSub

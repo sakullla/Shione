@@ -313,12 +313,15 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
       return;
     }
 
-    if (
-      typeof policy.max_schedules === "number" &&
-      (!Number.isInteger(policy.max_schedules) ||
-        policy.max_schedules < 0 ||
-        policy.max_schedules > 200)
-    ) {
+    const schedulesEnabled = policy.schedules_enabled !== false;
+    const maxSchedulesValue = policy.max_schedules ?? 0;
+    const isMaxSchedulesValid =
+      typeof maxSchedulesValue === "number" &&
+      Number.isInteger(maxSchedulesValue) &&
+      maxSchedulesValue >= 0 &&
+      maxSchedulesValue <= 200;
+
+    if (schedulesEnabled && !isMaxSchedulesValid) {
       const msg = t("请输入 {0}–{1} 之间的整数", 0, 200);
       setSaveError(msg);
       toast(msg, "error");
@@ -345,13 +348,20 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
       default_items: [...(policy.default_items ?? [])],
       default_backends: cleanedDefaultBackends,
       allow_public_share: Boolean(policy.allow_public_share),
-      schedules_enabled: policy.schedules_enabled !== false,
+      schedules_enabled: schedulesEnabled,
     };
+    const effectiveMaxSchedules = schedulesEnabled
+      ? maxSchedulesValue
+      : isMaxSchedulesValid
+        ? maxSchedulesValue
+        : (savedSnapshot?.policy.max_schedules ?? 0);
     if (
-      typeof policy.max_schedules === "number" &&
-      policy.max_schedules > 0
+      typeof effectiveMaxSchedules === "number" &&
+      Number.isInteger(effectiveMaxSchedules) &&
+      effectiveMaxSchedules > 0 &&
+      effectiveMaxSchedules <= 200
     ) {
-      payload.max_schedules = Math.floor(policy.max_schedules);
+      payload.max_schedules = Math.floor(effectiveMaxSchedules);
     }
     if (
       typeof policy.max_concurrency === "number" &&
@@ -584,11 +594,13 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
 
   const hasInvalidAllowlist =
     policy.listed_only && parsedAllowlist.invalid.length > 0;
+  const schedulesEnabled = policy.schedules_enabled !== false;
   const maxSchedulesValue = policy.max_schedules ?? 0;
   const hasInvalidMaxSchedules =
-    !Number.isInteger(maxSchedulesValue) ||
-    maxSchedulesValue < 0 ||
-    maxSchedulesValue > 200;
+    schedulesEnabled &&
+    (!Number.isInteger(maxSchedulesValue) ||
+      maxSchedulesValue < 0 ||
+      maxSchedulesValue > 200);
 
   function discardDraft() {
     if (!savedSnapshot) return;
@@ -747,16 +759,17 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
             {/* Group Scheduled Inspection Governance */}
             <div className="flex flex-col gap-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/30 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
               <Toggle
-                checked={policy.schedules_enabled !== false}
-                onChange={(v) =>
-                  setPolicy((p) => (p ? { ...p, schedules_enabled: v } : p))
-                }
+                checked={schedulesEnabled}
+                onChange={(v) => {
+                  setPolicy((p) => (p ? { ...p, schedules_enabled: v } : p));
+                  if (saveError) setSaveError("");
+                }}
                 label={t("允许本群运行定时巡检")}
                 description={t(
                   "关闭后将阻止本群新建或触发定时巡检计划，不影响已有历史记录。"
                 )}
               />
-              {policy.schedules_enabled !== false && (
+              {schedulesEnabled && (
                 <label className="w-full shrink-0 space-y-1 text-xs font-medium text-[var(--ink-2)] sm:w-52">
                   <span>{t("本群巡检计划上限 (0=跟随全局)")}</span>
                   <input

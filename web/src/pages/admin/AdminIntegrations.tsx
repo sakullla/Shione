@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   BellRing,
@@ -27,6 +27,7 @@ import {
   Card,
   SegmentedControl,
   Select,
+  Skeleton,
   Toggle,
 } from "@/components/ui";
 import type {
@@ -102,14 +103,18 @@ export function AdminIntegrations({
   settings,
   backends,
   notificationSettings,
+  notificationSettingsError,
   onReload,
+  onReloadNotifications,
   onSubTabChange,
 }: {
   subTab?: string;
   settings: SystemSettingsView;
   backends: AdminBackendDetail[];
   notificationSettings?: NotificationSettingsView | null;
+  notificationSettingsError?: string;
   onReload: () => Promise<void>;
+  onReloadNotifications?: () => Promise<NotificationSettingsView | null>;
   onSubTabChange?: (nextSub: string) => void;
 }) {
   const { toast } = useToast();
@@ -138,7 +143,17 @@ export function AdminIntegrations({
   // Notifications & Scheduled Inspections Governance state
   const [loadedNotif, setLoadedNotif] =
     useState<NotificationSettingsView | null>(notificationSettings ?? null);
-  const effectiveNotifView = notificationSettings ?? loadedNotif;
+  const [notifLoading, setNotifLoading] = useState(
+    notificationSettings === undefined
+  );
+  const [notifLoadError, setNotifLoadError] = useState("");
+  const effectiveNotifView =
+    notificationSettings !== undefined ? notificationSettings : loadedNotif;
+  const effectiveNotifError =
+    notificationSettings !== undefined
+      ? notificationSettingsError || ""
+      : notifLoadError;
+  const notifReady = effectiveNotifView !== null;
   const notifBase = useMemo<NotificationSettings>(
     () => makeNotifEditState(effectiveNotifView),
     [effectiveNotifView]
@@ -153,15 +168,54 @@ export function AdminIntegrations({
   const [notifTestResult, setNotifTestResult] =
     useState<TestNotificationResult | null>(null);
 
+  const fetchNotificationsDirect = useCallback(async () => {
+    setNotifLoading(true);
+    setNotifLoadError("");
+    try {
+      const res = await api<NotificationSettingsView>(
+        "/v1/admin/settings/notifications"
+      );
+      setLoadedNotif(res);
+      return res;
+    } catch (err) {
+      setLoadedNotif(null);
+      setNotifLoadError(
+        err instanceof Error ? err.message : t("加载通知与巡检配置失败。")
+      );
+      return null;
+    } finally {
+      setNotifLoading(false);
+    }
+  }, []);
+
+  const handleRetryNotifications = useCallback(async () => {
+    setNotifLoading(true);
+    try {
+      if (onReloadNotifications) {
+        await onReloadNotifications();
+      } else if (notificationSettings !== undefined) {
+        await onReload();
+      } else {
+        await fetchNotificationsDirect();
+      }
+    } finally {
+      setNotifLoading(false);
+    }
+  }, [
+    onReloadNotifications,
+    notificationSettings,
+    onReload,
+    fetchNotificationsDirect,
+  ]);
+
   useEffect(() => {
     if (notificationSettings !== undefined) {
       setLoadedNotif(notificationSettings);
+      setNotifLoading(false);
       return;
     }
-    api<NotificationSettingsView>("/v1/admin/settings/notifications")
-      .then((res) => setLoadedNotif(res))
-      .catch(() => {});
-  }, [notificationSettings]);
+    void fetchNotificationsDirect();
+  }, [notificationSettings, fetchNotificationsDirect]);
 
   // Sub-Store state
   const [sub, setSub] = useState<SubStoreSettings>({ ...settings.substore });
@@ -227,9 +281,12 @@ export function AdminIntegrations({
     setSubSaveError("");
     setCompat(compatBase);
     setCompatSaveError("");
+  }, [tgBase, subBase, compatBase]);
+
+  useEffect(() => {
     setNotif(notifBase);
     setNotifSaveError("");
-  }, [tgBase, subBase, compatBase, notifBase]);
+  }, [notifBase]);
 
   const tgDirty = useMemo(
     () => JSON.stringify(tg) !== JSON.stringify(tgBase),
@@ -244,8 +301,8 @@ export function AdminIntegrations({
     [compat, compatBase]
   );
   const notifDirty = useMemo(
-    () => JSON.stringify(notif) !== JSON.stringify(notifBase),
-    [notif, notifBase]
+    () => notifReady && JSON.stringify(notif) !== JSON.stringify(notifBase),
+    [notifReady, notif, notifBase]
   );
 
   const notifFieldErrors = useMemo(() => {
@@ -526,6 +583,7 @@ export function AdminIntegrations({
 
   async function saveNotifications(e: React.FormEvent) {
     e.preventDefault();
+    if (!effectiveNotifView) return;
     setNotifSaveError("");
     if (Object.keys(notifFieldErrors).length > 0) {
       const msg = Object.values(notifFieldErrors)[0];
@@ -578,6 +636,7 @@ export function AdminIntegrations({
   }
 
   async function sendTestNotification(channel: "webhook" | "telegram") {
+    if (!effectiveNotifView) return;
     setNotifTesting(channel);
     setNotifTestResult(null);
     try {
@@ -687,33 +746,70 @@ export function AdminIntegrations({
             <span className="inline-flex flex-wrap items-center gap-2">
               <BellRing className="h-4 w-4 shrink-0 text-[var(--brand)]" />
               {t("告警通知与定时巡检治理")}
-              <Badge dot tone={notif.schedules_enabled ? "ok" : "warn"}>
-                {notif.schedules_enabled
-                  ? t("全局巡检开启")
-                  : t("全局巡检已暂停")}
-              </Badge>
-              <Badge
-                dot
-                tone={
-                  notif.webhook_enabled &&
-                  (notif.has_webhook_url || Boolean((notif.webhook_url || "").trim())) &&
-                  !notif.clear_webhook_url
-                    ? "ok"
-                    : "neutral"
-                }
-              >
-                Webhook
-              </Badge>
+              {notifReady ? (
+                <>
+                  <Badge dot tone={notif.schedules_enabled ? "ok" : "warn"}>
+                    {notif.schedules_enabled
+                      ? t("全局巡检开启")
+                      : t("全局巡检已暂停")}
+                  </Badge>
+                  <Badge
+                    dot
+                    tone={
+                      notif.webhook_enabled &&
+                      (notif.has_webhook_url ||
+                        Boolean((notif.webhook_url || "").trim())) &&
+                      !notif.clear_webhook_url
+                        ? "ok"
+                        : "neutral"
+                    }
+                  >
+                    Webhook
+                  </Badge>
+                </>
+              ) : (
+                <Badge dot tone={notifLoading ? "neutral" : "bad"}>
+                  {notifLoading ? t("加载中…") : t("加载失败")}
+                </Badge>
+              )}
             </span>
           }
           subtitle={t(
             "控制全实例定时巡检频率下限、单空间计划上限与连续失败熔断策略，并配置 Telegram / Webhook 异常告警通道。"
           )}
           actions={
-            notifDirty ? <Badge tone="warn">{t("未保存变更")}</Badge> : undefined
+            notifReady && notifDirty ? (
+              <Badge tone="warn">{t("未保存变更")}</Badge>
+            ) : undefined
           }
         >
-          <form onSubmit={saveNotifications} noValidate className="space-y-5">
+          {notifLoading && !notifReady ? (
+            <Skeleton kind="form" />
+          ) : !notifReady ? (
+            <AlertBanner
+              tone="bad"
+              title={t("加载通知与巡检配置失败")}
+              actions={
+                <button
+                  type="button"
+                  disabled={notifLoading}
+                  onClick={() => void handleRetryNotifications()}
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium"
+                >
+                  {notifLoading && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  )}
+                  {t("重试")}
+                </button>
+              }
+            >
+              {effectiveNotifError ||
+                t(
+                  "未能获取服务端当前通知与巡检配置。为防止使用默认值覆盖线上配置，已禁止编辑与保存，请重试加载。"
+                )}
+            </AlertBanner>
+          ) : (
+            <form onSubmit={saveNotifications} noValidate className="space-y-5">
             {effectiveNotifView?.stats && (
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                 <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3 py-2 text-xs">
@@ -1187,7 +1283,8 @@ export function AdminIntegrations({
                 </button>
               </div>
             </div>
-          </form>
+            </form>
+          )}
         </Card>
       )}
 

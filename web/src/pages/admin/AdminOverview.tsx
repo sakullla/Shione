@@ -28,10 +28,14 @@ export function AdminOverview({
   settings,
   backends,
   notificationSettings,
+  notificationSettingsError,
+  onRetryNotifications,
 }: {
   settings: SystemSettingsView;
   backends: AdminBackendDetail[];
   notificationSettings?: NotificationSettingsView | null;
+  notificationSettingsError?: string;
+  onRetryNotifications?: () => Promise<unknown>;
 }) {
   const onlineCount = backends.filter((b) => b.state === "online").length;
   const offlineCount = backends.length - onlineCount;
@@ -210,7 +214,7 @@ export function AdminOverview({
       </div>
 
       {/* Subscriptions & Scheduled Inspections Runtime Overview */}
-      {notificationSettings && (
+      {notificationSettings ? (
         <Card
           title={
             <span className="inline-flex items-center gap-2">
@@ -343,7 +347,25 @@ export function AdminOverview({
             )}
           </div>
         </Card>
-      )}
+      ) : notificationSettingsError ? (
+        <AlertBanner
+          tone="warn"
+          title={t("加载通知与巡检配置失败")}
+          actions={
+            onRetryNotifications ? (
+              <button
+                type="button"
+                onClick={() => void onRetryNotifications()}
+                className="btn-secondary rounded-lg px-3.5 py-1.5 text-xs font-medium"
+              >
+                {t("重试")}
+              </button>
+            ) : undefined
+          }
+        >
+          {notificationSettingsError}
+        </AlertBanner>
+      ) : null}
 
       {/* Getting Started Checklist */}
       <Card

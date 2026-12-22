@@ -259,7 +259,15 @@ export function AdminTesting({
       if (probeStatusFilter === "enabled" && !p.enabled) return false;
       if (probeStatusFilter === "disabled" && p.enabled) return false;
       if (q) {
-        const hay = [p.name, p.id, p.description, p.url, p.method]
+        const hay = [
+          p.name,
+          p.name_en,
+          p.id,
+          p.group,
+          p.description,
+          p.url,
+          p.method,
+        ]
           .filter(Boolean)
           .join(" ")
           .toLowerCase();
