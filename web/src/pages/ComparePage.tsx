@@ -6,11 +6,11 @@ import {
   ArrowUpRight,
   ChevronRight,
   Columns3,
-  Filter,
   GitCompareArrows,
   Loader2,
   RefreshCw,
   Route,
+  X,
 } from "lucide-react";
 import {
   RouteDiffPanel,
@@ -66,13 +66,59 @@ const VALID_SORT_KEYS: readonly TaskCompareSortKey[] = [
   "diffKind",
 ];
 
+const VALID_DIFF_KINDS: readonly TaskCompareDiffKind[] = [
+  "changed",
+  "added",
+  "removed",
+  "unchanged",
+  "incomparable",
+];
+
+const PREF_SPEED_UNIT = "shione-speed-unit";
+
+function readStoredSpeedUnit(): SpeedUnit | null {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      const raw = window.localStorage.getItem(PREF_SPEED_UNIT);
+      if (raw === "MB/s" || raw === "Mbps") return raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeStoredSpeedUnit(unit: SpeedUnit): void {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      window.localStorage.setItem(PREF_SPEED_UNIT, unit);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 interface CompareUiSnapshot {
-  onlyDiff: boolean;
+  diffKinds: TaskCompareDiffKind[];
   search: string;
   sortBy: TaskCompareSortKey;
   sortDir: "asc" | "desc";
   speedUnit: SpeedUnit;
   selectedRouteKey: string;
+}
+
+function parseDiffParam(raw: string | null): TaskCompareDiffKind[] | null {
+  if (raw === null) return null;
+  if (raw === "1" || raw === "true") {
+    return ["changed", "added", "removed"];
+  }
+  const parts = raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s): s is TaskCompareDiffKind =>
+      (VALID_DIFF_KINDS as readonly string[]).includes(s)
+    );
+  return Array.from(new Set(parts));
 }
 
 // In-memory session persistence scoped by `${accountId}|${activeGroup}|${pairKey}`
@@ -127,11 +173,9 @@ function readInitialCompareUi(
     params.has("unit");
   const viewFallback = hasExplicitUrlViewParams ? undefined : cached;
 
-  const rawDiff = params.get("diff");
-  const onlyDiff =
-    rawDiff !== null
-      ? rawDiff === "1" || rawDiff === "true"
-      : viewFallback?.onlyDiff ?? false;
+  const parsedDiff = parseDiffParam(params.get("diff"));
+  const diffKinds: TaskCompareDiffKind[] =
+    parsedDiff !== null ? parsedDiff : viewFallback?.diffKinds ?? [];
 
   const rawSort = params.get("sort") as TaskCompareSortKey | null;
   const sortBy: TaskCompareSortKey =
@@ -148,10 +192,10 @@ function readInitialCompareUi(
   const rawUnit = params.get("unit");
   const speedUnit: SpeedUnit = rawUnit
     ? normalizeSpeedUnit(rawUnit)
-    : viewFallback?.speedUnit ?? DEFAULT_SPEED_UNIT;
+    : viewFallback?.speedUnit ?? readStoredSpeedUnit() ?? DEFAULT_SPEED_UNIT;
 
   return {
-    onlyDiff,
+    diffKinds,
     search: cached?.search ?? "",
     sortBy,
     sortDir,
@@ -380,19 +424,24 @@ export function ComparePage({
     hydrationKey,
     ...readInitialCompareUi(scopeKey, taskAId, taskBId),
   }));
-  const { onlyDiff, search, sortBy, sortDir, speedUnit, selectedRouteKey } =
+  const { diffKinds, search, sortBy, sortDir, speedUnit, selectedRouteKey } =
     uiState;
   const routeDiffRef = useRef<HTMLElement | null>(null);
 
-  const setOnlyDiff = useCallback(
-    (next: boolean | ((prev: boolean) => boolean)) => {
-      setUiState((prev) => ({
+  const toggleDiffKind = useCallback((kind: TaskCompareDiffKind) => {
+    setUiState((prev) => {
+      const exists = prev.diffKinds.includes(kind);
+      return {
         ...prev,
-        onlyDiff: typeof next === "function" ? next(prev.onlyDiff) : next,
-      }));
-    },
-    []
-  );
+        diffKinds: exists
+          ? prev.diffKinds.filter((k) => k !== kind)
+          : [...prev.diffKinds, kind],
+      };
+    });
+  }, []);
+  const clearDiffKinds = useCallback(() => {
+    setUiState((prev) => ({ ...prev, diffKinds: [] }));
+  }, []);
   const setSearch = useCallback((next: string) => {
     setUiState((prev) => ({ ...prev, search: next }));
   }, []);
@@ -409,6 +458,7 @@ export function ComparePage({
     []
   );
   const setSpeedUnit = useCallback((next: SpeedUnit) => {
+    writeStoredSpeedUnit(next);
     setUiState((prev) => ({ ...prev, speedUnit: next }));
   }, []);
   const setSelectedRouteKey = useCallback((next: string) => {
@@ -448,7 +498,7 @@ export function ComparePage({
   useEffect(() => {
     if (uiState.hydrationKey !== hydrationKey) return;
     const snap: CompareUiSnapshot = {
-      onlyDiff,
+      diffKinds,
       search,
       sortBy,
       sortDir,
@@ -463,7 +513,7 @@ export function ComparePage({
     const params = new URLSearchParams();
     if (taskAId) params.set("a", taskAId);
     if (taskBId) params.set("b", taskBId);
-    if (onlyDiff) params.set("diff", "1");
+    if (diffKinds.length > 0) params.set("diff", diffKinds.join(","));
     if (sortBy !== "original") params.set("sort", sortBy);
     if (sortDir !== "asc") params.set("dir", sortDir);
     if (speedUnit !== DEFAULT_SPEED_UNIT) params.set("unit", speedUnit);
@@ -480,7 +530,7 @@ export function ComparePage({
     taskAId,
     taskBId,
     uiState.hydrationKey,
-    onlyDiff,
+    diffKinds,
     search,
     sortBy,
     sortDir,
@@ -545,7 +595,7 @@ export function ComparePage({
     const params = new URLSearchParams();
     if (nextA) params.set("a", nextA);
     if (nextB) params.set("b", nextB);
-    if (onlyDiff) params.set("diff", "1");
+    if (diffKinds.length > 0) params.set("diff", diffKinds.join(","));
     if (sortBy !== "original") params.set("sort", sortBy);
     if (sortDir !== "asc") params.set("dir", sortDir);
     if (speedUnit !== DEFAULT_SPEED_UNIT) params.set("unit", speedUnit);
@@ -559,13 +609,15 @@ export function ComparePage({
 
   const displayedRows = useMemo(() => {
     if (!report) return [];
-    return filterAndSortTaskCompareRows(report.rows, {
-      onlyDiff,
+    const sorted = filterAndSortTaskCompareRows(report.rows, {
+      onlyDiff: false,
       search,
       sortBy,
       sortDir,
     });
-  }, [report, onlyDiff, search, sortBy, sortDir]);
+    if (diffKinds.length === 0) return sorted;
+    return sorted.filter((row) => diffKinds.includes(row.diffKind));
+  }, [report, diffKinds, search, sortBy, sortDir]);
 
   const hasAnyRoute = useMemo(
     () => Boolean(report?.rows.some((row) => row.a?.route || row.b?.route)),
@@ -666,15 +718,7 @@ export function ComparePage({
       <PageHeader
         backHref="#history"
         backLabel={t("返回历史")}
-        title={
-          <span className="inline-flex items-center gap-2">
-            <Columns3 className="h-5 w-5 text-[var(--brand)]" />
-            <span>{t("双任务历史对比")}</span>
-          </span>
-        }
-        subtitle={t(
-          "按节点唯一键或节点名自动对齐，对比延迟、带宽、丢包与流媒体解锁变化（以任务 A 为基准，展示任务 B 相对变化）。"
-        )}
+        title={t("双任务历史对比")}
         actions={
           taskAId && taskBId ? (
             <button
@@ -689,16 +733,20 @@ export function ComparePage({
         }
       />
 
-      {/* Compact A ⇄ B Selector Bar */}
-      <div className="card-surface rounded-xl p-4">
+      {/* Sleek Compact A ⇄ B Comparison Bar (Selectors + Integrated Summary Strip) */}
+      <div className="card-surface rounded-xl px-4 py-3.5 sm:px-5">
         <div className="grid grid-cols-1 gap-2.5 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] md:items-end">
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[var(--ink-2)]">
-              <span className="inline-flex flex-wrap items-center gap-1.5">
-                <Badge tone="neutral">A</Badge>
-                {t("基准任务")}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="inline-flex flex-wrap items-center gap-1.5 font-medium text-[var(--ink-2)]">
+                <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-[var(--surface-2)] font-mono text-[10px] font-bold text-[var(--ink)]">
+                  A
+                </span>
+                <span>{t("基准任务")}</span>
                 {isDiagnosticMode(diagModeA) && (
-                  <Badge tone="brand">{t(diagnosticLabels[diagModeA])}</Badge>
+                  <span className="text-[11px] text-[var(--brand-ink)]">
+                    · {t(diagnosticLabels[diagModeA])}
+                  </span>
                 )}
               </span>
               <div className="flex items-center gap-1.5">
@@ -716,7 +764,7 @@ export function ComparePage({
                     ariaLabel={t("任务 A 测速后端")}
                     value={backendA}
                     onChange={setBackendA}
-                    className="w-auto min-w-[120px] py-1 text-[11px]"
+                    className="w-auto min-w-[112px] py-1 text-[11px]"
                     options={(resultA.backends || []).map((bid) => ({
                       value: bid,
                       label: resultA.backend_names?.[bid] || bid,
@@ -740,20 +788,24 @@ export function ComparePage({
               onClick={() => updatePair(taskBId, taskAId)}
               title={t("互换基准")}
               aria-label={t("互换基准")}
-              className="btn-secondary inline-flex h-9 items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-[var(--ink-2)] hover:text-[var(--brand-ink)] md:w-9 md:px-0"
+              className="btn-ghost inline-flex h-9 items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--brand-ink)] md:w-9 md:px-0"
             >
               <ArrowLeftRight className="h-4 w-4" />
               <span className="md:hidden">{t("互换基准")}</span>
             </button>
           </div>
 
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[var(--ink-2)]">
-              <span className="inline-flex flex-wrap items-center gap-1.5">
-                <Badge tone="brand">B</Badge>
-                {t("对比任务")}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="inline-flex flex-wrap items-center gap-1.5 font-medium text-[var(--ink-2)]">
+                <span className="inline-flex h-4 w-4 items-center justify-center rounded bg-[var(--brand-soft)] font-mono text-[10px] font-bold text-[var(--brand-ink)]">
+                  B
+                </span>
+                <span>{t("对比任务")}</span>
                 {isDiagnosticMode(diagModeB) && (
-                  <Badge tone="brand">{t(diagnosticLabels[diagModeB])}</Badge>
+                  <span className="text-[11px] text-[var(--brand-ink)]">
+                    · {t(diagnosticLabels[diagModeB])}
+                  </span>
                 )}
               </span>
               <div className="flex items-center gap-1.5">
@@ -771,7 +823,7 @@ export function ComparePage({
                     ariaLabel={t("任务 B 测速后端")}
                     value={backendB}
                     onChange={setBackendB}
-                    className="w-auto min-w-[120px] py-1 text-[11px]"
+                    className="w-auto min-w-[112px] py-1 text-[11px]"
                     options={(resultB.backends || []).map((bid) => ({
                       value: bid,
                       label: resultB.backend_names?.[bid] || bid,
@@ -788,6 +840,155 @@ export function ComparePage({
             />
           </div>
         </div>
+
+        {/* Integrated Compact Delta Summary Strip */}
+        {!loading && report && (
+          <div className="mt-3.5 border-t border-[var(--line)] pt-3">
+            {isRouteOnlyCompare ? (
+              <div className="grid grid-cols-2 gap-x-5 gap-y-2.5 lg:grid-cols-4">
+                <div className="tabular-nums">
+                  <div className="text-[11px] text-[var(--muted)]">
+                    {t("观测成功节点")}
+                  </div>
+                  <div className="mt-0.5 flex items-baseline gap-1.5 text-sm font-semibold text-[var(--ink)]">
+                    <span>
+                      {report.summary.healthyA} → {report.summary.healthyB}
+                    </span>
+                    <span
+                      className={`text-xs ${deltaToneClass(report.summary.healthyDelta, true)}`}
+                    >
+                      {formatSigned(report.summary.healthyDelta, "", 0)}
+                    </span>
+                  </div>
+                </div>
+                <div className="tabular-nums">
+                  <div className="text-[11px] text-[var(--muted)]">
+                    {t("匹配节点")}
+                  </div>
+                  <div className="mt-0.5 flex items-baseline gap-1.5 text-sm font-semibold text-[var(--ink)]">
+                    <span>{report.summary.matchedCount}</span>
+                    <span className="text-xs font-normal text-[var(--muted)]">
+                      +{report.summary.addedCount} / -{report.summary.removedCount}
+                    </span>
+                  </div>
+                </div>
+                <div className="tabular-nums">
+                  <div className="text-[11px] text-[var(--muted)]">
+                    {t("路由变化节点")}
+                  </div>
+                  <div className="mt-0.5 flex items-baseline gap-1.5 text-sm font-semibold text-[var(--brand-ink)]">
+                    <span>{report.summary.changedCount}</span>
+                    <span className="text-xs font-normal text-[var(--muted)]">
+                      {t("无变化")} {report.summary.unchangedCount}
+                    </span>
+                  </div>
+                </div>
+                <div className="tabular-nums">
+                  <div className="text-[11px] text-[var(--muted)]">
+                    {t("无法比较")}
+                  </div>
+                  <div className="mt-0.5 text-sm font-semibold text-[var(--ink)]">
+                    {report.summary.incomparableCount}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-x-5 gap-y-2.5 sm:grid-cols-3 lg:grid-cols-5">
+                <div className="tabular-nums">
+                  <div className="text-[11px] text-[var(--muted)]">
+                    {hasAnyRoute ? t("观测成功节点") : t("可用节点")}
+                  </div>
+                  <div className="mt-0.5 flex items-baseline gap-1.5 text-sm font-semibold text-[var(--ink)]">
+                    <span>
+                      {report.summary.healthyA} → {report.summary.healthyB}
+                    </span>
+                    <span
+                      className={`text-xs ${deltaToneClass(report.summary.healthyDelta, true)}`}
+                    >
+                      {formatSigned(report.summary.healthyDelta, "", 0)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="tabular-nums">
+                  <div className="text-[11px] text-[var(--muted)]">
+                    {t("平均延迟")}
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-baseline gap-1.5 text-sm font-semibold text-[var(--ink)]">
+                    <span>
+                      {report.summary.avgLatencyA !== null
+                        ? `${Math.round(report.summary.avgLatencyA)}`
+                        : "—"}{" "}
+                      →{" "}
+                      {report.summary.avgLatencyB !== null
+                        ? `${Math.round(report.summary.avgLatencyB)} ms`
+                        : "—"}
+                    </span>
+                    <span
+                      className={`text-xs ${deltaToneClass(report.summary.avgLatencyDelta, false)}`}
+                    >
+                      {formatSigned(report.summary.avgLatencyDelta, "ms", 0)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="tabular-nums">
+                  <div className="text-[11px] text-[var(--muted)]">
+                    {t("平均 / 峰值下载")}
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-baseline gap-1.5 text-sm font-semibold text-[var(--ink)]">
+                    <span>
+                      {formatSpeedVal(report.summary.avgDownA, speedUnit)} →{" "}
+                      {report.summary.avgDownB !== null
+                        ? `${formatSpeedVal(report.summary.avgDownB, speedUnit)} ${speedUnit}`
+                        : "—"}
+                    </span>
+                    <span
+                      className={`text-xs ${deltaToneClass(report.summary.avgDownDelta, true)}`}
+                    >
+                      {formatSignedSpeed(report.summary.avgDownDelta, speedUnit)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="tabular-nums">
+                  <div className="text-[11px] text-[var(--muted)]">
+                    {t("平均 / 峰值上传")}
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-baseline gap-1.5 text-sm font-semibold text-[var(--ink)]">
+                    <span>
+                      {formatSpeedVal(report.summary.avgUpA, speedUnit)} →{" "}
+                      {report.summary.avgUpB !== null
+                        ? `${formatSpeedVal(report.summary.avgUpB, speedUnit)} ${speedUnit}`
+                        : "—"}
+                    </span>
+                    <span
+                      className={`text-xs ${deltaToneClass(report.summary.avgUpDelta, true)}`}
+                    >
+                      {formatSignedSpeed(report.summary.avgUpDelta, speedUnit)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="tabular-nums">
+                  <div className="text-[11px] text-[var(--muted)]">
+                    {t("流媒体通过项")}
+                  </div>
+                  <div className="mt-0.5 flex items-baseline gap-1.5 text-sm font-semibold text-[var(--ink)]">
+                    <span>
+                      {report.summary.unlockPassA} → {report.summary.unlockPassB}
+                    </span>
+                    <span
+                      className={`text-xs ${deltaToneClass(report.summary.unlockPassDelta, true)}`}
+                    >
+                      {formatSigned(report.summary.unlockPassDelta, "", 0)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {error && <AlertBanner tone="bad">{error}</AlertBanner>}
@@ -809,185 +1010,6 @@ export function ComparePage({
         </div>
       ) : (
         <>
-          {/* Unified Summary Diff Strip */}
-          {isRouteOnlyCompare ? (
-            <div className="card-surface overflow-hidden rounded-xl">
-              <div className="grid -mb-px -mr-px grid-cols-2 lg:grid-cols-4">
-                <div className="border-b border-r border-[var(--line)] p-3.5 sm:p-4">
-                  <div className="text-xs font-medium text-[var(--muted)]">
-                    {t("观测成功节点")}
-                  </div>
-                  <div className="mt-1 flex items-baseline gap-2 tabular-nums">
-                    <span className="text-base font-semibold text-[var(--ink)] sm:text-lg">
-                      {report.summary.healthyA} → {report.summary.healthyB}
-                    </span>
-                    <span
-                      className={`text-xs ${deltaToneClass(report.summary.healthyDelta, true)}`}
-                    >
-                      {formatSigned(report.summary.healthyDelta, "", 0)}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 text-xs text-[var(--muted)] tabular-nums">
-                    {t("总数")} {report.summary.totalA} → {report.summary.totalB}
-                  </div>
-                </div>
-
-                <div className="border-b border-r border-[var(--line)] p-3.5 sm:p-4">
-                  <div className="text-xs font-medium text-[var(--muted)]">
-                    {t("匹配节点")}
-                  </div>
-                  <div className="mt-1 text-base font-semibold text-[var(--ink)] tabular-nums sm:text-lg">
-                    {report.summary.matchedCount}
-                  </div>
-                  <div className="mt-0.5 text-xs text-[var(--muted)] tabular-nums">
-                    {t("新增")} {report.summary.addedCount} · {t("移除")}{" "}
-                    {report.summary.removedCount}
-                  </div>
-                </div>
-
-                <div className="border-b border-r border-[var(--line)] p-3.5 sm:p-4">
-                  <div className="text-xs font-medium text-[var(--muted)]">
-                    {t("路由变化节点")}
-                  </div>
-                  <div className="mt-1 text-base font-semibold text-[var(--brand-ink)] tabular-nums sm:text-lg">
-                    {report.summary.changedCount}
-                  </div>
-                  <div className="mt-0.5 text-xs text-[var(--muted)] tabular-nums">
-                    {t("无变化")} {report.summary.unchangedCount}
-                  </div>
-                </div>
-
-                <div className="border-b border-r border-[var(--line)] p-3.5 sm:p-4">
-                  <div className="text-xs font-medium text-[var(--muted)]">
-                    {t("无法比较")}
-                  </div>
-                  <div className="mt-1 text-base font-semibold text-[var(--ink)] tabular-nums sm:text-lg">
-                    {report.summary.incomparableCount}
-                  </div>
-                  <div className="mt-0.5 text-xs text-[var(--muted)]">
-                    {report.summary.incomparableCount > 0
-                      ? t("存在条件不匹配或缺少同段观测")
-                      : t("全部匹配节点条件一致")}
-                  </div>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="card-surface overflow-hidden rounded-xl">
-              <div className="grid -mb-px -mr-px grid-cols-2 sm:grid-cols-6 lg:grid-cols-5">
-                <div className="border-b border-r border-[var(--line)] p-3.5 sm:col-span-2 sm:p-4 lg:col-span-1">
-                  <div className="text-xs font-medium text-[var(--muted)]">
-                    {hasAnyRoute ? t("观测成功节点") : t("可用节点")}
-                  </div>
-                  <div className="mt-1 flex items-baseline gap-2 tabular-nums">
-                    <span className="text-base font-semibold text-[var(--ink)] sm:text-lg">
-                      {report.summary.healthyA} → {report.summary.healthyB}
-                    </span>
-                    <span
-                      className={`text-xs ${deltaToneClass(report.summary.healthyDelta, true)}`}
-                    >
-                      {formatSigned(report.summary.healthyDelta, "", 0)}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 text-xs text-[var(--muted)] tabular-nums">
-                    {t("总数")} {report.summary.totalA} → {report.summary.totalB}
-                  </div>
-                </div>
-
-                <div className="border-b border-r border-[var(--line)] p-3.5 sm:col-span-2 sm:p-4 lg:col-span-1">
-                  <div className="text-xs font-medium text-[var(--muted)]">
-                    {t("平均延迟")}
-                  </div>
-                  <div className="mt-1 flex items-baseline gap-2 tabular-nums">
-                    <span className="text-base font-semibold text-[var(--ink)] sm:text-lg">
-                      {report.summary.avgLatencyA !== null
-                        ? `${Math.round(report.summary.avgLatencyA)}`
-                        : "—"}{" "}
-                      →{" "}
-                      {report.summary.avgLatencyB !== null
-                        ? `${Math.round(report.summary.avgLatencyB)} ms`
-                        : "—"}
-                    </span>
-                  </div>
-                  <div
-                    className={`mt-0.5 text-xs tabular-nums ${deltaToneClass(report.summary.avgLatencyDelta, false)}`}
-                  >
-                    {formatSigned(report.summary.avgLatencyDelta, "ms", 0)}
-                  </div>
-                </div>
-
-                <div className="border-b border-r border-[var(--line)] p-3.5 sm:col-span-2 sm:p-4 lg:col-span-1">
-                  <div className="text-xs font-medium text-[var(--muted)]">
-                    {t("平均 / 峰值下载")}
-                  </div>
-                  <div className="mt-1 flex items-baseline gap-1.5 tabular-nums">
-                    <span className="text-sm font-semibold text-[var(--ink)] sm:text-base">
-                      {formatSpeedVal(report.summary.avgDownA, speedUnit)} →{" "}
-                      {report.summary.avgDownB !== null
-                        ? `${formatSpeedVal(report.summary.avgDownB, speedUnit)} ${speedUnit}`
-                        : "—"}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 flex items-center justify-between text-xs tabular-nums">
-                    <span className={deltaToneClass(report.summary.avgDownDelta, true)}>
-                      {formatSignedSpeed(report.summary.avgDownDelta, speedUnit)}
-                    </span>
-                  </div>
-                  {peakChange(
-                    report.summary.peakDownA,
-                    report.summary.peakDownB,
-                    report.summary.peakDownDelta,
-                    speedUnit
-                  )}
-                </div>
-
-                <div className="border-b border-r border-[var(--line)] p-3.5 sm:col-span-3 sm:p-4 lg:col-span-1">
-                  <div className="text-xs font-medium text-[var(--muted)]">
-                    {t("平均 / 峰值上传")}
-                  </div>
-                  <div className="mt-1 flex items-baseline gap-1.5 tabular-nums">
-                    <span className="text-sm font-semibold text-[var(--ink)] sm:text-base">
-                      {formatSpeedVal(report.summary.avgUpA, speedUnit)} →{" "}
-                      {report.summary.avgUpB !== null
-                        ? `${formatSpeedVal(report.summary.avgUpB, speedUnit)} ${speedUnit}`
-                        : "—"}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 flex items-center justify-between text-xs tabular-nums">
-                    <span className={deltaToneClass(report.summary.avgUpDelta, true)}>
-                      {formatSignedSpeed(report.summary.avgUpDelta, speedUnit)}
-                    </span>
-                  </div>
-                  {peakChange(
-                    report.summary.peakUpA,
-                    report.summary.peakUpB,
-                    report.summary.peakUpDelta,
-                    speedUnit
-                  )}
-                </div>
-
-                <div className="col-span-2 border-b border-r border-[var(--line)] p-3.5 sm:col-span-3 sm:p-4 lg:col-span-1">
-                  <div className="text-xs font-medium text-[var(--muted)]">
-                    {t("流媒体通过项")}
-                  </div>
-                  <div className="mt-1 flex items-baseline gap-2 tabular-nums">
-                    <span className="text-base font-semibold text-[var(--ink)] sm:text-lg">
-                      {report.summary.unlockPassA} → {report.summary.unlockPassB}
-                    </span>
-                    <span
-                      className={`text-xs ${deltaToneClass(report.summary.unlockPassDelta, true)}`}
-                    >
-                      {formatSigned(report.summary.unlockPassDelta, "", 0)}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 text-xs text-[var(--muted)] tabular-nums">
-                    {t("匹配 {0} 个节点", report.summary.matchedCount)}
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
           {/* Full-Width Hop-by-Hop Route Diff Workspace */}
           {hasAnyRoute && (
             <section
@@ -997,38 +1019,30 @@ export function ComparePage({
             >
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-3">
                 <div className="flex min-w-0 items-center gap-2">
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--brand-soft)] text-[var(--brand)]">
-                    <GitCompareArrows className="h-4 w-4" />
-                  </span>
-                  <div className="min-w-0">
-                    <h2 className="text-sm font-bold text-[var(--ink)] sm:text-[15px]">
-                      {t("逐跳路由 Diff 对照")}
-                    </h2>
-                    <p className="text-xs text-[var(--muted)]">
-                      {t("自动核验观测条件，按跳号并排对照延迟、丢包、地区与 ASN 变化。")}
-                    </p>
-                  </div>
+                  <GitCompareArrows className="h-4 w-4 shrink-0 text-[var(--brand)]" />
+                  <h2 className="text-sm font-semibold text-[var(--ink)] sm:text-[15px]">
+                    {t("逐跳路由 Diff 对照")}
+                  </h2>
                 </div>
                 {routeRows.length > 0 && (
-                  <Badge tone="brand" className="tabular-nums">
-                    <Route className="h-3 w-3" />
+                  <span className="text-xs text-[var(--muted)] tabular-nums">
                     {t("{0} 个路由节点", routeRows.length)}
-                  </Badge>
+                  </span>
                 )}
               </div>
 
               {routeRows.length === 0 ? (
-                <div className="diag-card rounded-xl p-6 text-center text-xs text-[var(--muted)]">
+                <div className="py-6 text-center text-xs text-[var(--muted)]">
                   <p>
-                    {onlyDiff || search.trim()
+                    {diffKinds.length > 0 || search.trim()
                       ? t("当前筛选条件下暂无可展示的路由差异节点。")
                       : t("存在同名未匹配节点，无法自动配对逐跳路由对比。")}
                   </p>
-                  {(onlyDiff || search.trim()) && (
+                  {(diffKinds.length > 0 || search.trim()) && (
                     <button
                       type="button"
                       onClick={() => {
-                        setOnlyDiff(false);
+                        clearDiffKinds();
                         setSearch("");
                       }}
                       className="btn-secondary mt-3 rounded-lg px-3.5 py-1.5 text-xs font-medium"
@@ -1103,9 +1117,9 @@ export function ComparePage({
             </section>
           )}
 
-          {/* Filter & Sort Toolbar */}
+          {/* Filter & Sort Toolbar (Clickable Summary Quick-Filter Toggles) */}
           <Card noPadding>
-            <div className="flex flex-col gap-2.5 border-b border-[var(--line)] bg-[var(--surface-2)]/35 px-4 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-5">
+            <div className="flex flex-col gap-2.5 border-b border-[var(--line)] px-4 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-5">
               <div className="flex flex-wrap items-center gap-2">
                 <SearchInput
                   size="sm"
@@ -1114,34 +1128,90 @@ export function ComparePage({
                   placeholder={t("搜索节点名称或协议…")}
                   containerClassName="w-full sm:w-52"
                 />
-                <button
-                  type="button"
-                  aria-pressed={onlyDiff}
-                  onClick={() => setOnlyDiff((v) => !v)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-                    onlyDiff
-                      ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                      : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:text-[var(--ink)]"
-                  }`}
+                <div
+                  className="flex flex-wrap items-center gap-1.5 text-xs tabular-nums"
+                  role="group"
+                  aria-label={t("按差异类型")}
                 >
-                  <Filter className="h-3.5 w-3.5" />
-                  {t("仅看差异")}
-                </button>
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
-                  <Badge tone="info">
-                    {t("变化")} {report.summary.changedCount}
-                  </Badge>
-                  <Badge tone="ok">
-                    {t("新增")} {report.summary.addedCount}
-                  </Badge>
-                  <Badge tone="bad">
-                    {t("移除")} {report.summary.removedCount}
-                  </Badge>
-                  <Badge tone="neutral">
-                    {t("无变化")} {report.summary.unchangedCount}
-                  </Badge>
-                  {report.summary.incomparableCount > 0 && (
-                    <Badge tone="neutral">{t("无法比较")} {report.summary.incomparableCount}</Badge>
+                  {(
+                    [
+                      {
+                        kind: "changed" as const,
+                        label: t("变化"),
+                        count: report.summary.changedCount,
+                        dot: "bg-[var(--info)]",
+                        activeCls:
+                          "border-[var(--info-line)] bg-[var(--info-soft)] text-[var(--info)]",
+                      },
+                      {
+                        kind: "added" as const,
+                        label: t("新增"),
+                        count: report.summary.addedCount,
+                        dot: "bg-[var(--ok)]",
+                        activeCls:
+                          "border-[var(--ok-line)] bg-[var(--ok-soft)] text-[var(--ok)]",
+                      },
+                      {
+                        kind: "removed" as const,
+                        label: t("移除"),
+                        count: report.summary.removedCount,
+                        dot: "bg-[var(--bad)]",
+                        activeCls:
+                          "border-[var(--bad-line)] bg-[var(--bad-soft)] text-[var(--bad)]",
+                      },
+                      {
+                        kind: "unchanged" as const,
+                        label: t("无变化"),
+                        count: report.summary.unchangedCount,
+                        dot: "bg-[var(--muted)]",
+                        activeCls:
+                          "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]",
+                      },
+                      ...(report.summary.incomparableCount > 0
+                        ? [
+                            {
+                              kind: "incomparable" as const,
+                              label: t("无法比较"),
+                              count: report.summary.incomparableCount,
+                              dot: "bg-[var(--warn)]",
+                              activeCls:
+                                "border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]",
+                            },
+                          ]
+                        : []),
+                    ]
+                  ).map((item) => {
+                    const active = diffKinds.includes(item.kind);
+                    return (
+                      <button
+                        key={item.kind}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => toggleDiffKind(item.kind)}
+                        className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
+                          active
+                            ? item.activeCls
+                            : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
+                        }`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`h-1.5 w-1.5 rounded-full ${item.dot}`}
+                        />
+                        <span>{item.label}</span>
+                        <span className="opacity-75">{item.count}</span>
+                      </button>
+                    );
+                  })}
+                  {diffKinds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearDiffKinds}
+                      className="btn-ghost inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                    >
+                      <X className="h-3 w-3" />
+                      <span>{t("重置筛选")}</span>
+                    </button>
                   )}
                 </div>
               </div>
@@ -1194,7 +1264,7 @@ export function ComparePage({
 
             {displayedRows.length === 0 ? (
               <div className="p-6 text-center text-xs text-[var(--muted)]">
-                {onlyDiff
+                {diffKinds.length > 0
                   ? t("两次测试结果无显著差异。")
                   : t("没有匹配的对比节点。")}
               </div>
@@ -1205,7 +1275,7 @@ export function ComparePage({
                   taskBId,
                   backendA,
                   backendB,
-                  onlyDiff,
+                  diffKinds,
                   search,
                   sortBy,
                   sortDir,
@@ -1215,18 +1285,18 @@ export function ComparePage({
               >
                 {(page) => (
                   <>
-                    {/* Mobile responsive compare cards */}
+                    {/* Mobile responsive compare rows: flat 2-column key-value layout */}
                     <div className="divide-y divide-[var(--line)] md:hidden">
                       {page.map((row) => (
-                        <div key={row.matchKey} className="space-y-2.5 px-3.5 py-3 text-xs">
+                        <div key={row.matchKey} className="space-y-2.5 px-4 py-3 text-xs">
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0 flex-1">
                               <div className="truncate text-sm font-semibold text-[var(--ink)]">
                                 <FlagText text={row.name} size="sm" />
                               </div>
-                              <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                                 {row.protocol && (
-                                  <span className="rounded-md border border-[var(--line)] bg-[var(--surface-2)] px-1.5 py-px font-mono text-[10px] uppercase text-[var(--muted)]">
+                                  <span className="font-mono text-[10.5px] uppercase text-[var(--muted)]">
                                     {row.protocol}
                                   </span>
                                 )}
@@ -1266,62 +1336,68 @@ export function ComparePage({
                             </div>
                           </div>
 
-                          <div className="grid grid-cols-2 gap-2 tabular-nums">
-                            <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/35 px-2.5 py-2">
+                          <div className="grid grid-cols-2 gap-x-4 gap-y-2 tabular-nums">
+                            <div>
                               <div className="text-[11px] text-[var(--muted)]">{t("延迟")}</div>
-                              <div className="mt-0.5 font-medium text-[var(--ink)]">
-                                {row.a?.latencyMs !== null && row.a?.latencyMs !== undefined
-                                  ? `${Math.round(row.a.latencyMs)}`
-                                  : "—"}{" "}
-                                →{" "}
-                                {row.b?.latencyMs !== null && row.b?.latencyMs !== undefined
-                                  ? `${Math.round(row.b.latencyMs)} ms`
-                                  : "—"}
+                              <div className="mt-0.5 flex flex-wrap items-baseline gap-1.5">
+                                <span className="font-medium text-[var(--ink)]">
+                                  {row.a?.latencyMs !== null && row.a?.latencyMs !== undefined
+                                    ? `${Math.round(row.a.latencyMs)}`
+                                    : "—"}{" "}
+                                  →{" "}
+                                  {row.b?.latencyMs !== null && row.b?.latencyMs !== undefined
+                                    ? `${Math.round(row.b.latencyMs)} ms`
+                                    : "—"}
+                                </span>
+                                {row.delayDeltaMs !== null && (
+                                  <span className={`text-[11px] ${deltaToneClass(row.delayDeltaMs, false)}`}>
+                                    {formatSigned(row.delayDeltaMs, "ms", 0)}
+                                  </span>
+                                )}
                               </div>
-                              {row.delayDeltaMs !== null && (
-                                <div className={`text-[11px] ${deltaToneClass(row.delayDeltaMs, false)}`}>
-                                  {formatSigned(row.delayDeltaMs, "ms", 0)}
-                                </div>
-                              )}
                             </div>
 
-                            <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/35 px-2.5 py-2">
+                            <div>
                               <div className="text-[11px] text-[var(--muted)]">{t("丢包")}</div>
-                              <div className="mt-0.5 font-medium text-[var(--ink)]">
-                                {row.a?.lossPercent !== null &&
-                                row.a?.lossPercent !== undefined
-                                  ? `${Number(row.a.lossPercent.toFixed(1))}%`
-                                  : "—"}{" "}
-                                →{" "}
-                                {row.b?.lossPercent !== null &&
-                                row.b?.lossPercent !== undefined
-                                  ? `${Number(row.b.lossPercent.toFixed(1))}%`
-                                  : "—"}
+                              <div className="mt-0.5 flex flex-wrap items-baseline gap-1.5">
+                                <span className="font-medium text-[var(--ink)]">
+                                  {row.a?.lossPercent !== null &&
+                                  row.a?.lossPercent !== undefined
+                                    ? `${Number(row.a.lossPercent.toFixed(1))}%`
+                                    : "—"}{" "}
+                                  →{" "}
+                                  {row.b?.lossPercent !== null &&
+                                  row.b?.lossPercent !== undefined
+                                    ? `${Number(row.b.lossPercent.toFixed(1))}%`
+                                    : "—"}
+                                </span>
+                                {row.lossDelta !== null && (
+                                  <span className={`text-[11px] ${deltaToneClass(row.lossDelta, false)}`}>
+                                    {formatSigned(
+                                      row.lossDelta,
+                                      "%",
+                                      Math.abs(row.lossDelta % 1) > 0.05 ? 1 : 0
+                                    )}
+                                  </span>
+                                )}
                               </div>
-                              {row.lossDelta !== null && (
-                                <div className={`text-[11px] ${deltaToneClass(row.lossDelta, false)}`}>
-                                  {formatSigned(
-                                    row.lossDelta,
-                                    "%",
-                                    Math.abs(row.lossDelta % 1) > 0.05 ? 1 : 0
-                                  )}
-                                </div>
-                              )}
                             </div>
 
-                            <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/35 px-2.5 py-2">
+                            <div>
                               <div className="text-[11px] text-[var(--muted)]">{t("下载速度")}</div>
-                              <div className="mt-0.5 font-medium text-[var(--ink)]">
-                                {formatSpeedVal(row.a?.downloadMbps, speedUnit)} →{" "}
-                                {row.b?.downloadMbps !== null && row.b?.downloadMbps !== undefined
-                                  ? `${formatSpeedVal(row.b.downloadMbps, speedUnit)} ${speedUnit}`
-                                  : "—"}
+                              <div className="mt-0.5 flex flex-wrap items-baseline gap-1.5">
+                                <span className="font-medium text-[var(--ink)]">
+                                  {formatSpeedVal(row.a?.downloadMbps, speedUnit)} →{" "}
+                                  {row.b?.downloadMbps !== null && row.b?.downloadMbps !== undefined
+                                    ? `${formatSpeedVal(row.b.downloadMbps, speedUnit)} ${speedUnit}`
+                                    : "—"}
+                                </span>
+                                {row.downDeltaMbps !== null && (
+                                  <span className={`text-[11px] ${deltaToneClass(row.downDeltaMbps, true)}`}>
+                                    {formatSignedSpeed(row.downDeltaMbps, speedUnit)}
+                                  </span>
+                                )}
                               </div>
-                              {row.downDeltaMbps !== null && (
-                                <div className={`text-[11px] ${deltaToneClass(row.downDeltaMbps, true)}`}>
-                                  {formatSignedSpeed(row.downDeltaMbps, speedUnit)}
-                                </div>
-                              )}
                               {peakChange(
                                 row.a?.downloadPeakMbps,
                                 row.b?.downloadPeakMbps,
@@ -1330,19 +1406,21 @@ export function ComparePage({
                               )}
                             </div>
 
-                            <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/35 px-2.5 py-2">
+                            <div>
                               <div className="text-[11px] text-[var(--muted)]">{t("上传速度")}</div>
-                              <div className="mt-0.5 font-medium text-[var(--ink)]">
-                                {formatSpeedVal(row.a?.uploadMbps, speedUnit)} →{" "}
-                                {row.b?.uploadMbps !== null && row.b?.uploadMbps !== undefined
-                                  ? `${formatSpeedVal(row.b.uploadMbps, speedUnit)} ${speedUnit}`
-                                  : "—"}
+                              <div className="mt-0.5 flex flex-wrap items-baseline gap-1.5">
+                                <span className="font-medium text-[var(--ink)]">
+                                  {formatSpeedVal(row.a?.uploadMbps, speedUnit)} →{" "}
+                                  {row.b?.uploadMbps !== null && row.b?.uploadMbps !== undefined
+                                    ? `${formatSpeedVal(row.b.uploadMbps, speedUnit)} ${speedUnit}`
+                                    : "—"}
+                                </span>
+                                {row.upDeltaMbps !== null && (
+                                  <span className={`text-[11px] ${deltaToneClass(row.upDeltaMbps, true)}`}>
+                                    {formatSignedSpeed(row.upDeltaMbps, speedUnit)}
+                                  </span>
+                                )}
                               </div>
-                              {row.upDeltaMbps !== null && (
-                                <div className={`text-[11px] ${deltaToneClass(row.upDeltaMbps, true)}`}>
-                                  {formatSignedSpeed(row.upDeltaMbps, speedUnit)}
-                                </div>
-                              )}
                               {peakChange(
                                 row.a?.uploadPeakMbps,
                                 row.b?.uploadPeakMbps,

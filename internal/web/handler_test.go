@@ -511,7 +511,7 @@ func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 	for _, req := range []string{
 		`data-mini="{{.Mini}}"`,
 		`{{if .Mini}}<script src="https://telegram.org/js/telegram-web-app.js"></script>{{end}}`,
-		`<meta name="theme-color" content="#f6f7f9"`,
+		`<meta name="theme-color" content="#f8f9fb"`,
 		`/assets/theme-boot.js`,
 		`/assets/favicon.ico`,
 		`/assets/touch-icon.png`,
@@ -528,7 +528,7 @@ func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 		}
 	}
 
-	for _, req := range []string{"tide-theme", "tide-lang", "__applyTelegramTheme", "#f6f7f9", "#090b0f", "#2563eb", "#38bdf8"} {
+	for _, req := range []string{"tide-theme", "tide-lang", "__applyTelegramTheme", "#f8f9fb", "#0b0d11", "#2563eb", "#38bdf8"} {
 		if !strings.Contains(themeBoot, req) {
 			t.Errorf("dist/assets/theme-boot.js missing %q", req)
 		}
@@ -561,7 +561,7 @@ func TestEmbeddedBundleAndDesignContract(t *testing.T) {
 	if css == "" || js == "" {
 		t.Fatalf("missing compiled css (%d) or js (%d) assets in dist/assets", len(css), len(js))
 	}
-	for _, req := range []string{`data-theme=dark`, "#f6f7f9", "#0f172a", "#2563eb", "#090b0f", "#10131a", "#f4f6fa", "#38bdf8", "tabular-nums"} {
+	for _, req := range []string{`data-theme=dark`, "#f8f9fb", "#0f172a", "#2563eb", "#0b0d11", "#11141b", "#f3f5f9", "#38bdf8", "tabular-nums"} {
 		if !strings.Contains(css, req) {
 			t.Errorf("compiled CSS missing token %q", req)
 		}

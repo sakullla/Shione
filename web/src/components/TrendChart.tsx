@@ -26,6 +26,7 @@ export interface TrendChartProps {
   height?: number;
   onSelectPoint?: (point: SubscriptionMetricPoint) => void;
   emptyText?: string;
+  framed?: boolean;
   className?: string;
 }
 
@@ -97,6 +98,7 @@ export function TrendChart({
   height = 220,
   onSelectPoint,
   emptyText,
+  framed = false,
   className = "",
 }: TrendChartProps) {
   const [internalMetric, setInternalMetric] =
@@ -426,14 +428,14 @@ export function TrendChart({
       )}
 
       {series.length === 0 ? (
-        <div className="flex h-44 flex-col items-center justify-center rounded-xl border border-dashed border-[var(--line-strong)] bg-[var(--surface-2)]/35 px-4 text-center">
+        <div className="flex h-44 flex-col items-center justify-center rounded-lg bg-[var(--surface-2)]/40 px-4 text-center">
           <Activity className="mb-2 h-5 w-5 text-[var(--muted)]" />
           <p className="text-xs text-[var(--muted)]">
             {emptyText || t("暂无足够的历史巡检或测速趋势数据")}
           </p>
         </div>
       ) : !hasMetricData ? (
-        <div className="flex h-44 flex-col items-center justify-center rounded-xl border border-dashed border-[var(--line-strong)] bg-[var(--surface-2)]/35 px-4 text-center">
+        <div className="flex h-44 flex-col items-center justify-center rounded-lg bg-[var(--surface-2)]/40 px-4 text-center">
           <Activity className="mb-2 h-5 w-5 text-[var(--muted)]" />
           <p className="text-xs font-medium text-[var(--ink-2)]">
             {t("当前时间范围内暂无{0}记录", chartMeta.primaryLabel)}
@@ -444,7 +446,11 @@ export function TrendChart({
         </div>
       ) : (
         <div
-          className="relative rounded-xl border border-[var(--line)] bg-[var(--surface)]/70 p-2 sm:p-3"
+          className={`relative ${
+            framed
+              ? "rounded-xl border border-[var(--line)] bg-[var(--surface)] p-2 sm:p-3"
+              : "pt-1"
+          }`}
           onMouseLeave={() => setHoverIdx(null)}
           onBlur={(e) => {
             if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
@@ -645,7 +651,7 @@ export function TrendChart({
 
           {/* Compact inspection readout for narrow containers (<400px) so tooltip never obscures the chart */}
           {activePoint && isCompact && (
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/65 px-2.5 py-2 text-xs tabular-nums">
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--surface-2)]/60 px-2.5 py-2 text-xs tabular-nums">
               <div className="min-w-0 space-y-0.5">
                 <div className="flex items-center gap-1.5">
                   <span className="font-mono text-[11px] text-[var(--muted)]">

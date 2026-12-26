@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Copy,
@@ -9,6 +9,7 @@ import {
   X,
 } from "lucide-react";
 import { t } from "@/i18n";
+import { useOverlayLayer } from "@/components/ui";
 
 export function PngLightbox({
   open,
@@ -30,50 +31,46 @@ export function PngLightbox({
   copying?: boolean;
 }) {
   const [actualSize, setActualSize] = useState(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const active = open && Boolean(src);
 
   useEffect(() => {
-    if (!open) return;
-    setActualSize(false);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    const prevOverflow = document.body.style.overflow;
-    window.addEventListener("keydown", onKey);
-    document.body.style.overflow = "hidden";
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prevOverflow;
-    };
-  }, [open, onClose]);
+    if (active) setActualSize(false);
+  }, [active]);
 
-  if (!open || !src || typeof document === "undefined") return null;
+  useOverlayLayer({
+    open: active,
+    onClose,
+    containerRef: dialogRef,
+    autoFocusContainer: true,
+  });
+
+  if (!active || typeof document === "undefined") return null;
 
   return createPortal(
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={title || alt}
-      className="backdrop-enter fixed inset-0 z-[90] flex flex-col bg-slate-950/88 backdrop-blur-md"
+      tabIndex={-1}
+      className="backdrop-enter fixed inset-0 z-[90] flex flex-col bg-slate-950/88 backdrop-blur-md focus:outline-none"
       onClick={onClose}
     >
       {/* Floating top control bar */}
       <div
-        className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-white/10 bg-slate-950/70 px-4 py-3 text-white backdrop-blur-xl sm:px-6"
+        className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-white/10 bg-slate-950/75 px-4 py-3 text-white backdrop-blur-xl sm:px-6"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="min-w-0 flex-1 truncate text-xs font-semibold tracking-tight text-white/95 sm:text-sm">
           {title || alt}
         </div>
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-          <div className="inline-flex rounded-full border border-white/15 bg-white/10 p-0.5 text-[11px]">
+          <div className="inline-flex rounded-lg border border-white/15 bg-white/10 p-0.5 text-[11px]">
             <button
               type="button"
               onClick={() => setActualSize(false)}
-              className={`inline-flex items-center gap-1 rounded-full px-3 py-1 font-medium transition-all ${
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-all ${
                 !actualSize
                   ? "bg-white text-slate-950 shadow-sm"
                   : "text-white/80 hover:text-white"
@@ -85,7 +82,7 @@ export function PngLightbox({
             <button
               type="button"
               onClick={() => setActualSize(true)}
-              className={`inline-flex items-center gap-1 rounded-full px-3 py-1 font-medium transition-all ${
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-all ${
                 actualSize
                   ? "bg-white text-slate-950 shadow-sm"
                   : "text-white/80 hover:text-white"
@@ -101,7 +98,7 @@ export function PngLightbox({
               type="button"
               disabled={copying}
               onClick={onCopy}
-              className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-white/20 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-white/20 disabled:opacity-50"
             >
               {copying ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -116,7 +113,7 @@ export function PngLightbox({
             <a
               href={src}
               download={downloadName}
-              className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-white/20"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-white/20"
             >
               <Download className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">{t("下载 PNG")}</span>
@@ -127,7 +124,7 @@ export function PngLightbox({
             type="button"
             aria-label={t("关闭窗口")}
             onClick={onClose}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-white/10 text-white transition-colors hover:bg-white/25"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-white/10 text-white transition-colors hover:bg-white/25"
           >
             <X className="h-4 w-4" />
           </button>
@@ -154,8 +151,8 @@ export function PngLightbox({
           }
           className={
             actualSize
-              ? "modal-enter mx-auto inline-block max-w-none cursor-zoom-out rounded-2xl ring-1 ring-white/10 shadow-2xl"
-              : "modal-enter max-h-full max-w-full cursor-zoom-in rounded-2xl object-contain ring-1 ring-white/10 shadow-2xl"
+              ? "modal-enter mx-auto inline-block max-w-none cursor-zoom-out rounded-xl ring-1 ring-white/10 shadow-2xl"
+              : "modal-enter max-h-full max-w-full cursor-zoom-in rounded-xl object-contain ring-1 ring-white/10 shadow-2xl"
           }
         />
       </div>

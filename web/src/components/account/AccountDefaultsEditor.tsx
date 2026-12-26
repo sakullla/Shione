@@ -235,18 +235,17 @@ export function AccountDefaultsEditor({
         "自定义个人默认测试项目与可选默认测速后端，在 Web、Mini App 与 Telegram 私聊中一致生效。"
       )}
       actions={
-        <div className="flex flex-wrap items-center gap-1.5">
-          {defaultsDirty && <Badge tone="warn">{t("未保存变更")}</Badge>}
-          <Badge tone={defaultItemsDraft.length > 0 ? "brand" : "neutral"}>
+        <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--muted)] tabular-nums">
+          <span>
             {defaultItemsDraft.length > 0
               ? t("默认项 {0} 个", defaultItemsDraft.length)
               : t("沿用系统默认项")}
-          </Badge>
-          <Badge tone={defaultBackendsDraft.length > 0 ? "brand" : "neutral"}>
+            {" · "}
             {defaultBackendsDraft.length > 0
               ? t("已固定 {0} 个后端", defaultBackendsDraft.length)
               : t("每次手动选择后端")}
-          </Badge>
+          </span>
+          {defaultsDirty && <Badge tone="warn">{t("未保存变更")}</Badge>}
         </div>
       }
     >
@@ -291,7 +290,7 @@ export function AccountDefaultsEditor({
                 className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
                   defaultBackendsDraft.length === 0
                     ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                    : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--ink)]"
+                    : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--ink)]"
                 }`}
               >
                 {defaultBackendsDraft.length === 0 && (

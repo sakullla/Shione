@@ -56,11 +56,11 @@ export function LiveProgressBanner({
 
   return (
     <section
-      className={`card-surface rounded-xl px-4 py-3 sm:px-5 sm:py-3.5 ${className}`}
+      className={`card-surface rounded-xl px-4 py-2.5 sm:px-5 sm:py-3 ${className}`}
       aria-live="polite"
     >
-      {/* Row 1: Percentage / State + Stage + Stream pill + Top-right actions */}
-      <div className="flex items-center justify-between gap-2.5">
+      {/* Row 1: Fixed-height Percentage / State + Stage + Stream indicator + Actions */}
+      <div className="flex min-h-[28px] items-center justify-between gap-2.5">
         <div className="flex min-w-0 flex-wrap items-center gap-2 tabular-nums">
           <span
             aria-hidden="true"
@@ -83,16 +83,16 @@ export function LiveProgressBanner({
                 : t("排队中")}
             </span>
           ) : (
-            <span className="text-xl font-bold leading-none tracking-tight text-[var(--ink)]">
+            <span className="min-w-[3ch] text-base font-bold leading-none tracking-tight text-[var(--ink)]">
               {progressPct}%
             </span>
           )}
-          <span className="inline-flex items-center rounded-md border border-[var(--line)] bg-[var(--surface-2)]/75 px-2 py-0.5 text-[11px] font-medium text-[var(--ink-2)]">
+          <span className="text-xs font-medium text-[var(--ink-2)]">
             {stageLabel}
           </span>
           {streamLabel && (
             <span
-              className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium ${
+              className={`inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-medium ${
                 streamMode === "reconnecting"
                   ? "bg-[var(--warn-soft)] text-[var(--warn)]"
                   : streamMode === "sse"
@@ -109,8 +109,8 @@ export function LiveProgressBanner({
         )}
       </div>
 
-      {/* Row 2: Precision progress bar */}
-      <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
+      {/* Row 2: Precision slim progress bar */}
+      <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
         {isQueued ? (
           <div
             className="h-full rounded-full bg-[var(--warn)]/50 transition-[width] duration-300"
@@ -124,8 +124,8 @@ export function LiveProgressBanner({
         )}
       </div>
 
-      {/* Row 3: Live counters + elapsed time */}
-      <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-[var(--muted)] tabular-nums">
+      {/* Row 3: Stable single-line counters + elapsed time + concise note */}
+      <div className="mt-1.5 flex min-h-[18px] flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-xs text-[var(--muted)] tabular-nums">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
           {!isQueued && (
             <>
@@ -175,17 +175,18 @@ export function LiveProgressBanner({
               </>
             )}
         </div>
+        {(isQueued || subtitle) && (
+          <span className="truncate text-[11.5px] text-[var(--muted)]">
+            {isQueued
+              ? t("正在等待空闲的测速后端，轮到后会自动开始。")
+              : subtitle}
+          </span>
+        )}
       </div>
-
-      <p className="mt-1 text-xs text-[var(--muted)]">
-        {isQueued
-          ? t("正在等待空闲的测速后端，轮到后会自动开始。")
-          : subtitle || t("已完成的节点会陆续显示，可随时查看。")}
-      </p>
 
       {/* Per-backend micro-grid when multiple backends are active */}
       {!isQueued && backendEntries.length > 1 && (
-        <div className="mt-3 grid grid-cols-1 gap-2 border-t border-[var(--line)] pt-3 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="mt-2.5 grid grid-cols-1 gap-x-4 gap-y-2 border-t border-[var(--line)] pt-2.5 sm:grid-cols-2 lg:grid-cols-3">
           {backendEntries.map(([bid, bp]) => {
             const bDone = bp.done + bp.failed + bp.skipped;
             const bPct =
@@ -193,10 +194,7 @@ export function LiveProgressBanner({
                 ? Math.min(100, Math.round((bDone / bp.total) * 100))
                 : 0;
             return (
-              <div
-                key={bid}
-                className="rounded-lg bg-[var(--surface-2)]/50 px-3 py-2"
-              >
+              <div key={bid} className="min-w-0">
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <span className="truncate font-medium text-[var(--ink)]">
                     {status.backend_names?.[bid] || bid}
@@ -205,7 +203,7 @@ export function LiveProgressBanner({
                     {bp.nodes_done}/{bp.nodes_total} · {bPct}%
                   </span>
                 </div>
-                <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-[var(--surface-3)]/80">
+                <div className="mt-1 h-1 overflow-hidden rounded-full bg-[var(--surface-3)]/70">
                   <div
                     className="h-full rounded-full bg-[var(--brand)] transition-[width] duration-300"
                     style={{ width: `${Math.max(2, bPct)}%` }}

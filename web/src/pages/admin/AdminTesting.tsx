@@ -3,11 +3,13 @@ import {
   ChevronDown,
   ChevronUp,
   Code2,
+  Copy,
   Download,
   Edit3,
   FileCode2,
   Globe,
   Loader2,
+  MoreHorizontal,
   Play,
   Plus,
   Sparkles,
@@ -18,11 +20,13 @@ import {
 import { t } from "@/i18n";
 import { useToast } from "@/context/ToastContext";
 import { api, apiDel, apiPost, apiPut } from "@/lib/api";
-import { downloadTextFile } from "@/lib/format";
+import { copyText, downloadTextFile } from "@/lib/format";
 import {
   AlertBanner,
   Badge,
   Card,
+  DropdownMenu,
+  type DropdownMenuItem,
   EmptyState,
   Modal,
   SearchInput,
@@ -675,27 +679,28 @@ export function AdminTesting({
                 </button>
               </>
             }
+            noPadding
           >
             {targetPresetsOpen && (settings.target_presets || []).length > 0 && (
-              <div className="mb-4 grid grid-cols-1 gap-3 rounded-xl bg-[var(--surface-2)]/35 p-3.5 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-3 border-b border-[var(--line)] bg-[var(--surface-2)]/20 px-5 py-4 sm:grid-cols-2 sm:px-6">
                 {(settings.target_presets || []).map((preset) => (
                   <div
                     key={preset.id}
-                    className="flex flex-col justify-between rounded-xl border border-[var(--line)] bg-[var(--surface)] p-3.5 text-xs"
+                    className="flex flex-col justify-between rounded-lg bg-[var(--surface)] p-3.5 text-xs"
                   >
                     <div>
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-[var(--ink)]">
                           {preset.name}
                         </span>
-                        <Badge tone="neutral">
+                        <span className="text-[11px] tabular-nums text-[var(--muted)]">
                           {t("{0} 条目标", preset.targets.length)}
-                        </Badge>
+                        </span>
                       </div>
                       <p className="mt-1 text-[11px] leading-relaxed text-[var(--muted)]">
                         {preset.description}
                       </p>
-                      <ul className="mt-2.5 max-h-28 space-y-1 overflow-y-auto rounded-xl bg-[var(--surface-2)]/65 p-2.5 font-mono text-[10px] text-[var(--ink-2)]">
+                      <ul className="mt-2.5 max-h-28 space-y-1 overflow-y-auto border-t border-[var(--line)] pt-2 font-mono text-[10px] text-[var(--ink-2)]">
                         {preset.targets.map((tg, i) => (
                           <li key={i} className="truncate" title={tg.url}>
                             <span className="text-[var(--muted)]">
@@ -709,7 +714,7 @@ export function AdminTesting({
                     <button
                       type="button"
                       onClick={() => applyTargetPreset(preset.id)}
-                      className="btn-secondary mt-3 w-full rounded-xl py-1.5 text-xs font-medium"
+                      className="btn-secondary mt-3 w-full rounded-lg py-1.5 text-xs font-medium"
                     >
                       + {t("启用此预设目标")}
                     </button>
@@ -720,7 +725,7 @@ export function AdminTesting({
 
             {/* Target Search & Group Filter */}
             {(settings.targets || []).length > 0 && (
-              <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center">
+              <div className="flex flex-col gap-2.5 border-b border-[var(--line)] bg-[var(--surface-2)]/25 px-5 py-3 sm:flex-row sm:items-center sm:px-6">
                 <SearchInput
                   value={targetSearch}
                   onChange={setTargetSearch}
@@ -743,48 +748,59 @@ export function AdminTesting({
             )}
 
             {(settings.targets || []).length === 0 ? (
-              <EmptyState
-                icon={<Target className="h-5 w-5" />}
-                title={t("尚未配置检测目标")}
-                description={t(
-                  "点击上方预设按钮即可一键添加推荐的延迟、测速与流媒体目标。"
-                )}
-              />
+              <div className="p-6">
+                <EmptyState
+                  icon={<Target className="h-5 w-5" />}
+                  title={t("尚未配置检测目标")}
+                  description={t(
+                    "点击上方预设按钮即可一键添加推荐的延迟、测速与流媒体目标。"
+                  )}
+                />
+              </div>
             ) : groupedTargets.length === 0 ? (
               <div className="py-8 text-center text-xs text-[var(--muted)]">
                 {t("没有符合筛选条件的检测目标。")}
               </div>
             ) : (
-              <div className="space-y-4">
+              <div className="divide-y divide-[var(--line)]">
                 {groupedTargets.map(([group, rows]) => (
-                  <div key={group} className="space-y-2">
-                    <div className="text-xs font-semibold text-[var(--muted)]">
-                      {t(group)} ({rows.length})
+                  <div key={group}>
+                    <div className="flex items-center justify-between bg-[var(--surface-2)]/30 px-5 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)] sm:px-6">
+                      <span>{t(group)}</span>
+                      <span className="tabular-nums">{rows.length}</span>
                     </div>
-                    <div className="divide-y divide-[var(--line)] overflow-hidden rounded-xl border border-[var(--line)]">
+                    <div className="divide-y divide-[var(--line)]">
                       {rows.map(({ item, index }) => (
                         <div
                           key={index}
-                          className="flex flex-col gap-2.5 px-4 py-3 text-xs transition-colors hover:bg-[var(--surface-2)]/30 sm:flex-row sm:items-center sm:justify-between"
+                          className="flex flex-col gap-2 px-5 py-3 text-xs transition-colors hover:bg-[var(--surface-2)]/30 sm:flex-row sm:items-center sm:justify-between sm:px-6"
                         >
                           <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <Badge tone="neutral">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                              <span className="font-medium text-[var(--ink)]">
                                 {t(
                                   PURPOSE_META[item.purpose]?.label ||
                                     item.purpose
                                 )}
-                              </Badge>
+                              </span>
                               {item.service && (
                                 <Badge tone="brand">{item.service}</Badge>
                               )}
                               {item.item_id && (
-                                <Badge tone="info" className="font-mono">
-                                  {item.item_id}
-                                </Badge>
+                                <>
+                                  <span
+                                    aria-hidden="true"
+                                    className="text-[var(--line-strong)]"
+                                  >
+                                    ·
+                                  </span>
+                                  <span className="font-mono text-[11px] text-[var(--muted)]">
+                                    {item.item_id}
+                                  </span>
+                                </>
                               )}
                             </div>
-                            <div className="mt-1.5 break-all font-mono text-[11px] text-[var(--muted)] sm:mt-1 sm:truncate">
+                            <div className="mt-0.5 break-all font-mono text-[11px] text-[var(--muted)] sm:truncate">
                               {item.url}
                             </div>
                           </div>
@@ -900,68 +916,111 @@ export function AdminTesting({
             </div>
           ) : (
             <div className="divide-y divide-[var(--line)]">
-              {filteredProbes.map((probe) => (
-                <div
-                  key={probe.id}
-                  className="flex flex-col gap-3 px-5 py-4 text-xs transition-colors hover:bg-[var(--surface-2)]/30 sm:flex-row sm:items-center sm:justify-between sm:px-6"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-                      <span className="break-words text-sm font-semibold text-[var(--ink)]">
-                        {probe.name}
-                      </span>
-                      {probe.name_en && probe.name_en !== probe.name && (
-                        <span className="text-xs text-[var(--muted)]">
-                          ({probe.name_en})
+              {filteredProbes.map((probe) => {
+                const probeMeta: React.ReactNode[] = [
+                  <span key="id" className="font-mono">
+                    {probe.id}
+                  </span>,
+                ];
+                if (probe.name_en && probe.name_en !== probe.name) {
+                  probeMeta.push(probe.name_en);
+                }
+                if (typeof probe.order === "number" && probe.order !== 0) {
+                  probeMeta.push(`#${probe.order}`);
+                }
+                const overflowItems: DropdownMenuItem[] = [
+                  {
+                    id: "copy-url",
+                    label: t("复制链接"),
+                    icon: <Copy className="h-3.5 w-3.5" />,
+                    onSelect: async () => {
+                      const ok = await copyText(probe.url);
+                      toast(
+                        ok ? t("已复制到剪贴板。") : t("复制失败"),
+                        ok ? "ok" : "error"
+                      );
+                    },
+                  },
+                  {
+                    id: "delete",
+                    label: t("删除"),
+                    icon: <Trash2 className="h-3.5 w-3.5" />,
+                    tone: "danger",
+                    dividerBefore: true,
+                    onSelect: () => void deleteProbe(probe),
+                  },
+                ];
+
+                return (
+                  <div
+                    key={probe.id}
+                    className="flex flex-col gap-2.5 px-5 py-3.5 text-xs transition-colors hover:bg-[var(--surface-2)]/30 sm:flex-row sm:items-center sm:justify-between sm:px-6"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span
+                          title={probe.enabled ? t("已启用") : t("已停用")}
+                          className={`h-2 w-2 shrink-0 rounded-full ${
+                            probe.enabled
+                              ? "bg-[var(--ok)]"
+                              : "bg-[var(--muted)]/45"
+                          }`}
+                        />
+                        <span className="break-words text-sm font-semibold text-[var(--ink)]">
+                          {probe.name}
                         </span>
+                        {probe.group && (
+                          <Badge tone="info">{probe.group}</Badge>
+                        )}
+                        <span className="flex flex-wrap items-center gap-x-1.5 text-[11px] text-[var(--muted)] tabular-nums">
+                          {probeMeta.map((part, idx) => (
+                            <React.Fragment key={idx}>
+                              {idx > 0 && (
+                                <span
+                                  aria-hidden="true"
+                                  className="text-[var(--line-strong)]"
+                                >
+                                  ·
+                                </span>
+                              )}
+                              <span>{part}</span>
+                            </React.Fragment>
+                          ))}
+                        </span>
+                      </div>
+                      {probe.description && (
+                        <p className="mt-0.5 text-xs text-[var(--ink-2)]">
+                          {probe.description}
+                        </p>
                       )}
-                      <span className="break-all font-mono text-[11px] text-[var(--muted)]">
-                        {probe.id}
-                      </span>
-                      <Badge dot tone={probe.enabled ? "ok" : "neutral"}>
-                        {probe.enabled ? t("已启用") : t("已停用")}
-                      </Badge>
-                      {probe.group && (
-                        <Badge tone="info">{probe.group}</Badge>
-                      )}
-                      {typeof probe.order === "number" && probe.order !== 0 && (
-                        <Badge tone="neutral" className="tabular-nums">
-                          #{probe.order}
-                        </Badge>
-                      )}
+                      <div className="mt-0.5 break-all font-mono text-[11px] text-[var(--muted)] sm:truncate">
+                        {probe.method || "GET"} {probe.url}
+                      </div>
                     </div>
-                    {probe.description && (
-                      <p className="mt-0.5 text-xs text-[var(--ink-2)]">
-                        {probe.description}
-                      </p>
-                    )}
-                    <div className="mt-1 break-all font-mono text-[11px] text-[var(--muted)] sm:mt-0.5 sm:truncate">
-                      {probe.method || "GET"} {probe.url}
+                    <div className="flex items-center gap-1.5 border-t border-[var(--line)] pt-2 sm:shrink-0 sm:border-t-0 sm:pt-0">
+                      <Toggle
+                        checked={probe.enabled}
+                        onChange={() => toggleProbeEnabled(probe)}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => openProbeStudio(probe)}
+                        className="btn-ghost inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--ink-2)] hover:text-[var(--ink)]"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                        {t("编辑")}
+                      </button>
+                      <DropdownMenu
+                        ariaLabel={t("更多操作")}
+                        items={overflowItems}
+                        minWidth={152}
+                        triggerClassName="btn-ghost inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--ink)]"
+                        trigger={<MoreHorizontal className="h-4 w-4" />}
+                      />
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 border-t border-[var(--line)] pt-2.5 sm:shrink-0 sm:border-t-0 sm:pt-0">
-                    <Toggle
-                      checked={probe.enabled}
-                      onChange={() => toggleProbeEnabled(probe)}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => openProbeStudio(probe)}
-                      className="btn-secondary whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium"
-                    >
-                      {t("编辑")}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => deleteProbe(probe)}
-                      className="btn-ghost rounded-lg p-1.5 text-[var(--muted)] hover:text-[var(--bad)]"
-                      aria-label={t("删除")}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </Card>
@@ -1042,105 +1101,127 @@ export function AdminTesting({
               </div>
             ) : (
               <div className="divide-y divide-[var(--line)]">
-                {filteredScripts.map((s) => (
-                  <div
-                    key={s.id}
-                    className="flex flex-col gap-3 px-5 py-4 text-xs transition-colors hover:bg-[var(--surface-2)]/30 sm:flex-row sm:items-center sm:justify-between sm:px-6"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-                        <span className="break-words text-sm font-semibold text-[var(--ink)]">
-                          {s.name}
-                        </span>
-                        <span className="break-all font-mono text-[var(--muted)]">
-                          {s.item_id}
-                        </span>
-                        {s.version && (
-                          <Badge tone="neutral">v{s.version}</Badge>
+                {filteredScripts.map((s) => {
+                  const scriptMeta: React.ReactNode[] = [
+                    <span key="item" className="break-all font-mono">
+                      {s.item_id}
+                    </span>,
+                  ];
+                  if (s.version) scriptMeta.push(`v${s.version}`);
+                  if (!s.format || (s.format !== "miaospeed" && s.format !== "shione")) {
+                    scriptMeta.push(t("自动识别"));
+                  }
+                  if (s.builtin) scriptMeta.push(t("内置"));
+
+                  return (
+                    <div
+                      key={s.id}
+                      className="flex flex-col gap-2.5 px-5 py-3.5 text-xs transition-colors hover:bg-[var(--surface-2)]/30 sm:flex-row sm:items-center sm:justify-between sm:px-6"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <span
+                            title={s.enabled ? t("已启用") : t("已停用")}
+                            className={`h-2 w-2 shrink-0 rounded-full ${
+                              s.enabled
+                                ? "bg-[var(--ok)]"
+                                : "bg-[var(--muted)]/45"
+                            }`}
+                          />
+                          <span className="break-words text-sm font-semibold text-[var(--ink)]">
+                            {s.name}
+                          </span>
+                          {(s.format === "miaospeed" || s.format === "shione") && (
+                            <Badge
+                              tone={s.format === "miaospeed" ? "info" : "brand"}
+                            >
+                              {s.format === "miaospeed" ? "MiaoSpeed" : "Shione"}
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-[var(--muted)] tabular-nums">
+                          {scriptMeta.map((part, idx) => (
+                            <React.Fragment key={idx}>
+                              {idx > 0 && (
+                                <span
+                                  aria-hidden="true"
+                                  className="text-[var(--line-strong)]"
+                                >
+                                  ·
+                                </span>
+                              )}
+                              <span>{part}</span>
+                            </React.Fragment>
+                          ))}
+                        </div>
+                        {s.description && (
+                          <p className="mt-0.5 text-xs text-[var(--muted)]">
+                            {s.description}
+                          </p>
                         )}
-                        <Badge
-                          tone={
-                            s.format === "miaospeed"
-                              ? "info"
-                              : s.format === "shione"
-                                ? "brand"
-                                : "neutral"
-                          }
-                        >
-                          {s.format === "miaospeed"
-                            ? "MiaoSpeed"
-                            : s.format === "shione"
-                              ? "Shione"
-                              : t("自动识别")}
-                        </Badge>
-                        {s.builtin && <Badge tone="neutral">{t("内置")}</Badge>}
                       </div>
-                      {s.description && (
-                        <p className="mt-0.5 text-xs text-[var(--muted)]">
-                          {s.description}
-                        </p>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 border-t border-[var(--line)] pt-2.5 sm:shrink-0 sm:border-t-0 sm:pt-0">
-                      <Toggle
-                        checked={s.enabled}
-                        onChange={async () => {
-                          try {
-                            await apiPost(
-                              `/v1/admin/scripts/${encodeURIComponent(s.id)}/${
-                                s.enabled ? "disable" : "enable"
-                              }`
-                            );
-                            await loadScripts();
-                          } catch (e) {
-                            toast(
-                              e instanceof Error
-                                ? e.message
-                                : t("切换状态失败"),
-                              "error"
-                            );
-                          }
-                        }}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => openEditScript(s)}
-                        className="btn-secondary whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium"
-                      >
-                        {t("编辑")}
-                      </button>
-                      {!s.builtin && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const ok = await confirm({
-                              title: t("删除脚本「{0}」", s.name),
-                              confirmText: t("删除"),
-                              danger: true,
-                            });
-                            if (!ok) return;
+                      <div className="flex items-center gap-1.5 border-t border-[var(--line)] pt-2 sm:shrink-0 sm:border-t-0 sm:pt-0">
+                        <Toggle
+                          checked={s.enabled}
+                          onChange={async () => {
                             try {
-                              await apiDel(
-                                `/v1/admin/scripts/${encodeURIComponent(s.id)}`
+                              await apiPost(
+                                `/v1/admin/scripts/${encodeURIComponent(s.id)}/${
+                                  s.enabled ? "disable" : "enable"
+                                }`
                               );
-                              toast(t("已删除扩展脚本。"), "ok");
                               await loadScripts();
                             } catch (e) {
                               toast(
-                                e instanceof Error ? e.message : t("删除失败"),
+                                e instanceof Error
+                                  ? e.message
+                                  : t("切换状态失败"),
                                 "error"
                               );
                             }
                           }}
-                          className="btn-ghost rounded-lg p-1.5 text-[var(--muted)] hover:text-[var(--bad)]"
-                          aria-label={t("删除")}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => openEditScript(s)}
+                          className="btn-ghost inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--ink-2)] hover:text-[var(--ink)]"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Edit3 className="h-3.5 w-3.5" />
+                          {t("编辑")}
                         </button>
-                      )}
+                        {!s.builtin && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const ok = await confirm({
+                                title: t("删除脚本「{0}」", s.name),
+                                confirmText: t("删除"),
+                                danger: true,
+                              });
+                              if (!ok) return;
+                              try {
+                                await apiDel(
+                                  `/v1/admin/scripts/${encodeURIComponent(s.id)}`
+                                );
+                                toast(t("已删除扩展脚本。"), "ok");
+                                await loadScripts();
+                              } catch (e) {
+                                toast(
+                                  e instanceof Error ? e.message : t("删除失败"),
+                                  "error"
+                                );
+                              }
+                            }}
+                            className="btn-ghost rounded-lg p-1.5 text-[var(--muted)] hover:text-[var(--bad)]"
+                            aria-label={t("删除")}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </Card>
@@ -1347,21 +1428,21 @@ export function AdminTesting({
           </label>
 
           {/* Optional Advanced Target Fields (size_bytes, match, item_id) */}
-          <div className="rounded-xl border border-[var(--line)]">
+          <div className="border-t border-[var(--line)] pt-3">
             <button
               type="button"
               onClick={() => setTargetAdvOpen((v) => !v)}
-              className="flex w-full items-center justify-between px-3 py-2 text-xs font-medium text-[var(--ink-2)]"
+              className="flex w-full items-center justify-between py-1 text-left text-xs font-semibold text-[var(--ink-2)] transition-colors hover:text-[var(--ink)]"
             >
               <span>{t("高级字段（size_bytes / match / item_id）")}</span>
               {targetAdvOpen ? (
-                <ChevronUp className="h-3.5 w-3.5" />
+                <ChevronUp className="h-3.5 w-3.5 text-[var(--muted)]" />
               ) : (
-                <ChevronDown className="h-3.5 w-3.5" />
+                <ChevronDown className="h-3.5 w-3.5 text-[var(--muted)]" />
               )}
             </button>
             {targetAdvOpen && (
-              <div className="grid grid-cols-1 gap-3 border-t border-[var(--line)] p-3 sm:grid-cols-3">
+              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                   <span>size_bytes</span>
                   <input

@@ -11,13 +11,14 @@ import {
   Loader2,
   Pin,
   Plus,
+  Save,
   Sparkles,
   X,
   Zap,
 } from "lucide-react";
 import { getLang, t } from "@/i18n";
 import { PagedList } from "@/components/PagedList";
-import { Badge, SearchInput } from "@/components/ui";
+import { DropdownMenu, SearchInput, type DropdownMenuItem } from "@/components/ui";
 import type { ItemAvailability } from "@/lib/itemAvailability";
 import type { QuickPreset, Rule, TestItem } from "@/types/api";
 
@@ -70,6 +71,8 @@ export interface TestItemsBarProps {
   canSaveSpaceDefault: boolean;
   savingSpaceDefault: boolean;
   onOpenSaveSpaceDefault: () => void;
+  /** Consolidated preset-save callback inside the unified save menu */
+  onOpenSaveRule?: () => void;
 }
 
 export function TestItemsBar({
@@ -94,6 +97,7 @@ export function TestItemsBar({
   canSaveSpaceDefault,
   savingSpaceDefault,
   onOpenSaveSpaceDefault,
+  onOpenSaveRule,
 }: TestItemsBarProps) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [itemSearch, setItemSearch] = useState("");
@@ -103,9 +107,7 @@ export function TestItemsBar({
     [unavailableSelected]
   );
 
-  // When loaded from space defaults without an explicit preset click, highlight
-  // the quick preset whose item set matches selectedItems identically so the
-  // user gets instant visual confirmation of what is currently active.
+  // Highlight matching quick preset when loaded from space defaults
   const effectiveActivePresetId = useMemo(() => {
     if (activePresetId) return activePresetId;
     if (editingRuleId || selectedItems.length === 0) return "";
@@ -165,12 +167,46 @@ export function TestItemsBar({
     unavailableSelected.length > 0 ||
     selectedItems.length === 0;
 
+  const saveMenuItems = useMemo<DropdownMenuItem[]>(() => {
+    const list: DropdownMenuItem[] = [];
+    if (onOpenSaveRule) {
+      list.push({
+        id: "save-rule",
+        label: editingRuleId ? t("保存 / 更新预设") : t("保存为常用预设"),
+        icon: <Save className="h-3.5 w-3.5" />,
+        onSelect: onOpenSaveRule,
+      });
+    }
+    if (canSaveSpaceDefault) {
+      list.push({
+        id: "save-space-default",
+        label: groupId ? t("设为群默认") : t("设为默认配置"),
+        icon: savingSpaceDefault ? (
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        ) : (
+          <Pin className="h-3.5 w-3.5" />
+        ),
+        disabled: savingSpaceDefault || selectedItems.length === 0,
+        onSelect: onOpenSaveSpaceDefault,
+      });
+    }
+    return list;
+  }, [
+    onOpenSaveRule,
+    editingRuleId,
+    canSaveSpaceDefault,
+    groupId,
+    savingSpaceDefault,
+    selectedItems.length,
+    onOpenSaveSpaceDefault,
+  ]);
+
   return (
-    <div className="p-4 sm:p-5">
-      {/* Row 1: Header + Space Default & Picker Toggle */}
+    <div className="p-5 sm:p-6">
+      {/* Row 1: Header + Consolidated Save Menu & Picker Toggle */}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-sm font-semibold tracking-tight text-[var(--ink)] sm:text-[15px]">
+          <h2 className="text-sm font-semibold tracking-tight text-[var(--ink)]">
             {t("测试项目")}
           </h2>
           <span
@@ -181,37 +217,57 @@ export function TestItemsBar({
             {t("已选 {0} 项", selectedItems.length)}
           </span>
           {defaultItemsSource === "custom" && !activePresetId && !editingRuleId && (
-            <Badge tone="brand" className="hidden sm:inline-flex">
-              {t("空间默认")}
-            </Badge>
+            <span className="hidden text-xs text-[var(--brand-ink)] sm:inline">
+              · {t("空间默认")}
+            </span>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {canSaveSpaceDefault && selectedItems.length > 0 && (
+          {saveMenuItems.length > 1 ? (
+            <DropdownMenu
+              align="right"
+              minWidth={196}
+              ariaLabel={t("保存配置")}
+              items={saveMenuItems}
+              trigger={({ open }) => (
+                <span
+                  className={`btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors ${
+                    open
+                      ? "bg-[var(--surface-2)] text-[var(--ink)]"
+                      : "text-[var(--muted)] hover:text-[var(--ink)]"
+                  }`}
+                >
+                  {savingSpaceDefault ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Save className="h-3.5 w-3.5" />
+                  )}
+                  <span>{t("保存配置")}</span>
+                  <ChevronDown className="h-3 w-3 opacity-70" />
+                </span>
+              )}
+            />
+          ) : saveMenuItems.length === 1 ? (
             <button
               type="button"
-              disabled={savingSpaceDefault}
-              onClick={onOpenSaveSpaceDefault}
+              disabled={saveMenuItems[0].disabled}
+              onClick={saveMenuItems[0].onSelect}
               className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--brand-ink)]"
             >
-              {savingSpaceDefault ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Pin className="h-3.5 w-3.5" />
-              )}
-              {groupId ? t("设为群默认") : t("设为默认配置")}
+              {saveMenuItems[0].icon}
+              <span>{saveMenuItems[0].label}</span>
             </button>
-          )}
+          ) : null}
 
           <button
             type="button"
             aria-expanded={pickerOpen}
             onClick={() => setPickerOpen((v) => !v)}
-            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
               pickerOpen
-                ? "border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                : "btn-secondary"
+                ? "border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
             }`}
           >
             <Plus className="h-3.5 w-3.5" />
@@ -225,10 +281,10 @@ export function TestItemsBar({
         </div>
       </div>
 
-      {/* Row 2: Compact Uniform Quick Preset Tiles */}
+      {/* Row 2: Calm Uniform Quick Preset Tiles */}
       {quickPresets.length > 0 && (
         <div
-          className={`grid grid-cols-2 gap-2 ${
+          className={`grid grid-cols-2 gap-1.5 ${
             quickPresets.length >= 3 ? "sm:grid-cols-3" : "sm:grid-cols-2"
           }`}
         >
@@ -244,7 +300,7 @@ export function TestItemsBar({
                 className={`group flex min-w-0 items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors ${
                   active
                     ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                    : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--ink)] active:bg-[var(--surface-2)]"
+                    : "border-[var(--line)] bg-[var(--surface-2)]/40 text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:bg-[var(--surface)] hover:text-[var(--ink)]"
                 }`}
               >
                 <span className="flex min-w-0 items-center gap-2">
@@ -257,12 +313,16 @@ export function TestItemsBar({
                   >
                     {presetIcon(preset.id)}
                   </span>
-                  <span className="truncate text-xs font-semibold">
+                  <span
+                    className={`truncate text-xs ${
+                      active ? "font-semibold" : "font-medium"
+                    }`}
+                  >
                     {preset.name}
                   </span>
                 </span>
                 <span className="flex shrink-0 items-center gap-1">
-                  <span className="font-mono text-[11px] tabular-nums opacity-70">
+                  <span className="font-mono text-[11px] tabular-nums opacity-65">
                     {(preset.items ?? []).length}
                   </span>
                   {active && <Check className="h-3.5 w-3.5 text-[var(--brand)]" />}
@@ -276,7 +336,7 @@ export function TestItemsBar({
       {/* Row 2B: Saved Custom Presets Strip */}
       {rules.length > 0 && (
         <div className="mt-3 flex flex-wrap items-center gap-1.5">
-          <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--muted)]">
+          <span className="inline-flex items-center gap-1 text-xs text-[var(--muted)]">
             <Bookmark className="h-3 w-3" />
             {t("常用预设")}
           </span>
@@ -286,7 +346,7 @@ export function TestItemsBar({
             pageSize={16}
             nameOf={(rule) => rule.name}
             searchClassName="w-full pt-1"
-            pagerClassName="w-full rounded-xl border border-[var(--line)]"
+            pagerClassName="w-full rounded-lg border border-[var(--line)]"
           >
             {(page) =>
               page.map((rule) => {
@@ -300,7 +360,7 @@ export function TestItemsBar({
                     className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                       active
                         ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                        : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--ink)]"
+                        : "border-[var(--line)] bg-[var(--surface-2)]/40 text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:bg-[var(--surface)] hover:text-[var(--ink)]"
                     }`}
                   >
                     <span>{rule.name}</span>
@@ -331,10 +391,10 @@ export function TestItemsBar({
                 return (
                   <span
                     key={id}
-                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium ${
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium ${
                       isUnavailable
-                        ? "border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]"
-                        : "border-[var(--line)] bg-[var(--surface-2)] text-[var(--ink-2)]"
+                        ? "bg-[var(--warn-soft)] text-[var(--warn)]"
+                        : "bg-[var(--surface-2)] text-[var(--ink-2)]"
                     }`}
                   >
                     {isUnavailable && (
@@ -379,7 +439,7 @@ export function TestItemsBar({
             <button
               type="button"
               onClick={onRemoveUnavailable}
-              className="inline-flex items-center gap-1 rounded-lg border border-[var(--warn-line)] bg-[var(--warn-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--warn)] transition-colors hover:bg-[var(--warn)] hover:text-white"
+              className="inline-flex items-center gap-1 rounded-lg bg-[var(--warn-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--warn)] transition-colors hover:bg-[var(--warn)] hover:text-white"
             >
               <AlertTriangle className="h-3 w-3" />
               {t("移除 {0} 个不可用项", unavailableSelected.length)}
@@ -388,9 +448,9 @@ export function TestItemsBar({
         </div>
       )}
 
-      {/* Expandable Categorized Item Picker Panel */}
+      {/* Flattened Hairline-Separated Categorized Item Picker */}
       {pickerOpen && (
-        <div className="mt-3.5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-3.5 sm:p-4">
+        <div className="mt-4 border-t border-[var(--line)] pt-4">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-[var(--ink)]">
               {t("全部可用检测项")}
@@ -416,7 +476,7 @@ export function TestItemsBar({
               return (
                 <div key={cat}>
                   <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[var(--muted)]">
+                    <span className="text-xs font-medium text-[var(--muted)]">
                       {t(CATEGORY_LABELS[cat] || cat)}{" "}
                       <span className="font-mono font-normal tabular-nums">
                         ({pickedCount}/{availableList.length})
@@ -467,14 +527,14 @@ export function TestItemsBar({
                               ? item.description || ""
                               : avail.reason || ""
                           }
-                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                             checked && !avail.available
                               ? "border-[var(--warn)] bg-[var(--warn-soft)] text-[var(--warn)]"
                               : checked
                                 ? "border-[var(--brand)] bg-[var(--brand-soft)] font-semibold text-[var(--brand-ink)]"
                                 : avail.available
-                                  ? "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--ink)]"
-                                  : "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)] opacity-55"
+                                  ? "border-[var(--line)] bg-[var(--surface-2)]/40 text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:bg-[var(--surface)] hover:text-[var(--ink)]"
+                                  : "cursor-not-allowed border-transparent bg-[var(--surface-2)]/50 text-[var(--muted)] opacity-50"
                           }`}
                         >
                           {checked && !avail.available ? (

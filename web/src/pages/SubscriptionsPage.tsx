@@ -1,10 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Activity,
   Calendar,
   CalendarClock,
   Check,
-  Clock,
   Edit3,
   ExternalLink,
   Gauge,
@@ -14,12 +12,12 @@ import {
   List,
   Loader2,
   Lock,
+  MoreHorizontal,
   Play,
   Plus,
   RefreshCw,
   Shield,
   SlidersHorizontal,
-  Tag,
   Trash2,
   TrendingUp,
   Zap,
@@ -34,7 +32,6 @@ import {
   formatRelativeTime,
   formatUnixDate,
   MiB,
-  statusLabel,
   statusTone,
 } from "@/lib/format";
 import { navigateTo } from "@/lib/router";
@@ -48,14 +45,15 @@ import {
   Badge,
   Card,
   Drawer,
+  DropdownMenu,
   EmptyState,
-  MetricStat,
   Modal,
   PageHeader,
   SearchInput,
   SegmentedControl,
   Select,
   Skeleton,
+  type DropdownMenuItem,
 } from "@/components/ui";
 import { TrendChart } from "@/components/TrendChart";
 import type {
@@ -105,28 +103,25 @@ function passRateTone(rate: number): "ok" | "warn" | "bad" {
   return "bad";
 }
 
+function statusDotClass(state?: string): string {
+  switch (statusTone(state)) {
+    case "ok":
+      return "bg-[var(--ok)]";
+    case "warn":
+      return "bg-[var(--warn)]";
+    case "bad":
+      return "bg-[var(--bad)]";
+    case "info":
+      return "bg-[var(--info)]";
+    default:
+      return "bg-[var(--muted)]";
+  }
+}
+
 function SubTrafficMini({ sub }: { sub: Subscription }) {
   const info = sub.sub_info;
-  if (!info) {
-    if (sub.source_kind !== "url") return null;
-    return (
-      <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed border-[var(--line)] bg-[var(--surface-2)]/30 px-2.5 py-2 text-[11px] text-[var(--muted)]">
-        <span className="inline-flex items-center gap-1.5">
-          <Gauge className="h-3.5 w-3.5 opacity-70" />
-          <span>
-            {sub.sub_info_updated_at
-              ? t("上游未提供流量信息头")
-              : t("尚未查询订阅流量与到期")}
-          </span>
-        </span>
-        {sub.sub_info_updated_at && (
-          <span className="shrink-0 tabular-nums opacity-80">
-            {formatRelativeTime(sub.sub_info_updated_at)}
-          </span>
-        )}
-      </div>
-    );
-  }
+  // Hide traffic strip cleanly when upstream provides no traffic headers
+  if (!info) return null;
 
   const upload = Math.max(0, Number(info.upload || 0));
   const download = Math.max(0, Number(info.download || 0));
@@ -147,17 +142,17 @@ function SubTrafficMini({ sub }: { sub: Subscription }) {
         : "bg-[var(--brand)]";
 
   return (
-    <div className="space-y-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/40 px-2.5 py-2 text-[11px] tabular-nums">
+    <div className="space-y-1.5 border-t border-[var(--line)] pt-2.5 text-[11px] tabular-nums">
       <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <span className="inline-flex items-center gap-1 font-medium text-[var(--ink-2)]">
-          <Gauge className="h-3 w-3 text-[var(--brand)]" />
+        <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ink-2)]">
+          <Gauge className="h-3 w-3 text-[var(--muted)]" />
           <span>
             {formatBytes(used)}
             {total > 0 ? ` / ${formatBytes(total)}` : ""}
           </span>
           {total > 0 && (
             <span
-              className={`ml-0.5 font-mono font-semibold ${
+              className={`font-mono font-semibold ${
                 pct >= 95
                   ? "text-[var(--bad)]"
                   : pct >= 80
@@ -165,12 +160,12 @@ function SubTrafficMini({ sub }: { sub: Subscription }) {
                     : "text-[var(--muted)]"
               }`}
             >
-              ({pct}%)
+              {pct}%
             </span>
           )}
         </span>
 
-        {expireDate ? (
+        {expireDate && (
           <span
             className={`inline-flex items-center gap-1 font-medium ${
               isExpired
@@ -187,13 +182,11 @@ function SubTrafficMini({ sub }: { sub: Subscription }) {
                 ? t("剩余 {0} 天", daysLeft)
                 : expireDate}
           </span>
-        ) : (
-          <span className="text-[var(--muted)]">{t("无限期 / 未知")}</span>
         )}
       </div>
 
       {total > 0 && (
-        <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-3)]">
+        <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--surface-3)]">
           <div
             className={`h-full rounded-full transition-[width] duration-300 ${barColor}`}
             style={{ width: `${Math.max(used > 0 ? 2 : 0, pct)}%` }}
@@ -209,7 +202,7 @@ export function SubscriptionsPage({
 }: {
   initialSubscriptionId?: string;
 } = {}) {
-  const { activeGroup, groups } = useApp();
+  const { activeGroup } = useApp();
   const { toast, confirm } = useToast();
 
   const [loading, setLoading] = useState(true);
@@ -261,14 +254,6 @@ export function SubscriptionsPage({
   const editReqSeqRef = useRef(0);
   const formKindManualRef = useRef(false);
   const handledInitialRef = useRef("");
-
-  const activeSpaceName = useMemo(
-    () =>
-      activeGroup
-        ? groups.find((g) => g.id === activeGroup)?.name || t("群共享空间")
-        : t("个人空间"),
-    [activeGroup, groups]
-  );
 
   const speedUnit = useMemo(
     () =>
@@ -658,15 +643,61 @@ export function SubscriptionsPage({
 
   if (loading) return <Skeleton kind="list" />;
 
+  function buildSubMenuItems(sub: Subscription): DropdownMenuItem[] {
+    const items: DropdownMenuItem[] = [
+      {
+        id: "trend",
+        label: t("查看历史趋势"),
+        icon: <TrendingUp className="h-3.5 w-3.5" />,
+        onSelect: () => openTrendDrawer(sub),
+      },
+    ];
+    if (sub.can_edit && sub.source_kind === "url") {
+      items.push({
+        id: "refresh",
+        label: t("刷新流量"),
+        icon: (
+          <RefreshCw
+            className={`h-3.5 w-3.5 ${refreshingId === sub.id ? "animate-spin" : ""}`}
+          />
+        ),
+        disabled: Boolean(refreshingId),
+        onSelect: () => void handleRefreshInfo(sub),
+      });
+    }
+    if (sub.can_edit) {
+      items.push(
+        {
+          id: "schedule",
+          label: t("配置定时巡检"),
+          icon: <CalendarClock className="h-3.5 w-3.5" />,
+          onSelect: () =>
+            navigateTo(`schedules?sub=${encodeURIComponent(sub.id)}`),
+        },
+        {
+          id: "edit",
+          label: t("编辑订阅"),
+          icon: <Edit3 className="h-3.5 w-3.5" />,
+          onSelect: () => void openEditModal(sub),
+        },
+        {
+          id: "delete",
+          label: t("删除订阅"),
+          icon: <Trash2 className="h-3.5 w-3.5" />,
+          tone: "danger",
+          dividerBefore: true,
+          disabled: deletingId === sub.id,
+          onSelect: () => void handleDelete(sub),
+        }
+      );
+    }
+    return items;
+  }
+
   return (
     <div className="space-y-4 sm:space-y-5">
       <PageHeader
         title={t("订阅库")}
-        subtitle={
-          activeGroup
-            ? t("管理「{0}」的共享订阅源，支持流量概览、一键开测与趋势追踪。", activeSpaceName)
-            : t("收藏常用订阅链接、分享链接或 YAML 节点集，随时查看流量健康度并一键开测。")
-        }
         actions={
           <>
             <button
@@ -725,63 +756,62 @@ export function SubscriptionsPage({
         </AlertBanner>
       )}
 
-      {/* Top Precision KPI Strip */}
+      {/* Quiet Inline Summary Strip + Borderless Filter Toolbar */}
       {subscriptions.length > 0 && (
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <MetricStat
-            compact
-            icon={<Layers className="h-3.5 w-3.5" />}
-            label={t("已保存订阅")}
-            value={stats.total}
-            hint={activeSpaceName}
-          />
-          <MetricStat
-            compact
-            icon={<Activity className="h-3.5 w-3.5" />}
-            label={t("健康订阅 (≥80%)")}
-            value={stats.healthySubs}
-            tone={
-              stats.testedCount === 0
-                ? "neutral"
-                : stats.healthySubs === stats.testedCount
-                  ? "ok"
-                  : "brand"
-            }
-            hint={t("已有 {0} 个完成测速", stats.testedCount)}
-          />
-          <MetricStat
-            compact
-            icon={<TrendingUp className="h-3.5 w-3.5" />}
-            label={t("平均可用率")}
-            value={
-              stats.avgPass !== null ? `${stats.avgPass.toFixed(1)}%` : "—"
-            }
-            tone={stats.avgPass !== null ? passRateTone(stats.avgPass) : "neutral"}
-            progress={stats.avgPass !== null ? stats.avgPass : undefined}
-          />
-          <MetricStat
-            compact
-            icon={<CalendarClock className="h-3.5 w-3.5" />}
-            label={t("定时巡检计划")}
-            value={stats.totalSchedules}
-            tone={stats.totalSchedules > 0 ? "brand" : "neutral"}
-            hint={t("覆盖 {0} 个订阅源", stats.coveredSubs)}
-          />
-        </div>
-      )}
-
-      {/* Search, Tag Filter & View Mode Toolbar */}
-      {subscriptions.length > 0 && (
-        <div className="card-surface rounded-xl p-3.5 sm:p-4">
+        <div className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <SearchInput
-              size="sm"
-              value={search}
-              onChange={setSearch}
-              placeholder={t("搜索订阅名称、域名摘要、备注或标签…")}
-              aria-label={t("搜索订阅")}
-              containerClassName="w-full sm:w-80"
-            />
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">
+              <SearchInput
+                size="sm"
+                value={search}
+                onChange={setSearch}
+                placeholder={t("搜索订阅名称、域名摘要、备注或标签…")}
+                aria-label={t("搜索订阅")}
+                containerClassName="w-full sm:w-72"
+              />
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--muted)] tabular-nums">
+                <span>
+                  <strong className="font-semibold text-[var(--ink)]">
+                    {stats.total}
+                  </strong>{" "}
+                  {t("订阅")}
+                </span>
+                {stats.avgPass !== null && (
+                  <>
+                    <span aria-hidden="true" className="opacity-45">
+                      ·
+                    </span>
+                    <span>
+                      {t("平均可用率")}{" "}
+                      <strong
+                        className={`font-semibold ${
+                          stats.avgPass >= 80
+                            ? "text-[var(--ok)]"
+                            : stats.avgPass >= 40
+                              ? "text-[var(--warn)]"
+                              : "text-[var(--bad)]"
+                        }`}
+                      >
+                        {stats.avgPass.toFixed(1)}%
+                      </strong>
+                    </span>
+                  </>
+                )}
+                {stats.totalSchedules > 0 && (
+                  <>
+                    <span aria-hidden="true" className="opacity-45">
+                      ·
+                    </span>
+                    <span>
+                      <strong className="font-semibold text-[var(--ink)]">
+                        {stats.totalSchedules}
+                      </strong>{" "}
+                      {t("定时巡检")}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
 
             <SegmentedControl<"cards" | "list">
               size="sm"
@@ -804,19 +834,15 @@ export function SubscriptionsPage({
           </div>
 
           {allTags.length > 0 && (
-            <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-[var(--line)] pt-2.5">
-              <span className="mr-1 inline-flex items-center gap-1 text-xs text-[var(--muted)]">
-                <Tag className="h-3 w-3" />
-                {t("标签筛选")}
-              </span>
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 aria-pressed={!activeTag}
                 onClick={() => setActiveTag("")}
-                className={`rounded-md border px-2 py-0.5 text-xs font-medium transition-colors ${
+                className={`rounded-md px-2 py-0.5 text-xs font-medium transition-colors ${
                   !activeTag
-                    ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                    : "border-[var(--line)] bg-[var(--surface-2)]/60 text-[var(--muted)] hover:text-[var(--ink)]"
+                    ? "bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                    : "text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
                 }`}
               >
                 {t("全部")} ({subscriptions.length})
@@ -829,13 +855,13 @@ export function SubscriptionsPage({
                     type="button"
                     aria-pressed={active}
                     onClick={() => setActiveTag(active ? "" : tag)}
-                    className={`rounded-md border px-2 py-0.5 text-xs font-medium tabular-nums transition-colors ${
+                    className={`rounded-md px-2 py-0.5 text-xs font-medium tabular-nums transition-colors ${
                       active
-                        ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                        : "border-[var(--line)] bg-[var(--surface-2)]/60 text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
+                        ? "bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                        : "text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
                     }`}
                   >
-                    {tag} · {count}
+                    #{tag} <span className="opacity-70">{count}</span>
                   </button>
                 );
               })}
@@ -904,62 +930,106 @@ export function SubscriptionsPage({
           {filteredSubscriptions.map((sub) => {
             const summary = sub.last_summary;
             const isRunning = runningId === sub.id;
-            const isRefreshing = refreshingId === sub.id;
-            const isDeleting = deletingId === sub.id;
             const notice = refreshNoticeById[sub.id];
             const hasHealth = Boolean(summary && summary.nodes_total > 0);
+            const rateTone =
+              hasHealth && summary ? passRateTone(summary.pass_rate) : null;
             return (
               <article
                 key={sub.id}
-                className="card-surface card-interactive flex flex-col justify-between overflow-hidden rounded-xl"
+                className="card-surface flex flex-col justify-between rounded-xl p-4 sm:p-5"
               >
-                <div className="space-y-3 p-4 sm:p-5">
-                  {/* Top Title Row */}
+                <div className="space-y-2.5">
+                  {/* Top Title & Quiet Metadata */}
                   <div className="flex items-start justify-between gap-2.5">
                     <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex items-center gap-2">
                         <h3 className="truncate text-sm font-semibold tracking-tight text-[var(--ink)] sm:text-[15px]">
                           {sub.name}
                         </h3>
-                        <Badge tone="neutral">
-                          {sourceKindLabel(sub.source_kind)}
-                        </Badge>
                         {!sub.can_edit && (
-                          <Badge tone="info">
+                          <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] text-[var(--muted)]">
                             <Lock className="h-2.5 w-2.5" />
                             {t("只读")}
-                          </Badge>
+                          </span>
                         )}
                       </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--muted)]">
-                        <span className="truncate font-mono text-[11px]">
-                          {sub.source_preview || t("已加密存储")}
-                        </span>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-[var(--muted)]">
+                        <span>{sourceKindLabel(sub.source_kind)}</span>
+                        {sub.source_preview && (
+                          <>
+                            <span aria-hidden="true" className="opacity-45">
+                              ·
+                            </span>
+                            <span className="max-w-[200px] truncate font-mono text-[11px]">
+                              {sub.source_preview}
+                            </span>
+                          </>
+                        )}
                         {(sub.schedule_count || 0) > 0 && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              navigateTo(
-                                `schedules?sub=${encodeURIComponent(sub.id)}`
-                              )
-                            }
-                            className="inline-flex items-center gap-1 font-medium text-[var(--brand-ink)] hover:underline"
-                          >
-                            <CalendarClock className="h-3 w-3" />
-                            {t("{0} 个巡检", sub.schedule_count || 0)}
-                          </button>
+                          <>
+                            <span aria-hidden="true" className="opacity-45">
+                              ·
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                navigateTo(
+                                  `schedules?sub=${encodeURIComponent(sub.id)}`
+                                )
+                              }
+                              className="inline-flex items-center gap-1 font-medium text-[var(--brand-ink)] hover:underline"
+                            >
+                              {t("{0} 个巡检", sub.schedule_count || 0)}
+                            </button>
+                          </>
+                        )}
+                        {(sub.tags || []).length > 0 && (
+                          <>
+                            <span aria-hidden="true" className="opacity-45">
+                              ·
+                            </span>
+                            {sub.tags.map((tag) => (
+                              <button
+                                key={tag}
+                                type="button"
+                                onClick={() =>
+                                  setActiveTag((prev) =>
+                                    prev === tag ? "" : tag
+                                  )
+                                }
+                                className="text-[11px] font-medium text-[var(--ink-2)] transition-colors hover:text-[var(--brand-ink)]"
+                              >
+                                #{tag}
+                              </button>
+                            ))}
+                          </>
                         )}
                       </div>
                     </div>
 
-                    {hasHealth && summary && (
-                      <Badge
-                        tone={passRateTone(summary.pass_rate)}
-                        dot
-                        className="shrink-0 tabular-nums"
+                    {hasHealth && summary && rateTone && (
+                      <span
+                        className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold tabular-nums ${
+                          rateTone === "ok"
+                            ? "text-[var(--ok)]"
+                            : rateTone === "warn"
+                              ? "text-[var(--warn)]"
+                              : "text-[var(--bad)]"
+                        }`}
                       >
+                        <span
+                          aria-hidden="true"
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            rateTone === "ok"
+                              ? "bg-[var(--ok)]"
+                              : rateTone === "warn"
+                                ? "bg-[var(--warn)]"
+                                : "bg-[var(--bad)]"
+                          }`}
+                        />
                         {Math.round(summary.pass_rate)}%
-                      </Badge>
+                      </span>
                     )}
                   </div>
 
@@ -969,100 +1039,83 @@ export function SubscriptionsPage({
                     </p>
                   )}
 
-                  {(sub.tags || []).length > 0 && (
-                    <div className="flex flex-wrap gap-1">
-                      {sub.tags.map((tag) => (
-                        <button
-                          key={tag}
-                          type="button"
-                          onClick={() =>
-                            setActiveTag((prev) => (prev === tag ? "" : tag))
-                          }
-                          className="rounded-md border border-[var(--line)] bg-[var(--surface-2)]/70 px-2 py-0.5 text-[11px] font-medium text-[var(--ink-2)] transition-colors hover:border-[var(--brand-line)] hover:text-[var(--brand-ink)]"
-                        >
-                          #{tag}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* Traffic & Expiry */}
+                  {/* Flat Traffic & Expiry (omitted cleanly when unavailable) */}
                   <SubTrafficMini sub={sub} />
 
                   {notice && (
-                    <div className="rounded-lg border border-[var(--warn-line)] bg-[var(--warn-soft)]/55 px-2.5 py-1.5 text-[11px] text-[var(--ink-2)]">
+                    <p className="text-[11px] text-[var(--warn)]">
                       {notice.text}
-                    </div>
+                    </p>
                   )}
 
-                  {/* Last Health Summary Strip */}
-                  <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/30 px-3 py-2.5 text-xs">
+                  {/* Flat Hairline-Separated Health Summary */}
+                  <div className="border-t border-[var(--line)] pt-2.5 text-xs">
                     {hasHealth && summary ? (
-                      <div className="space-y-1.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--muted)]">
-                            <Clock className="h-3 w-3" />
-                            <span>
-                              {t("上次测速")}{" "}
-                              {formatRelativeTime(sub.last_run_at)}
-                            </span>
-                            <Badge tone={statusTone(summary.state)}>
-                              {statusLabel(summary.state)}
-                            </Badge>
+                      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] tabular-nums text-[var(--muted)]">
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                          <span
+                            aria-hidden="true"
+                            className={`h-1.5 w-1.5 rounded-full ${statusDotClass(summary.state)}`}
+                          />
+                          <span>{formatRelativeTime(sub.last_run_at)}</span>
+                          <span aria-hidden="true" className="opacity-45">
+                            ·
                           </span>
-                          {sub.last_task_id && (
-                            <a
-                              href={`#task/${encodeURIComponent(sub.last_task_id)}`}
-                              className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--brand-ink)] hover:underline"
-                            >
-                              <span>{t("上次报告")}</span>
-                              <ExternalLink className="h-3 w-3" />
-                            </a>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] tabular-nums text-[var(--ink-2)]">
-                          <span>
+                          <span className="text-[var(--ink-2)]">
                             {t("可用")}{" "}
                             <strong className="font-semibold text-[var(--ink)]">
                               {summary.nodes_healthy}/{summary.nodes_total}
                             </strong>
                           </span>
                           {summary.min_latency_ms ? (
-                            <span>
-                              {t("最低延迟")}{" "}
-                              <strong className="font-semibold text-[var(--ink)]">
-                                {Math.round(summary.min_latency_ms)} ms
-                              </strong>
-                            </span>
+                            <>
+                              <span aria-hidden="true" className="opacity-45">
+                                ·
+                              </span>
+                              <span>{Math.round(summary.min_latency_ms)} ms</span>
+                            </>
                           ) : null}
                           {summary.avg_download_mbps ? (
-                            <span>
-                              {t("均速")}{" "}
-                              <strong className="font-semibold text-[var(--ink)]">
+                            <>
+                              <span aria-hidden="true" className="opacity-45">
+                                ·
+                              </span>
+                              <span>
                                 {formatSpeed(summary.avg_download_mbps, speedUnit)}
-                              </strong>
-                            </span>
+                              </span>
+                            </>
                           ) : null}
                           {summary.unlock_hits ? (
-                            <span>
-                              {t("解锁命中")}{" "}
-                              <strong className="font-semibold text-[var(--ink)]">
-                                {summary.unlock_hits}
-                              </strong>
-                            </span>
+                            <>
+                              <span aria-hidden="true" className="opacity-45">
+                                ·
+                              </span>
+                              <span>
+                                {t("解锁命中")} {summary.unlock_hits}
+                              </span>
+                            </>
                           ) : null}
                         </div>
+                        {sub.last_task_id && (
+                          <a
+                            href={`#task/${encodeURIComponent(sub.last_task_id)}`}
+                            className="inline-flex shrink-0 items-center gap-0.5 font-medium text-[var(--brand-ink)] hover:underline"
+                          >
+                            <span>{t("上次报告")}</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
                       </div>
                     ) : (
-                      <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--muted)]">
-                        <span>{t("尚未运行测速，点击下方「一键开测」建立基线")}</span>
-                      </div>
+                      <p className="text-[11px] text-[var(--muted)]">
+                        {t("尚未运行测速，点击下方「一键开测」建立基线")}
+                      </p>
                     )}
                   </div>
                 </div>
 
-                {/* Action Footer */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] bg-[var(--surface-2)]/25 px-4 py-2.5 sm:px-5">
+                {/* Clean 2 Primary Actions + Overflow DropdownMenu */}
+                <div className="mt-3.5 flex items-center justify-between gap-2 border-t border-[var(--line)] pt-3">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
@@ -1089,136 +1142,123 @@ export function SubscriptionsPage({
                     </button>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => openTrendDrawer(sub)}
-                      title={t("查看历史趋势")}
-                      aria-label={t("查看趋势")}
-                      className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--ink-2)] hover:text-[var(--brand-ink)]"
-                    >
-                      <TrendingUp className="h-3.5 w-3.5" />
-                      <span className="hidden sm:inline">{t("趋势")}</span>
-                    </button>
-                    {sub.can_edit && sub.source_kind === "url" && (
-                      <button
-                        type="button"
-                        disabled={Boolean(refreshingId)}
-                        onClick={() => void handleRefreshInfo(sub)}
-                        title={t("刷新订阅流量与到期时间")}
-                        aria-label={t("刷新流量")}
-                        className="btn-ghost inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--brand-ink)]"
-                      >
-                        <RefreshCw
-                          className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin text-[var(--brand)]" : ""}`}
-                        />
-                      </button>
-                    )}
-                    {sub.can_edit && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          navigateTo(
-                            `schedules?sub=${encodeURIComponent(sub.id)}`
-                          )
-                        }
-                        title={t("配置定时巡检")}
-                        aria-label={t("配置巡检")}
-                        className="btn-ghost inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--brand-ink)]"
-                      >
-                        <CalendarClock className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                    {sub.can_edit && (
-                      <button
-                        type="button"
-                        onClick={() => void openEditModal(sub)}
-                        title={t("编辑订阅")}
-                        aria-label={t("编辑订阅")}
-                        className="btn-ghost inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--ink)]"
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                    {sub.can_edit && (
-                      <button
-                        type="button"
-                        disabled={isDeleting}
-                        onClick={() => void handleDelete(sub)}
-                        title={t("删除订阅")}
-                        aria-label={t("删除订阅")}
-                        className="btn-ghost inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--bad)]"
-                      >
-                        {isDeleting ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Trash2 className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                    )}
-                  </div>
+                  <DropdownMenu
+                    ariaLabel={t("更多操作")}
+                    align="right"
+                    minWidth={172}
+                    items={buildSubMenuItems(sub)}
+                    triggerClassName="btn-ghost inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--ink)]"
+                    trigger={<MoreHorizontal className="h-4 w-4" />}
+                  />
                 </div>
               </article>
             );
           })}
         </div>
       ) : (
-        /* Compact List View */
+        /* Clean Flat List View */
         <Card noPadding className="overflow-hidden">
           <div className="divide-y divide-[var(--line)]">
             {filteredSubscriptions.map((sub) => {
               const summary = sub.last_summary;
               const hasHealth = Boolean(summary && summary.nodes_total > 0);
               const isRunning = runningId === sub.id;
-              const isRefreshing = refreshingId === sub.id;
+              const rateTone =
+                hasHealth && summary ? passRateTone(summary.pass_rate) : null;
               return (
                 <div
                   key={sub.id}
-                  className="flex flex-col gap-3 px-4 py-3.5 transition-colors hover:bg-[var(--surface-2)]/35 sm:flex-row sm:items-center sm:justify-between sm:px-5"
+                  className="flex flex-col gap-2.5 px-4 py-3.5 transition-colors hover:bg-[var(--surface-2)]/35 sm:flex-row sm:items-center sm:justify-between sm:px-5"
                 >
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="truncate text-sm font-semibold text-[var(--ink)]">
                         {sub.name}
                       </span>
-                      <Badge tone="neutral">
-                        {sourceKindLabel(sub.source_kind)}
-                      </Badge>
-                      {hasHealth && summary && (
-                        <Badge
-                          tone={passRateTone(summary.pass_rate)}
-                          dot
-                          className="tabular-nums"
+                      {hasHealth && summary && rateTone && (
+                        <span
+                          className={`inline-flex items-center gap-1.5 text-xs font-semibold tabular-nums ${
+                            rateTone === "ok"
+                              ? "text-[var(--ok)]"
+                              : rateTone === "warn"
+                                ? "text-[var(--warn)]"
+                                : "text-[var(--bad)]"
+                          }`}
                         >
+                          <span
+                            aria-hidden="true"
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              rateTone === "ok"
+                                ? "bg-[var(--ok)]"
+                                : rateTone === "warn"
+                                  ? "bg-[var(--warn)]"
+                                  : "bg-[var(--bad)]"
+                            }`}
+                          />
                           {Math.round(summary.pass_rate)}% ({summary.nodes_healthy}/
                           {summary.nodes_total})
-                        </Badge>
+                        </span>
                       )}
-                      {(sub.schedule_count || 0) > 0 && (
-                        <Badge tone="brand">
-                          <CalendarClock className="h-3 w-3" />
-                          {t("{0} 个巡检", sub.schedule_count || 0)}
-                        </Badge>
+                      {!sub.can_edit && (
+                        <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--muted)]">
+                          <Lock className="h-2.5 w-2.5" />
+                          {t("只读")}
+                        </span>
                       )}
                     </div>
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-[var(--muted)] tabular-nums">
-                      <span className="truncate font-mono text-[11px]">
-                        {sub.source_preview}
-                      </span>
+                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-[var(--muted)] tabular-nums">
+                      <span>{sourceKindLabel(sub.source_kind)}</span>
+                      {sub.source_preview && (
+                        <>
+                          <span aria-hidden="true" className="opacity-45">
+                            ·
+                          </span>
+                          <span className="max-w-[200px] truncate font-mono text-[11px]">
+                            {sub.source_preview}
+                          </span>
+                        </>
+                      )}
                       {sub.sub_info && sub.sub_info.total > 0 && (
-                        <span>
-                          {t("流量")}{" "}
-                          {formatBytes(
-                            (sub.sub_info.upload || 0) +
-                              (sub.sub_info.download || 0)
-                          )}{" "}
-                          / {formatBytes(sub.sub_info.total)}
-                        </span>
+                        <>
+                          <span aria-hidden="true" className="opacity-45">
+                            ·
+                          </span>
+                          <span>
+                            {formatBytes(
+                              (sub.sub_info.upload || 0) +
+                                (sub.sub_info.download || 0)
+                            )}{" "}
+                            / {formatBytes(sub.sub_info.total)}
+                          </span>
+                        </>
+                      )}
+                      {(sub.schedule_count || 0) > 0 && (
+                        <>
+                          <span aria-hidden="true" className="opacity-45">
+                            ·
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              navigateTo(
+                                `schedules?sub=${encodeURIComponent(sub.id)}`
+                              )
+                            }
+                            className="font-medium text-[var(--brand-ink)] hover:underline"
+                          >
+                            {t("{0} 个巡检", sub.schedule_count || 0)}
+                          </button>
+                        </>
                       )}
                       {sub.last_run_at && (
-                        <span>
-                          {t("上次测速")} {formatRelativeTime(sub.last_run_at)}
-                        </span>
+                        <>
+                          <span aria-hidden="true" className="opacity-45">
+                            ·
+                          </span>
+                          <span>
+                            {t("上次测速")} {formatRelativeTime(sub.last_run_at)}
+                          </span>
+                        </>
                       )}
                     </div>
                   </div>
@@ -1246,47 +1286,14 @@ export function SubscriptionsPage({
                     >
                       {t("载入工作台")}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => openTrendDrawer(sub)}
-                      className="btn-ghost rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--ink-2)] hover:text-[var(--brand-ink)]"
-                    >
-                      {t("趋势")}
-                    </button>
-                    {sub.can_edit && sub.source_kind === "url" && (
-                      <button
-                        type="button"
-                        disabled={Boolean(refreshingId)}
-                        onClick={() => void handleRefreshInfo(sub)}
-                        aria-label={t("刷新流量")}
-                        className="btn-ghost inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--brand-ink)]"
-                      >
-                        <RefreshCw
-                          className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`}
-                        />
-                      </button>
-                    )}
-                    {sub.can_edit && (
-                      <button
-                        type="button"
-                        onClick={() => void openEditModal(sub)}
-                        aria-label={t("编辑订阅")}
-                        className="btn-ghost inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--ink)]"
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                    {sub.can_edit && (
-                      <button
-                        type="button"
-                        disabled={deletingId === sub.id}
-                        onClick={() => void handleDelete(sub)}
-                        aria-label={t("删除订阅")}
-                        className="btn-ghost inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--bad)]"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    )}
+                    <DropdownMenu
+                      ariaLabel={t("更多操作")}
+                      align="right"
+                      minWidth={172}
+                      items={buildSubMenuItems(sub)}
+                      triggerClassName="btn-ghost inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--ink)]"
+                      trigger={<MoreHorizontal className="h-4 w-4" />}
+                    />
                   </div>
                 </div>
               );
@@ -1461,7 +1468,7 @@ export function SubscriptionsPage({
 
           {/* Optional Default Execution Preferences */}
           {catalog && (
-            <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-3.5">
+            <div className="space-y-3 border-t border-[var(--line)] pt-4">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
                 <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--brand)]" />
                 <span>{t("一键开测默认配置（可选）")}</span>

@@ -127,8 +127,8 @@ export function TaskShareModal({
       subtitle={taskTitle}
       size="md"
     >
-      <div className="space-y-4">
-        <div className="flex items-start gap-2.5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 p-3 text-xs text-[var(--ink-2)]">
+      <div className="divide-y divide-[var(--line)]">
+        <div className="flex items-start gap-2.5 pb-3.5 text-xs text-[var(--ink-2)]">
           <Shield className="mt-0.5 h-4 w-4 shrink-0 text-[var(--brand)]" />
           <p className="leading-relaxed">
             {t(
@@ -138,7 +138,7 @@ export function TaskShareModal({
         </div>
 
         {/* Create Share Controls */}
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3 py-3.5">
           <div className="space-y-1">
             <div className="text-xs font-semibold text-[var(--ink)]">
               {t("链接有效期")}
@@ -170,17 +170,21 @@ export function TaskShareModal({
           </button>
         </div>
 
-        {error && <AlertBanner tone="bad">{error}</AlertBanner>}
+        {error && (
+          <div className="py-3">
+            <AlertBanner tone="bad">{error}</AlertBanner>
+          </div>
+        )}
 
         {manualLink && (
-          <label className="block space-y-2 text-xs text-[var(--ink)]">
+          <label className="block space-y-2 py-3 text-xs text-[var(--ink)]">
             <span>{t("自动复制失败，请手动复制现有链接。")}</span>
             <input className="field-input" readOnly value={manualLink} onFocus={e => e.target.select()} />
           </label>
         )}
 
         {/* Existing Shares List */}
-        <div className="space-y-2">
+        <div className="space-y-2 pt-3.5">
           <div className="flex items-center justify-between text-xs font-semibold text-[var(--ink-2)]">
             <span>{t("已创建的分享链接")}</span>
             <span className="font-normal text-[var(--muted)] tabular-nums">
@@ -194,11 +198,11 @@ export function TaskShareModal({
               {t("正在加载…")}
             </div>
           ) : shares.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-[var(--line-strong)] py-6 text-center text-xs text-[var(--muted)]">
+            <div className="rounded-lg border border-dashed border-[var(--line)] py-6 text-center text-xs text-[var(--muted)]">
               {t("尚未创建任何分享链接。")}
             </div>
           ) : (
-            <div className="max-h-64 space-y-2 overflow-y-auto pr-0.5">
+            <div className="max-h-64 divide-y divide-[var(--line)] overflow-y-auto pr-0.5">
               {shares.map((s) => {
                 const fullUrl = buildShareUrl(s);
                 const statusText = s.revoked_at
@@ -214,7 +218,7 @@ export function TaskShareModal({
                 return (
                   <div
                     key={s.id}
-                    className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-3 text-xs"
+                    className="py-2.5 text-xs first:pt-1 last:pb-1"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-2">

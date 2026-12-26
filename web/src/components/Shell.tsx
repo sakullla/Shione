@@ -1,32 +1,30 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Activity,
   ArrowLeft,
   ArrowUpRight,
   CalendarClock,
-  ChevronRight,
+  ChevronsUpDown,
   Globe,
   History,
   Layers,
-  LayoutDashboard,
   LogOut,
   Menu,
   Moon,
+  MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
-  Plug,
   Search,
-  Server,
   SlidersHorizontal,
   Sun,
-  Target,
   User,
   Users,
   WifiOff,
   X,
   Zap,
 } from "lucide-react";
-import { Badge, Drawer, Select, useOverlayLayer } from "@/components/ui";
+import { Badge, Drawer, DropdownMenu, Select, useOverlayLayer } from "@/components/ui";
 import { CommandPalette } from "@/components/CommandPalette";
 import { t } from "@/i18n";
 import { useApp } from "@/context/AppContext";
@@ -37,7 +35,6 @@ import {
 } from "@/lib/format";
 import {
   navigateTo,
-  type AdminModule,
   type ParsedRoute,
   type PrimaryPage,
 } from "@/lib/router";
@@ -110,10 +107,72 @@ export function Shell({
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [activePopoverOpen, setActivePopoverOpen] = useState(false);
+  const [activePopoverPos, setActivePopoverPos] = useState<{
+    left: number;
+    top?: number;
+    bottom?: number;
+    width: number;
+  } | null>(null);
   const activePopoverRef = useRef<HTMLDivElement | null>(null);
   const activePopoverTriggerRef = useRef<HTMLButtonElement | null>(null);
   const activePopoverSkipFocusRef = useRef(false);
   const isMac = useMemo(detectMacPlatform, []);
+
+  const updateActivePopoverPosition = useCallback(() => {
+    const trigger = activePopoverTriggerRef.current;
+    if (!trigger || !trigger.isConnected) return;
+    const rect = trigger.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (rect.width === 0 && rect.height === 0) return;
+
+    const edgePad = 12;
+    const width = Math.min(340, Math.max(240, vw - edgePad * 2));
+    const isSidebarTrigger =
+      trigger.getAttribute("data-active-tasks-trigger") === "sidebar";
+
+    if (isSidebarTrigger && vw >= 768) {
+      const left = Math.max(
+        edgePad,
+        Math.min(rect.right + 10, vw - width - edgePad)
+      );
+      const bottom = Math.max(edgePad, Math.min(vh - rect.bottom, vh - 160));
+      setActivePopoverPos({ left, bottom, width });
+    } else {
+      const left = Math.max(
+        edgePad,
+        Math.min(rect.right - width, vw - width - edgePad)
+      );
+      const top = Math.max(edgePad, rect.bottom + 8);
+      setActivePopoverPos({ left, top, width });
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!activePopoverOpen || activeTasks.length === 0) {
+      setActivePopoverPos(null);
+      return;
+    }
+    updateActivePopoverPosition();
+    const raf = window.requestAnimationFrame(updateActivePopoverPosition);
+    return () => window.cancelAnimationFrame(raf);
+  }, [activePopoverOpen, activeTasks.length, sidebarCollapsed, updateActivePopoverPosition]);
+
+  useEffect(() => {
+    if (!activePopoverOpen || activeTasks.length === 0) return;
+    const onResize = () => updateActivePopoverPosition();
+    const onScroll = (e: Event) => {
+      const target = e.target as Node | null;
+      if (target && activePopoverRef.current?.contains(target)) return;
+      updateActivePopoverPosition();
+    };
+    window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [activePopoverOpen, activeTasks.length, updateActivePopoverPosition]);
 
   const toggleSidebar = () => {
     setSidebarCollapsed((prev) => {
@@ -238,54 +297,18 @@ export function Shell({
     icon: <SlidersHorizontal aria-hidden="true" className="h-4 w-4 shrink-0" />,
   };
 
-  const adminSubItems: {
-    id: AdminModule;
-    href: string;
-    label: string;
-    icon: React.ReactNode;
-  }[] = [
-    {
-      id: "overview",
-      href: "#admin/overview",
-      label: t("总览"),
-      icon: <LayoutDashboard aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />,
-    },
-    {
-      id: "backends",
-      href: "#admin/backends",
-      label: t("测速后端"),
-      icon: <Server aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />,
-    },
-    {
-      id: "testing",
-      href: "#admin/testing",
-      label: t("检测能力"),
-      icon: <Target aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />,
-    },
-    {
-      id: "integrations",
-      href: "#admin/integrations",
-      label: t("集成与接入"),
-      icon: <Plug aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />,
-    },
-    {
-      id: "members",
-      href: "#admin/members",
-      label: t("成员与系统"),
-      icon: <Users aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />,
-    },
-  ];
-
-  // Mobile dock stays within 5 items so 320px viewports never overflow or crowd
-  const mobileDockItems = showAdmin
+  // Mobile dock stays at 5 balanced slots: keep Schedules visible for admins too,
+  // using a "More" slot to open the navigation drawer for Account & Admin.
+  const mobileDockLinks = showAdmin
     ? [
         dailyNavItems[0], // 测速
         dailyNavItems[1], // 订阅库
         dailyNavItems[2], // 记录
-        dailyNavItems[4], // 账号
-        adminNavItem,     // 管理
+        dailyNavItems[3], // 定时巡检
       ]
     : dailyNavItems;
+  const mobileMoreActive =
+    showAdmin && (route.page === "account" || route.page === "admin");
 
   // Sync Telegram Mini App BackButton
   useEffect(() => {
@@ -364,34 +387,9 @@ export function Shell({
     return Math.round(sum / activeTasks.length);
   }, [activeTasks]);
 
-  const contextHeading = useMemo(() => {
-    if (isAdminMode) {
-      return activeGroup ? t("群空间管理") : t("管理控制台");
-    }
-    switch (route.page) {
-      case "test":
-        return t("测速工作台");
-      case "subscriptions":
-        return t("订阅库");
-      case "schedules":
-        return t("定时巡检");
-      case "history":
-        if (route.rawPage === "task") return t("检测报告");
-        if (route.rawPage === "compare") return t("任务对比");
-        return t("历史与趋势");
-      case "account":
-        return t("账号与偏好");
-      default:
-        return t("测速工作台");
-    }
-  }, [isAdminMode, activeGroup, route.page, route.rawPage]);
-
-  const adminModuleLabel = useMemo(() => {
-    if (!isAdminMode || activeGroup) return "";
-    return (
-      adminSubItems.find((item) => item.id === route.adminModule)?.label || ""
-    );
-  }, [isAdminMode, activeGroup, route.adminModule, lang]);
+  const accountDisplayName =
+    account?.name?.trim() || account?.username?.trim() || t("账号");
+  const accountInitial = accountDisplayName.slice(0, 1).toUpperCase();
 
   const mainMaxWidth =
     isAdminMode ||
@@ -421,7 +419,7 @@ export function Shell({
       >
         {/* Brand + Collapse Toggle */}
         <div
-          className={`flex h-[52px] shrink-0 items-center border-b border-[var(--line)] ${
+          className={`flex h-12 shrink-0 items-center border-b border-[var(--line)] ${
             sidebarCollapsed ? "justify-center px-2" : "justify-between px-3.5"
           }`}
         >
@@ -578,45 +576,13 @@ export function Shell({
                   {adminNavItem.label}
                 </span>
               </a>
-
-              {/* Quick admin sub-module links when expanded & managing instance */}
-              {!sidebarCollapsed && !activeGroup && isAdminMode && (
-                <div className="mt-1 ml-3.5 space-y-0.5 border-l border-[var(--line)] pl-2.5">
-                  {adminSubItems.map((sub) => {
-                    const subActive = route.adminModule === sub.id;
-                    return (
-                      <a
-                        key={sub.id}
-                        href={sub.href}
-                        aria-current={subActive ? "page" : undefined}
-                        className={`flex items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
-                          subActive
-                            ? "bg-[var(--surface-2)] font-semibold text-[var(--ink)]"
-                            : "text-[var(--muted)] hover:bg-[var(--surface-2)]/70 hover:text-[var(--ink)]"
-                        }`}
-                      >
-                        <span
-                          className={
-                            subActive
-                              ? "text-[var(--brand-ink)]"
-                              : "text-[var(--muted)]"
-                          }
-                        >
-                          {sub.icon}
-                        </span>
-                        <span className="truncate">{sub.label}</span>
-                      </a>
-                    );
-                  })}
-                </div>
-              )}
             </div>
           )}
         </nav>
 
-        {/* Sidebar Footer: Global Active Tasks Live Indicator */}
-        {activeTasks.length > 0 && (
-          <div className="shrink-0 border-t border-[var(--line)] p-2.5">
+        {/* Sidebar Footer: Active Tasks Indicator + Account Menu */}
+        <div className="shrink-0 space-y-2 border-t border-[var(--line)] p-2.5">
+          {activeTasks.length > 0 && (
             <button
               type="button"
               data-active-tasks-trigger="sidebar"
@@ -633,9 +599,9 @@ export function Shell({
                   ? t("{0} 个任务进行中 ({1}%)", activeTasks.length, aggregateActiveProgress)
                   : undefined
               }
-              className={`w-full rounded-xl border border-[var(--brand-line)] bg-[var(--brand-soft)] text-left transition-colors hover:bg-[var(--brand-soft)]/85 ${
+              className={`w-full rounded-lg bg-[var(--brand-soft)] text-left transition-colors hover:bg-[var(--brand-soft)]/85 ${
                 sidebarCollapsed
-                  ? "flex h-10 items-center justify-center p-0"
+                  ? "flex h-9 items-center justify-center p-0"
                   : "p-2.5"
               }`}
             >
@@ -643,7 +609,7 @@ export function Shell({
                 <div className="relative flex items-center justify-center">
                   <span
                     aria-hidden="true"
-                    className="status-pulse h-2.5 w-2.5 rounded-full bg-[var(--brand)] text-[var(--brand)]"
+                    className="status-pulse h-2 w-2 rounded-full bg-[var(--brand)] text-[var(--brand)]"
                   />
                   <span className="ml-1.5 text-xs font-semibold tabular-nums text-[var(--brand-ink)]">
                     {activeTasks.length}
@@ -677,15 +643,91 @@ export function Shell({
                 </div>
               )}
             </button>
-          </div>
-        )}
+          )}
+
+          <DropdownMenu
+            align="left"
+            minWidth={210}
+            ariaLabel={accountDisplayName}
+            triggerClassName={`flex w-full items-center rounded-lg text-left transition-colors hover:bg-[var(--surface-2)] ${
+              sidebarCollapsed
+                ? "h-9 justify-center p-0"
+                : "gap-2.5 px-2 py-1.5"
+            }`}
+            trigger={
+              sidebarCollapsed ? (
+                <span
+                  title={accountDisplayName}
+                  className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--surface-2)] text-xs font-semibold text-[var(--ink-2)]"
+                >
+                  {accountInitial}
+                </span>
+              ) : (
+                <>
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--surface-2)] text-xs font-semibold text-[var(--ink-2)]">
+                    {accountInitial}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-xs font-medium text-[var(--ink)]">
+                      {accountDisplayName}
+                    </span>
+                    {account?.username && account.username !== accountDisplayName && (
+                      <span className="block truncate text-[11px] text-[var(--muted)]">
+                        @{account.username}
+                      </span>
+                    )}
+                  </span>
+                  <ChevronsUpDown
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]"
+                  />
+                </>
+              )
+            }
+            items={[
+              {
+                id: "sidebar-account",
+                label: t("账号设置"),
+                icon: <User className="h-3.5 w-3.5" />,
+                href: "#account",
+              },
+              {
+                id: "sidebar-theme",
+                label: theme === "dark" ? t("切换到浅色") : t("切换到深色"),
+                icon:
+                  theme === "dark" ? (
+                    <Sun className="h-3.5 w-3.5" />
+                  ) : (
+                    <Moon className="h-3.5 w-3.5" />
+                  ),
+                onSelect: toggleTheme,
+              },
+              {
+                id: "sidebar-lang",
+                label: lang === "en" ? t("切换为简体中文") : t("切换为英文"),
+                icon: <Globe className="h-3.5 w-3.5" />,
+                onSelect: toggleLang,
+              },
+              {
+                id: "sidebar-logout",
+                label: t("退出登录"),
+                icon: <LogOut className="h-3.5 w-3.5" />,
+                tone: "danger",
+                dividerBefore: true,
+                onSelect: () => {
+                  void logout();
+                },
+              },
+            ]}
+          />
+        </div>
       </aside>
 
-      {/* Right Shell Column: Compact Top Context Bar + Content Canvas */}
+      {/* Right Shell Column: Slim Quiet Top Utility Bar + Content Canvas */}
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="nav-glass sticky top-0 z-30 border-b border-[var(--line)]">
-          <div className="mx-auto flex h-[52px] w-full max-w-[1440px] items-center justify-between gap-1.5 px-3 sm:gap-3 sm:px-6">
-            {/* Header Left: Mobile Menu + Brand / Desktop Page Context & Admin Return */}
+          <div className="mx-auto flex h-12 w-full max-w-[1440px] items-center justify-between gap-2 px-3 sm:px-6">
+            {/* Header Left: Mobile Menu + Brand / Admin Return */}
             <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
@@ -705,71 +747,42 @@ export function Shell({
                 <img
                   src="/assets/mark.svg"
                   alt=""
-                  width={22}
-                  height={22}
-                  className="h-5.5 w-5.5 shrink-0 rounded-md"
+                  width={20}
+                  height={20}
+                  className="h-5 w-5 shrink-0 rounded-md"
                 />
-                <span
-                  className={`text-sm font-semibold tracking-tight text-[var(--ink)] ${
-                    isAdminMode ? "hidden" : "hidden min-[400px]:inline"
-                  }`}
-                >
-                  Shione
-                </span>
+                {!activeGroupObj && !isAdminMode && (
+                  <span className="hidden text-sm font-semibold tracking-tight text-[var(--ink)] min-[380px]:inline">
+                    Shione
+                  </span>
+                )}
               </a>
 
-              {/* Admin Return to Test Link (always accessible in Admin mode for desktop & browser.cjs) */}
-              {isAdminMode ? (
-                <div className="flex min-w-0 items-center gap-2">
-                  <a
-                    href="#home"
-                    title={t("返回测速")}
-                    className="btn-ghost inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--ink-2)] hover:text-[var(--ink)]"
-                  >
-                    <ArrowLeft aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-                    <span className="max-sm:sr-only">{t("返回测速")}</span>
-                  </a>
-                  <span
-                    aria-hidden="true"
-                    className="hidden h-4 w-px bg-[var(--line-strong)] md:block"
-                  />
-                  <div className="hidden min-w-0 items-center gap-1.5 text-sm md:flex">
-                    <span className="truncate font-semibold tracking-tight text-[var(--ink)]">
-                      {contextHeading}
-                    </span>
-                    {adminModuleLabel && (
-                      <>
-                        <ChevronRight
-                          aria-hidden="true"
-                          className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]"
-                        />
-                        <span className="truncate text-xs font-medium text-[var(--muted)]">
-                          {adminModuleLabel}
-                        </span>
-                      </>
-                    )}
-                    {activeGroupObj && (
-                      <Badge tone="brand" className="ml-1 max-w-[160px] truncate">
-                        {activeGroupObj.name}
-                      </Badge>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <div className="hidden min-w-0 items-center gap-2 md:flex">
-                  <span className="truncate text-sm font-semibold tracking-tight text-[var(--ink)]">
-                    {contextHeading}
-                  </span>
-                  {activeGroupObj && (
-                    <Badge tone="brand" className="max-w-[160px] truncate">
-                      {activeGroupObj.name}
-                    </Badge>
-                  )}
-                </div>
+              {/* Compact active workspace chip on mobile when inside a group */}
+              {activeGroupObj && !isAdminMode && (
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(true)}
+                  className="max-w-[116px] truncate rounded-md bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--brand-ink)] md:hidden"
+                >
+                  {activeGroupObj.name}
+                </button>
+              )}
+
+              {/* Admin Return to Test Link (always accessible in Admin mode) */}
+              {isAdminMode && (
+                <a
+                  href="#home"
+                  title={t("返回测速")}
+                  className="btn-ghost inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--ink-2)] hover:text-[var(--ink)]"
+                >
+                  <ArrowLeft aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                  <span className="max-sm:sr-only">{t("返回测速")}</span>
+                </a>
               )}
             </div>
 
-            {/* Header Right: Active Tasks (Mobile) + Workspace Switcher (Mobile/Collapsed) + Command Palette + Utilities */}
+            {/* Header Right: Minimal Utility Controls */}
             <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
               {/* Mobile Active Tasks Capsule */}
               {activeTasks.length > 0 && (
@@ -784,26 +797,22 @@ export function Shell({
                     activePopoverSkipFocusRef.current = false;
                     setActivePopoverOpen((prev) => !prev);
                   }}
-                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--brand-line)] bg-[var(--brand-soft)] px-2 text-xs font-semibold tabular-nums text-[var(--brand-ink)] transition-colors hover:bg-[var(--brand-soft)]/80 md:hidden"
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--brand-soft)] px-2 text-xs font-semibold tabular-nums text-[var(--brand-ink)] transition-colors hover:bg-[var(--brand-soft)]/80 md:hidden"
                 >
                   <span
                     aria-hidden="true"
                     className="status-pulse h-2 w-2 rounded-full bg-[var(--brand)] text-[var(--brand)]"
                   />
                   <span>{activeTasks.length}</span>
-                  <span className="hidden min-[420px]:inline text-[11px] opacity-85">
+                  <span className="hidden text-[11px] opacity-85 min-[420px]:inline">
                     {aggregateActiveProgress}%
                   </span>
                 </button>
               )}
 
-              {/* Workspace Switcher on mobile or when desktop sidebar is collapsed */}
-              {groups.length > 0 && (
-                <div
-                  className={`mr-0.5 min-w-0 ${
-                    sidebarCollapsed ? "block" : "md:hidden"
-                  }`}
-                >
+              {/* Workspace Switcher on desktop only when sidebar is collapsed */}
+              {groups.length > 0 && sidebarCollapsed && (
+                <div className="mr-0.5 hidden min-w-0 md:block">
                   <Select
                     ariaLabel={t("资源空间")}
                     value={activeGroup}
@@ -811,7 +820,7 @@ export function Shell({
                     options={workspaceOptions}
                     align="right"
                     minMenuWidth={212}
-                    className={`min-w-[64px] max-w-[96px] rounded-lg px-2 py-1 text-xs font-medium min-[380px]:max-w-[132px] min-[440px]:max-w-[164px] sm:max-w-[118px] md:max-w-[188px] ${
+                    className={`max-w-[180px] rounded-lg px-2.5 py-1 text-xs font-medium ${
                       activeGroup
                         ? "border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
                         : "border-[var(--line)] bg-[var(--surface-2)]/70"
@@ -825,7 +834,7 @@ export function Shell({
                 onClick={() => setPaletteOpen(true)}
                 title={paletteTooltip}
                 aria-label={t("命令面板")}
-                className="inline-flex h-8 shrink-0 items-center justify-center gap-2 rounded-lg border border-transparent text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)] active:bg-[var(--surface-3)] max-sm:w-8 sm:border-[var(--line-strong)] sm:bg-[var(--surface)] sm:px-2.5 sm:shadow-[var(--shadow-xs)] sm:hover:border-[var(--brand-line)] sm:hover:bg-[var(--surface)]"
+                className="inline-flex h-8 shrink-0 items-center justify-center gap-2 rounded-lg border border-transparent text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)] active:bg-[var(--surface-3)] max-sm:w-8 sm:border-[var(--line)] sm:bg-[var(--surface)]/80 sm:px-2.5 sm:hover:border-[var(--line-strong)] sm:hover:bg-[var(--surface)]"
               >
                 <Search aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
                 <span className="hidden text-xs font-normal text-[var(--muted)] lg:inline">
@@ -859,16 +868,6 @@ export function Shell({
                   <Moon aria-hidden="true" className="h-4 w-4" />
                 )}
               </button>
-
-              <button
-                type="button"
-                onClick={logout}
-                title={t("退出登录")}
-                aria-label={t("退出登录")}
-                className="btn-ghost hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--bad)] sm:inline-flex"
-              >
-                <LogOut aria-hidden="true" className="h-4 w-4" />
-              </button>
             </div>
           </div>
         </header>
@@ -894,93 +893,107 @@ export function Shell({
         </main>
       </div>
 
-      {/* Active Tasks Quick-View Popover */}
-      {activePopoverOpen && activeTasks.length > 0 && (
-        <div
-          ref={activePopoverRef}
-          role="dialog"
-          aria-label={t("活跃任务速览")}
-          tabIndex={-1}
-          className={`panel-elevated diag-popover fixed z-50 w-[min(340px,calc(100vw-1.5rem))] overflow-hidden rounded-xl focus:outline-none ${
-            sidebarCollapsed
-              ? "right-3 top-[58px] md:bottom-4 md:left-[76px] md:right-auto md:top-auto"
-              : "right-3 top-[58px] md:bottom-4 md:left-[248px] md:right-auto md:top-auto"
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2 border-b border-[var(--line)] px-3.5 py-2.5">
-            <div className="flex items-center gap-2">
-              <Activity className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
-              <span className="text-xs font-semibold text-[var(--ink)]">
-                {t("进行中的任务")}
-              </span>
-              <Badge tone="brand" dot pulse>
-                {activeTasks.length}
-              </Badge>
+      {/* Portaled Active Tasks Quick-View Popover */}
+      {activePopoverOpen &&
+        activeTasks.length > 0 &&
+        activePopoverPos &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={activePopoverRef}
+            role="dialog"
+            aria-label={t("活跃任务速览")}
+            tabIndex={-1}
+            style={{
+              position: "fixed",
+              left: `${activePopoverPos.left}px`,
+              top:
+                activePopoverPos.top !== undefined
+                  ? `${activePopoverPos.top}px`
+                  : undefined,
+              bottom:
+                activePopoverPos.bottom !== undefined
+                  ? `${activePopoverPos.bottom}px`
+                  : undefined,
+              width: `${activePopoverPos.width}px`,
+            }}
+            className="panel-elevated diag-popover z-[90] overflow-hidden rounded-xl focus:outline-none"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--line)] px-3.5 py-2.5">
+              <div className="flex items-center gap-2">
+                <Activity className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
+                <span className="text-xs font-semibold text-[var(--ink)]">
+                  {t("进行中的任务")}
+                </span>
+                <Badge tone="brand" dot pulse>
+                  {activeTasks.length}
+                </Badge>
+              </div>
+              <button
+                type="button"
+                aria-label={t("关闭窗口")}
+                onClick={() => {
+                  activePopoverSkipFocusRef.current = false;
+                  setActivePopoverOpen(false);
+                }}
+                className="rounded-md p-1 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
-            <button
-              type="button"
-              aria-label={t("关闭窗口")}
-              onClick={() => {
-                activePopoverSkipFocusRef.current = false;
-                setActivePopoverOpen(false);
-              }}
-              className="rounded-md p-1 text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          <div className="max-h-72 divide-y divide-[var(--line)] overflow-y-auto">
-            {activeTasks.map((task) => {
-              const pct = taskPercent(task);
-              const nodesTotal = task.progress?.nodes_total || 0;
-              const nodesDone = task.progress?.nodes_done || 0;
-              return (
-                <button
-                  key={task.task_id}
-                  type="button"
-                  onClick={() => {
-                    activePopoverSkipFocusRef.current = true;
-                    setActivePopoverOpen(false);
-                    navigateTo(`task/${encodeURIComponent(task.task_id)}`);
-                  }}
-                  className="flex w-full flex-col gap-1.5 px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--surface-2)]/70"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="min-w-0 truncate text-xs font-semibold text-[var(--ink)]">
-                      {taskDisplayTitle(task)}
-                    </span>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <Badge tone={statusTone(task.state)}>
-                        {statusLabel(task.state)}
-                      </Badge>
-                      <ArrowUpRight className="h-3.5 w-3.5 text-[var(--muted)]" />
+            <div className="max-h-72 divide-y divide-[var(--line)] overflow-y-auto">
+              {activeTasks.map((task) => {
+                const pct = taskPercent(task);
+                const nodesTotal = task.progress?.nodes_total || 0;
+                const nodesDone = task.progress?.nodes_done || 0;
+                return (
+                  <button
+                    key={task.task_id}
+                    type="button"
+                    onClick={() => {
+                      activePopoverSkipFocusRef.current = true;
+                      setActivePopoverOpen(false);
+                      navigateTo(`task/${encodeURIComponent(task.task_id)}`);
+                    }}
+                    className="flex w-full flex-col gap-1.5 px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--surface-2)]/70"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="min-w-0 truncate text-xs font-semibold text-[var(--ink)]">
+                        {taskDisplayTitle(task)}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Badge tone={statusTone(task.state)}>
+                          {statusLabel(task.state)}
+                        </Badge>
+                        <ArrowUpRight className="h-3.5 w-3.5 text-[var(--muted)]" />
+                      </div>
                     </div>
-                  </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
-                    <div
-                      className="tide-progress-bar h-full rounded-full"
-                      style={{ width: `${Math.max(4, pct)}%` }}
-                    />
-                  </div>
-                  <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-[var(--muted)]">
-                    <span>
-                      {nodesTotal > 0
-                        ? t("节点 {0}/{1}", nodesDone, nodesTotal)
-                        : task.queue_position
-                          ? t("排队第 {0} 位", task.queue_position)
-                          : t("准备中")}
-                    </span>
-                    <span>
-                      {pct}% ·{" "}
-                      {formatElapsed(task.progress?.started_at || task.created_at)}
-                    </span>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
+                      <div
+                        className="tide-progress-bar h-full rounded-full"
+                        style={{ width: `${Math.max(4, pct)}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-[var(--muted)]">
+                      <span>
+                        {nodesTotal > 0
+                          ? t("节点 {0}/{1}", nodesDone, nodesTotal)
+                          : task.queue_position
+                            ? t("排队第 {0} 位", task.queue_position)
+                            : t("准备中")}
+                      </span>
+                      <span>
+                        {pct}% ·{" "}
+                        {formatElapsed(task.progress?.started_at || task.created_at)}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>,
+          document.body
+        )}
 
       {/* Mobile Navigation Drawer for full module access */}
       <Drawer
@@ -1111,7 +1124,7 @@ export function Shell({
         aria-label={t("移动导航")}
         className="safe-bottom fixed inset-x-0 bottom-0 z-40 flex border-t border-[var(--line)] bg-[var(--surface)]/95 px-1.5 backdrop-blur-md md:hidden"
       >
-        {mobileDockItems.map((item) => {
+        {mobileDockLinks.map((item) => {
           const active = route.page === item.id;
           return (
             <a
@@ -1135,6 +1148,29 @@ export function Shell({
             </a>
           );
         })}
+        {showAdmin && (
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            aria-expanded={mobileMenuOpen}
+            className={`relative flex min-h-[54px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)] ${
+              mobileMoreActive
+                ? "font-semibold text-[var(--brand-ink)]"
+                : "text-[var(--muted)]"
+            }`}
+          >
+            <span
+              className={`flex h-6 w-9 items-center justify-center rounded-full transition-colors ${
+                mobileMoreActive
+                  ? "bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                  : ""
+              }`}
+            >
+              <MoreHorizontal aria-hidden="true" className="h-4 w-4 shrink-0" />
+            </span>
+            <span className="max-w-full truncate px-0.5">{t("更多")}</span>
+          </button>
+        )}
       </nav>
 
       {/* Global Command Palette (⌘K / Ctrl+K) */}

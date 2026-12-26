@@ -2147,7 +2147,7 @@ function InviteSession({
             </div>
 
             {inputSummary.isHTTPURL && (
-              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/45 px-3 py-2 text-xs">
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--surface-2)]/45 px-3 py-2 text-xs">
                 <span className="text-[var(--ink-2)]">
                   {t("检测到 HTTP(S) 链接，解析方式：")}
                 </span>
@@ -2452,7 +2452,7 @@ function InviteSession({
                             className={`group flex min-w-0 items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors ${
                               active
                                 ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                                : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--ink)] active:bg-[var(--surface-2)]"
+                                : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:text-[var(--ink)] active:bg-[var(--surface-2)]"
                             }`}
                           >
                             <span className="flex min-w-0 items-center gap-1.5">
@@ -2486,7 +2486,7 @@ function InviteSession({
                   )}
 
                 {showStandardPresets && customItemsOpen && offeredItems.length > 0 && (
-                  <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/30 p-3">
+                  <div className="space-y-3 border-t border-[var(--line)] pt-3">
                     <SearchInput
                       size="sm"
                       value={itemSearch}
@@ -2588,7 +2588,7 @@ function InviteSession({
                 )}
 
                 {showBandwidthThreads && (
-                  <div className="space-y-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 px-3 py-2.5 text-xs">
+                  <div className="space-y-2 border-t border-[var(--line)] pt-3 text-xs">
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                       {hasDownloadItem && (
                         <div className="space-y-1.5">
@@ -2998,8 +2998,8 @@ function InviteSession({
               </div>
             }
           >
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 px-2.5 py-2.5">
+            <div className="grid grid-cols-3 divide-x divide-[var(--line)] text-center">
+              <div className="px-2 py-1.5">
                 <div className="text-[11px] text-[var(--muted)]">
                   {t("识别条数")}
                 </div>
@@ -3007,7 +3007,7 @@ function InviteSession({
                   {preview.recognized}
                 </div>
               </div>
-              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 px-2.5 py-2.5">
+              <div className="px-2 py-1.5">
                 <div className="text-[11px] text-[var(--muted)]">
                   {t("有效节点")}
                 </div>
@@ -3015,7 +3015,7 @@ function InviteSession({
                   {preview.valid}
                 </div>
               </div>
-              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 px-2.5 py-2.5">
+              <div className="px-2 py-1.5">
                 <div className="text-[11px] text-[var(--muted)]">
                   {t("待测命中")}
                 </div>
@@ -3028,7 +3028,7 @@ function InviteSession({
             {preview.estimate &&
               (preview.estimate.download_bytes > 0 ||
                 preview.estimate.upload_bytes > 0) && (
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3 py-2 text-xs text-[var(--ink-2)]">
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] pt-2.5 text-xs text-[var(--ink-2)]">
                   <span className="inline-flex items-center gap-1.5">
                     <Server className="h-3.5 w-3.5 text-[var(--muted)]" />
                     {t("预估单次流量消耗")}
@@ -3059,17 +3059,17 @@ function InviteSession({
                 <div className="mb-2 text-[11px] font-medium text-[var(--muted)]">
                   {t("待测节点预览")}
                 </div>
-                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
                   {preview.nodes.slice(0, 12).map((n) => (
                     <span
                       key={n.instance_id}
                       title={n.name}
-                      className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/45 px-2.5 py-1.5 text-xs"
+                      className="flex min-w-0 items-center justify-between gap-2 rounded-md bg-[var(--surface-2)]/45 px-2.5 py-1.5 text-xs"
                     >
                       <span className="min-w-0 flex-1 truncate font-medium text-[var(--ink)]">
                         <FlagText text={n.name} size="xs" />
                       </span>
-                      <span className="shrink-0 rounded bg-[var(--surface)]/80 px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--muted)]">
+                      <span className="shrink-0 font-mono text-[10px] uppercase text-[var(--muted)]">
                         {n.protocol}
                       </span>
                     </span>

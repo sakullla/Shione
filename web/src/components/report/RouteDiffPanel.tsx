@@ -218,10 +218,10 @@ function HopSideCell({
         return (
           <div
             key={`${hop.hop}-${idx}`}
-            className={`rounded-xl border px-3 py-2 text-xs ${
+            className={`rounded-lg border px-3 py-2 text-xs ${
               noReply
-                ? "border-[var(--line)] bg-[var(--surface-2)]/35 text-[var(--muted)]"
-                : "border-[var(--diag-border)] bg-[var(--diag-surface)]"
+                ? "border-[var(--line)] bg-[var(--surface-2)]/30 text-[var(--muted)]"
+                : "border-[var(--line)] bg-[var(--surface)]"
             }`}
           >
             <div className="flex items-start justify-between gap-2">
@@ -464,10 +464,10 @@ function SegmentDiffSection({
   return (
     <div className="diag-card overflow-hidden rounded-xl">
       {/* Segment Header & Condition Verification */}
-      <div className="border-b border-[var(--line)] bg-[var(--diag-surface-subtle)]/70 px-4 py-3.5 sm:px-5">
+      <div className="border-b border-[var(--line)] bg-[var(--surface-2)]/40 px-4 py-3.5 sm:px-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex h-7 w-7 items-center justify-center rounded-xl bg-[var(--brand-soft)] text-[var(--brand)]">
+            <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--brand-soft)] text-[var(--brand)]">
               <Route className="h-4 w-4" />
             </span>
             <h4 className="text-sm font-semibold text-[var(--ink)]">{sideTitle}</h4>
@@ -476,7 +476,7 @@ function SegmentDiffSection({
               {t("同条件可比")}
             </Badge>
             {left && (
-              <span className="rounded-lg border border-[var(--line)] bg-[var(--diag-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--ink-2)]">
+              <span className="rounded-md bg-[var(--surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--ink-2)]">
                 {segmentProtoLabel(left)}
               </span>
             )}
@@ -489,7 +489,7 @@ function SegmentDiffSection({
 
           <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
             {left && right && (
-              <span className="rounded-lg bg-[var(--surface-2)]/80 px-2 py-0.5 text-[var(--muted)]">
+              <span className="rounded-md bg-[var(--surface)]/80 px-2 py-0.5 text-[var(--muted)]">
                 A {num(left.rounds)}/{num(left.requested_rounds)} {t("轮")} · B{" "}
                 {num(right.rounds)}/{num(right.requested_rounds)} {t("轮")}
               </span>
@@ -511,9 +511,9 @@ function SegmentDiffSection({
           </div>
         </div>
 
-        {/* Summary Strip: Endpoint Status, RTT Change, Hop Diff Breakdown */}
-        <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-          <div className="rounded-xl border border-[var(--line)] bg-[var(--diag-surface)] px-3.5 py-2.5">
+        {/* Summary Strip: Hairline-divided Endpoint Status, RTT Change, Hop Diff Breakdown */}
+        <div className="mt-3 grid grid-cols-1 divide-y divide-[var(--line)] border-t border-[var(--line)] pt-2.5 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+          <div className="py-1.5 sm:px-3 first:sm:pl-0 last:sm:pr-0">
             <div className="text-[11px] font-medium text-[var(--muted)]">
               {t("终点状态变化")}
             </div>
@@ -530,7 +530,7 @@ function SegmentDiffSection({
             </div>
           </div>
 
-          <div className="rounded-xl border border-[var(--line)] bg-[var(--diag-surface)] px-3.5 py-2.5 tabular-nums">
+          <div className="py-1.5 tabular-nums sm:px-3 first:sm:pl-0 last:sm:pr-0">
             <div className="text-[11px] font-medium text-[var(--muted)]">
               {bothTrace ? t("终点 RTT 变化") : t("终点平均 RTT 变化")}
             </div>
@@ -558,7 +558,7 @@ function SegmentDiffSection({
               )}
           </div>
 
-          <div className="rounded-xl border border-[var(--line)] bg-[var(--diag-surface)] px-3.5 py-2.5 tabular-nums">
+          <div className="py-1.5 tabular-nums sm:px-3 first:sm:pl-0 last:sm:pr-0">
             <div className="text-[11px] font-medium text-[var(--muted)]">
               {t("逐跳变化汇总")} ({t("共 {0} 跳", diff.totalHops)})
             </div>
@@ -580,8 +580,8 @@ function SegmentDiffSection({
         </div>
 
         {/* Router identity semantic boundary disclaimer */}
-        <div className="mt-3 flex items-start gap-2 rounded-xl border border-[var(--line)] bg-[var(--diag-surface)]/75 px-3 py-2 text-[11.5px] text-[var(--muted)]">
-          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--brand)]" />
+        <div className="mt-2.5 flex items-center gap-1.5 border-t border-[var(--line)] pt-2 text-[11.5px] text-[var(--muted)]">
+          <Info className="h-3.5 w-3.5 shrink-0 text-[var(--brand)]" />
           <span>{t("仅对照同一跳号的观测值，不能据此判断路由器身份。")}</span>
         </div>
       </div>
@@ -637,7 +637,7 @@ function SegmentDiffSection({
                   <div className="grid grid-cols-1 gap-2.5 md:grid-cols-[84px_minmax(0,1fr)_132px_minmax(0,1fr)] md:items-start md:gap-3">
                     {/* Hop index & status */}
                     <div className="flex flex-wrap items-center gap-2 md:flex-col md:items-start md:gap-1.5 md:pt-1">
-                      <span className="inline-flex h-6 min-w-[2.25rem] items-center justify-center rounded-lg border border-[var(--line-strong)] bg-[var(--diag-surface)] px-2 font-mono text-xs font-bold text-[var(--ink)] tabular-nums">
+                      <span className="inline-flex h-6 min-w-[2.25rem] items-center justify-center rounded-md border border-[var(--line)] bg-[var(--surface)] px-2 font-mono text-xs font-bold text-[var(--ink)] tabular-nums">
                         #{row.hop}
                       </span>
                       {rowStatusBadge(row)}
@@ -661,7 +661,7 @@ function SegmentDiffSection({
                     </div>
 
                     {/* Delta Center Column */}
-                    <div className="flex flex-wrap items-center justify-start gap-1.5 rounded-xl border border-[var(--line)] bg-[var(--diag-surface)]/80 px-2.5 py-2 text-[11px] tabular-nums md:flex-col md:justify-center md:text-center">
+                    <div className="flex flex-wrap items-center justify-start gap-1.5 rounded-lg bg-[var(--surface-2)]/45 px-2.5 py-2 text-[11px] tabular-nums md:flex-col md:justify-center md:text-center">
                       {row.status === "added" ? (
                         <span className="font-semibold text-[var(--ok)]">
                           {t("B 新增此跳")}
@@ -849,7 +849,7 @@ export function RouteDiffPanel({
               className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
                 onlyChangedHops
                   ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                  : "border-[var(--line-strong)] bg-[var(--diag-surface)] text-[var(--ink-2)] hover:text-[var(--ink)]"
+                  : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
               }`}
             >
               <Filter className="h-3.5 w-3.5" />

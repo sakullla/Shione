@@ -1,28 +1,44 @@
-import React from "react";
+import React, { useState } from "react";
 import {
   ArrowRight,
-  BellRing,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CircleAlert,
-  Clock,
   Database,
   Globe,
-  Layers,
-  PauseCircle,
   Radio,
   Server,
-  Shield,
 } from "lucide-react";
 import { t } from "@/i18n";
-import { formatDateTime, retentionLabel } from "@/lib/format";
+import { retentionLabel } from "@/lib/format";
 import { navigateTo } from "@/lib/router";
-import { AlertBanner, Badge, Card, MetricStat } from "@/components/ui";
+import { AlertBanner, Card } from "@/components/ui";
 import type {
   AdminBackendDetail,
   NotificationSettingsView,
   SystemSettingsView,
 } from "@/types/api";
+
+function StatusDot({ tone }: { tone: "ok" | "warn" | "bad" | "info" | "neutral" }) {
+  const cls =
+    tone === "ok"
+      ? "bg-[var(--ok)]"
+      : tone === "warn"
+        ? "bg-[var(--warn)]"
+        : tone === "bad"
+          ? "bg-[var(--bad)]"
+          : tone === "info"
+            ? "bg-[var(--info)]"
+            : "bg-[var(--muted)]/50";
+  return (
+    <span
+      aria-hidden="true"
+      className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${cls}`}
+    />
+  );
+}
 
 export function AdminOverview({
   settings,
@@ -37,11 +53,11 @@ export function AdminOverview({
   notificationSettingsError?: string;
   onRetryNotifications?: () => Promise<unknown>;
 }) {
+  const [checklistExpanded, setChecklistExpanded] = useState(false);
+
   const onlineCount = backends.filter((b) => b.state === "online").length;
   const offlineCount = backends.length - onlineCount;
   const hiddenCount = backends.filter((b) => b.hidden).length;
-  const onlinePct =
-    backends.length > 0 ? Math.round((onlineCount / backends.length) * 100) : 0;
 
   const targetCount = settings.targets?.length || 0;
   const probeCount = settings.custom_probes?.length || 0;
@@ -67,6 +83,7 @@ export function AdminOverview({
 
   const schedStats = notificationSettings?.stats;
   const schedulesGlobalOn = notificationSettings?.schedules_enabled ?? true;
+  const pausedSchedules = schedStats?.schedules_paused ?? 0;
   const webhookActive = Boolean(
     notificationSettings?.webhook_enabled && notificationSettings?.has_webhook_url
   );
@@ -127,227 +144,225 @@ export function AdminOverview({
   ];
 
   const completedSteps = checklist.filter((c) => c.ok).length;
-  const checklistPct = Math.round((completedSteps / checklist.length) * 100);
+  const allChecksPassed = completedSteps === checklist.length;
+  const showChecklistRows = !allChecksPassed || checklistExpanded;
+
+  const backendTone =
+    backends.length === 0
+      ? "warn"
+      : onlineCount === backends.length
+        ? "ok"
+        : onlineCount > 0
+          ? "info"
+          : "bad";
+
+  const integrationsSummary = [
+    { label: "Telegram", active: tgReady || tgNotifyActive, tone: "ok" as const },
+    { label: "Webhook", active: webhookActive, tone: "ok" as const },
+    {
+      label: "Koipy",
+      active: Boolean(settings.runtime?.compat_running),
+      tone: "ok" as const,
+    },
+    {
+      label: "Sub-Store",
+      active: Boolean(settings.substore?.base_url),
+      tone: "info" as const,
+    },
+  ];
 
   return (
-    <div className="space-y-5">
-      {/* Instance Health Bento KPIs */}
-      <div className="grid grid-cols-2 gap-3.5 xl:grid-cols-4">
-        <MetricStat
-          label={t("测速后端")}
-          value={
-            <span>
-              {onlineCount}
-              <span className="text-sm font-normal text-[var(--muted)]">
-                {" "}
-                / {backends.length}
+    <div className="space-y-4">
+      {/* Unified System Health Summary Strip */}
+      <Card noPadding>
+        <div className="grid grid-cols-1 divide-y divide-[var(--line)] sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4 lg:divide-x">
+          {/* 1. Backends */}
+          <button
+            type="button"
+            onClick={() => navigateTo("admin/backends")}
+            className="group flex flex-col justify-between px-4 py-3.5 text-left transition-colors hover:bg-[var(--surface-2)]/40 sm:border-b sm:border-r lg:border-b-0 lg:border-r-0"
+          >
+            <div className="flex items-center justify-between gap-2 text-xs text-[var(--muted)]">
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <Server className="h-3.5 w-3.5" />
+                {t("测速后端")}
               </span>
-            </span>
-          }
-          icon={<Server className="h-3.5 w-3.5" />}
-          tone={
-            backends.length === 0
-              ? "warn"
-              : onlineCount === backends.length
-                ? "ok"
-                : onlineCount > 0
-                  ? "brand"
-                  : "bad"
-          }
-          progress={onlinePct}
-          hint={
-            hiddenCount > 0
-              ? t("{0} 离线 · {1} 已隐藏", offlineCount, hiddenCount)
-              : t("在线 / 总计")
-          }
-        />
-
-        <MetricStat
-          label={t("检测能力")}
-          value={targetCount + enabledProbeCount}
-          icon={<Globe className="h-3.5 w-3.5" />}
-          tone={hasTargets ? "brand" : "warn"}
-          hint={t(
-            "{0} 基础目标 · {1} 自定义探测",
-            targetCount,
-            probeCount
-          )}
-        />
-
-        <MetricStat
-          label={t("记录留存")}
-          value={storedTasks}
-          icon={<Database className="h-3.5 w-3.5" />}
-          tone={(retention?.days ?? 7) === 0 ? "info" : "neutral"}
-          delta={retentionLabel(retention?.days ?? 7)}
-          hint={
-            ephemeralTasks > 0
-              ? t("内存中临时任务：{0}", ephemeralTasks)
-              : t("已落盘测试记录")
-          }
-        />
-
-        <div className="card-surface flex flex-col justify-between rounded-xl px-4 py-3.5">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--muted)]">
-            <Radio className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" aria-hidden="true" />
-            <span className="truncate">{t("运行集成")}</span>
-          </div>
-          <div className="mt-2.5 flex flex-wrap gap-1.5">
-            <Badge dot tone={settings.runtime?.telegram_running ? "ok" : "neutral"}>
-              Telegram
-            </Badge>
-            <Badge dot tone={webhookActive ? "ok" : "neutral"}>
-              Webhook
-            </Badge>
-            <Badge dot tone={settings.runtime?.compat_running ? "ok" : "neutral"}>
-              Koipy
-            </Badge>
-            <Badge dot tone={settings.substore?.base_url ? "info" : "neutral"}>
-              Sub-Store
-            </Badge>
-          </div>
-          <div className="mt-2.5 flex items-center gap-1 text-[11.5px] text-[var(--muted)] tabular-nums">
-            <Shield className="h-3 w-3 shrink-0" />
-            <span>{t("单次最多 {0} 个后端", settings.task?.max_backends || 1)}</span>
-          </div>
-        </div>
-      </div>
-
-      {/* Subscriptions & Scheduled Inspections Runtime Overview */}
-      {notificationSettings ? (
-        <Card
-          title={
-            <span className="inline-flex items-center gap-2">
-              <CalendarClock className="h-4 w-4 text-[var(--brand)]" />
-              {t("订阅库与定时巡检运行概览")}
-            </span>
-          }
-          subtitle={t(
-            "全实例订阅源数量、周期巡检调度状态、连续失败熔断统计与异常告警通道就绪情况。"
-          )}
-          actions={
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge dot tone={schedulesGlobalOn ? "ok" : "warn"}>
-                {schedulesGlobalOn
-                  ? t("全局巡检调度运行中")
-                  : t("全局巡检已暂停")}
-              </Badge>
-              <button
-                type="button"
-                onClick={() => navigateTo("admin/integrations/notifications")}
-                className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
-              >
-                {t("通知与巡检治理")}
-                <ArrowRight className="h-3.5 w-3.5" />
-              </button>
+              <ArrowRight className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-100" />
             </div>
-          }
-        >
-          <div className="space-y-3.5">
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/45 px-3.5 py-3">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--muted)]">
-                  <Layers className="h-3.5 w-3.5 text-[var(--brand)]" />
-                  <span>{t("已保存订阅源")}</span>
-                </div>
-                <div className="mt-1.5 text-xl font-semibold tracking-tight tabular-nums text-[var(--ink)]">
-                  {schedStats?.subscriptions_total ?? 0}
-                </div>
-                <div className="mt-0.5 text-[11px] text-[var(--muted)]">
-                  {t("个人与群空间合计")}
-                </div>
-              </div>
+            <div className="mt-2 flex items-baseline gap-2 tabular-nums">
+              <StatusDot tone={backendTone} />
+              <span className="text-xl font-semibold tracking-tight text-[var(--ink)]">
+                {onlineCount}
+                <span className="text-sm font-normal text-[var(--muted)]">
+                  {" "}
+                  / {backends.length}
+                </span>
+              </span>
+            </div>
+            <div className="mt-1 truncate text-[11.5px] text-[var(--muted)] tabular-nums">
+              {hiddenCount > 0
+                ? t("{0} 离线 · {1} 已隐藏", offlineCount, hiddenCount)
+                : t("单次最多 {0} 个后端", settings.task?.max_backends || 1)}
+            </div>
+          </button>
 
-              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/45 px-3.5 py-3">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--muted)]">
-                  <CalendarClock className="h-3.5 w-3.5 text-[var(--ok)]" />
-                  <span>{t("运行中巡检计划")}</span>
-                </div>
-                <div className="mt-1.5 text-xl font-semibold tracking-tight tabular-nums text-[var(--ink)]">
-                  {schedStats?.schedules_enabled ?? 0}
-                  <span className="ml-1 text-xs font-normal text-[var(--muted)]">
-                    / {schedStats?.schedules_total ?? 0}
-                  </span>
-                </div>
-                <div className="mt-0.5 text-[11px] tabular-nums text-[var(--muted)]">
-                  {t(
-                    "最小间隔 {0} 分钟",
-                    notificationSettings.min_cron_interval_minutes || 15
-                  )}
-                </div>
-              </div>
+          {/* 2. Testing Capabilities */}
+          <button
+            type="button"
+            onClick={() => navigateTo("admin/testing/targets")}
+            className="group flex flex-col justify-between px-4 py-3.5 text-left transition-colors hover:bg-[var(--surface-2)]/40 sm:border-b lg:border-b-0"
+          >
+            <div className="flex items-center justify-between gap-2 text-xs text-[var(--muted)]">
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <Globe className="h-3.5 w-3.5" />
+                {t("检测能力")}
+              </span>
+              <ArrowRight className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-100" />
+            </div>
+            <div className="mt-2 flex items-baseline gap-2 tabular-nums">
+              <StatusDot tone={hasTargets ? "ok" : "warn"} />
+              <span className="text-xl font-semibold tracking-tight text-[var(--ink)]">
+                {targetCount + enabledProbeCount}
+              </span>
+            </div>
+            <div className="mt-1 truncate text-[11.5px] text-[var(--muted)] tabular-nums">
+              {t("{0} 基础目标 · {1} 自定义探测", targetCount, probeCount)}
+            </div>
+          </button>
 
-              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/45 px-3.5 py-3">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--muted)]">
-                  <PauseCircle
-                    className={`h-3.5 w-3.5 ${
-                      (schedStats?.schedules_paused ?? 0) > 0
-                        ? "text-[var(--warn)]"
-                        : "text-[var(--muted)]"
-                    }`}
-                  />
-                  <span>{t("熔断暂停计划")}</span>
-                </div>
-                <div
-                  className={`mt-1.5 text-xl font-semibold tracking-tight tabular-nums ${
-                    (schedStats?.schedules_paused ?? 0) > 0
-                      ? "text-[var(--warn)]"
-                      : "text-[var(--ink)]"
+          {/* 3. Subscriptions & Schedules */}
+          <button
+            type="button"
+            onClick={() => navigateTo("admin/integrations/notifications")}
+            className="group flex flex-col justify-between px-4 py-3.5 text-left transition-colors hover:bg-[var(--surface-2)]/40 sm:border-r lg:border-r-0"
+          >
+            <div className="flex items-center justify-between gap-2 text-xs text-[var(--muted)]">
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <CalendarClock className="h-3.5 w-3.5" />
+                {t("定时巡检")}
+              </span>
+              <ArrowRight className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-100" />
+            </div>
+            <div className="mt-2 flex items-baseline gap-2 tabular-nums">
+              <StatusDot
+                tone={
+                  !schedulesGlobalOn
+                    ? "warn"
+                    : pausedSchedules > 0
+                      ? "warn"
+                      : "ok"
+                }
+              />
+              <span className="text-xl font-semibold tracking-tight text-[var(--ink)]">
+                {schedStats?.schedules_enabled ?? 0}
+                <span className="text-sm font-normal text-[var(--muted)]">
+                  {" "}
+                  / {schedStats?.schedules_total ?? 0}
+                </span>
+              </span>
+            </div>
+            <div className="mt-1 truncate text-[11.5px] text-[var(--muted)] tabular-nums">
+              {notificationSettings
+                ? `${schedStats?.subscriptions_total ?? 0} ${t("订阅源")}${
+                    pausedSchedules > 0
+                      ? ` · ${pausedSchedules} ${t("熔断暂停计划")}`
+                      : !schedulesGlobalOn
+                        ? ` · ${t("全局巡检已暂停")}`
+                        : ""
+                  }`
+                : t("通知与巡检治理")}
+            </div>
+          </button>
+
+          {/* 4. Integrations */}
+          <button
+            type="button"
+            onClick={() => navigateTo("admin/integrations/telegram")}
+            className="group flex flex-col justify-between px-4 py-3.5 text-left transition-colors hover:bg-[var(--surface-2)]/40"
+          >
+            <div className="flex items-center justify-between gap-2 text-xs text-[var(--muted)]">
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <Radio className="h-3.5 w-3.5" />
+                {t("运行集成")}
+              </span>
+              <ArrowRight className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover:opacity-100" />
+            </div>
+            <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+              {integrationsSummary.map((item) => (
+                <span
+                  key={item.label}
+                  className={`inline-flex items-center gap-1.5 truncate ${
+                    item.active
+                      ? "font-medium text-[var(--ink)]"
+                      : "text-[var(--muted)]"
                   }`}
                 >
-                  {schedStats?.schedules_paused ?? 0}
-                </div>
-                <div className="mt-0.5 text-[11px] tabular-nums text-[var(--muted)]">
-                  {t(
-                    "连续失败 {0} 次自动熔断",
-                    notificationSettings.max_consecutive_failures || 3
-                  )}
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/45 px-3.5 py-3">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--muted)]">
-                  <BellRing className="h-3.5 w-3.5 text-[var(--brand)]" />
-                  <span>{t("异常告警通道")}</span>
-                </div>
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  <Badge dot tone={tgNotifyActive ? "ok" : "neutral"}>
-                    Telegram
-                  </Badge>
-                  <Badge dot tone={webhookActive ? "ok" : "neutral"}>
-                    Webhook
-                  </Badge>
-                </div>
-                <div className="mt-1.5 text-[11px] text-[var(--muted)]">
-                  {tgNotifyActive || webhookActive
-                    ? t("异常告警通道已就绪")
-                    : t("暂未开启外部告警通道")}
-                </div>
-              </div>
+                  <StatusDot tone={item.active ? item.tone : "neutral"} />
+                  <span className="truncate">{item.label}</span>
+                </span>
+              ))}
             </div>
+          </button>
+        </div>
 
-            {(schedStats?.schedules_paused ?? 0) > 0 && (
-              <AlertBanner
-                tone="warn"
-                actions={
-                  <button
-                    type="button"
-                    onClick={() => navigateTo("schedules")}
-                    className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium"
-                  >
-                    {t("查看定时巡检")}
-                  </button>
-                }
-              >
-                {t(
-                  "当前有 {0} 条定时巡检因连续失败或额度耗尽已自动熔断暂停，请检查后端连通性与配额后恢复。",
-                  schedStats?.schedules_paused ?? 0
-                )}
-              </AlertBanner>
-            )}
+        {/* Concise 1-line Retention & Geo DB Status Footer */}
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-[var(--line)] bg-[var(--surface-2)]/25 px-4 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[var(--muted)] tabular-nums">
+            <span className="inline-flex items-center gap-1.5 text-[var(--ink-2)]">
+              <Database className="h-3.5 w-3.5 text-[var(--muted)]" />
+              <span>{t("记录留存")}：</span>
+              <span className="font-medium text-[var(--ink)]">
+                {retentionLabel(retention?.days ?? 7)}
+              </span>
+            </span>
+            <span>·</span>
+            <span>
+              {storedTasks} {t("已落盘记录")}
+              {ephemeralTasks > 0
+                ? ` / ${ephemeralTasks} ${t("内存临时任务")}`
+                : ""}
+            </span>
+            <span>·</span>
+            <span className="inline-flex items-center gap-1.5">
+              <StatusDot tone={geoReady ? "ok" : "warn"} />
+              <span>
+                {t("地区与 ASN 数据库")} {geoLoadedCount}/{geoList.length}
+              </span>
+            </span>
           </div>
-        </Card>
-      ) : notificationSettingsError ? (
+          <button
+            type="button"
+            onClick={() => navigateTo("admin/members/retention")}
+            className="inline-flex items-center gap-1 font-medium text-[var(--brand-ink)] transition-colors hover:underline"
+          >
+            {t("调整策略")}
+            <ArrowRight className="h-3 w-3" />
+          </button>
+        </div>
+      </Card>
+
+      {/* Actionable Warnings Only */}
+      {pausedSchedules > 0 && (
+        <AlertBanner
+          tone="warn"
+          actions={
+            <button
+              type="button"
+              onClick={() => navigateTo("schedules")}
+              className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium"
+            >
+              {t("查看定时巡检")}
+            </button>
+          }
+        >
+          {t(
+            "当前有 {0} 条定时巡检因连续失败或额度耗尽已自动熔断暂停，请检查后端连通性与配额后恢复。",
+            pausedSchedules
+          )}
+        </AlertBanner>
+      )}
+
+      {!notificationSettings && notificationSettingsError && (
         <AlertBanner
           tone="warn"
           title={t("加载通知与巡检配置失败")}
@@ -365,189 +380,99 @@ export function AdminOverview({
         >
           {notificationSettingsError}
         </AlertBanner>
-      ) : null}
+      )}
 
-      {/* Getting Started Checklist */}
-      <Card
-        noPadding
-        title={t("开箱检查清单")}
-        subtitle={t(
-          "已完成 {0}/{1} 项核心准备，缺失项可一键直达配置。",
-          completedSteps,
-          checklist.length
-        )}
-        actions={
-          <div className="flex items-center gap-2.5 text-xs tabular-nums">
-            <div className="h-1.5 w-20 overflow-hidden rounded-full bg-[var(--surface-2)]">
-              <div
-                className="h-full rounded-full transition-[width] duration-300"
-                style={{
-                  width: `${checklistPct}%`,
-                  backgroundColor:
-                    completedSteps === checklist.length
-                      ? "var(--ok)"
-                      : "var(--brand)",
-                }}
-              />
-            </div>
-            <Badge tone={completedSteps === checklist.length ? "ok" : "brand"}>
-              {completedSteps}/{checklist.length}
-            </Badge>
+      {/* Getting Started Checklist — Auto-collapsed when 4/4 pass */}
+      {allChecksPassed && !showChecklistRows ? (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-4 py-2.5 text-xs">
+          <div className="flex min-w-0 items-center gap-2 text-[var(--ink-2)]">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--ok)]" />
+            <span className="truncate font-medium">
+              {t("已完成全部 {0} 项检查", checklist.length)}
+            </span>
           </div>
-        }
-      >
-        <div className="divide-y divide-[var(--line)]">
-          {checklist.map((item) => (
-            <div
-              key={item.id}
-              className="flex flex-col justify-between gap-3 px-4 py-3.5 transition-colors hover:bg-[var(--surface-2)]/30 sm:flex-row sm:items-center sm:px-5"
-            >
-              <div className="flex min-w-0 flex-1 items-start gap-3">
-                <span
-                  className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md ${
-                    item.ok
-                      ? "bg-[var(--ok-soft)] text-[var(--ok)]"
-                      : "bg-[var(--warn-soft)] text-[var(--warn)]"
-                  }`}
-                >
-                  {item.ok ? (
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                  ) : (
-                    <CircleAlert className="h-3.5 w-3.5" />
-                  )}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="text-sm font-medium text-[var(--ink)]">
-                    {item.title}
-                  </div>
-                  <p className="mt-0.5 break-words text-xs leading-relaxed text-[var(--muted)]">
-                    {item.desc}
-                  </p>
-                </div>
-              </div>
-              <div className="flex shrink-0 justify-end">
+          <button
+            type="button"
+            onClick={() => setChecklistExpanded(true)}
+            className="btn-ghost inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+          >
+            {t("展开")}
+            <ChevronDown className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : (
+        <Card
+          noPadding
+          title={t("开箱检查清单")}
+          subtitle={t(
+            "已完成 {0}/{1} 项核心准备，缺失项可一键直达配置。",
+            completedSteps,
+            checklist.length
+          )}
+          actions={
+            <div className="flex items-center gap-2 text-xs tabular-nums">
+              <span
+                className={`font-medium ${
+                  allChecksPassed ? "text-[var(--ok)]" : "text-[var(--muted)]"
+                }`}
+              >
+                {completedSteps}/{checklist.length}
+              </span>
+              {allChecksPassed && (
                 <button
                   type="button"
-                  onClick={() => navigateTo(item.target)}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+                  onClick={() => setChecklistExpanded(false)}
+                  className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
                 >
-                  {item.actionLabel}
-                  <ArrowRight className="h-3.5 w-3.5" />
+                  {t("收起")}
+                  <ChevronUp className="h-3.5 w-3.5" />
                 </button>
-              </div>
+              )}
             </div>
-          ))}
-        </div>
-      </Card>
-
-      {/* Retention Details & Geo DB Status */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        <Card
-          title={t("留存与清理状态")}
-          actions={
-            <button
-              type="button"
-              onClick={() => navigateTo("admin/members/retention")}
-              className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--brand-ink)]"
-            >
-              {t("调整策略")}
-              <ArrowRight className="h-3 w-3" />
-            </button>
           }
         >
-          <dl className="grid grid-cols-2 gap-3 text-xs">
-            <div className="rounded-lg bg-[var(--surface-2)]/45 px-3 py-2.5">
-              <dt className="text-[11px] text-[var(--muted)]">{t("留存周期")}</dt>
-              <dd className="mt-1 font-semibold text-[var(--ink)]">
-                {retentionLabel(retention?.days ?? 7)}
-              </dd>
-            </div>
-            <div className="rounded-lg bg-[var(--surface-2)]/45 px-3 py-2.5">
-              <dt className="text-[11px] text-[var(--muted)]">
-                {t("落盘 / 内存临时")}
-              </dt>
-              <dd className="mt-1 font-semibold tabular-nums text-[var(--ink)]">
-                {storedTasks} / {ephemeralTasks}
-              </dd>
-            </div>
-            <div className="rounded-lg bg-[var(--surface-2)]/45 px-3 py-2.5">
-              <dt className="text-[11px] text-[var(--muted)]">
-                {t("最早落盘记录")}
-              </dt>
-              <dd className="mt-1 truncate tabular-nums text-[var(--ink-2)]">
-                {retention?.oldest_task_at
-                  ? formatDateTime(retention.oldest_task_at)
-                  : "—"}
-              </dd>
-            </div>
-            <div className="rounded-lg bg-[var(--surface-2)]/45 px-3 py-2.5">
-              <dt className="text-[11px] text-[var(--muted)]">
-                {t("最近清理")}
-              </dt>
-              <dd className="mt-1 truncate tabular-nums text-[var(--ink-2)]">
-                {retention?.last_cleanup_at
-                  ? t(
-                      "{0}（清理 {1} 条）",
-                      formatDateTime(retention.last_cleanup_at),
-                      retention.last_purged_count ?? 0
-                    )
-                  : "—"}
-              </dd>
-            </div>
-          </dl>
-        </Card>
-
-        <Card
-          title={t("地理与 ASN 数据库状态")}
-          actions={
-            <Badge dot tone={geoReady ? "ok" : "warn"}>
-              {geoLoadedCount}/{geoList.length}
-            </Badge>
-          }
-        >
-          {geoList.length === 0 ? (
-            <p className="text-xs text-[var(--muted)]">
-              {t("暂无地理数据库状态上报。")}
-            </p>
-          ) : (
-            <div className="divide-y divide-[var(--line)]">
-              {geoList.map((g, i) => (
-                <div
-                  key={`${g.kind}-${i}`}
-                  className="py-2.5 text-xs first:pt-0 last:pb-0"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold uppercase tracking-wide text-[var(--ink)]">
-                      {g.kind}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      {g.updated_at && (
-                        <span className="inline-flex items-center gap-1 text-[11px] tabular-nums text-[var(--muted)]">
-                          <Clock className="h-3 w-3" />
-                          {formatDateTime(g.updated_at)}
-                        </span>
-                      )}
-                      <Badge dot tone={g.source ? "ok" : "warn"}>
-                        {g.source ? t("已加载") : t("未配置")}
-                      </Badge>
-                    </div>
-                  </div>
-                  <div
-                    className={`mt-1 truncate font-mono text-[11px] ${
-                      g.error && !g.source
-                        ? "text-[var(--bad)]"
-                        : "text-[var(--muted)]"
+          <div className="divide-y divide-[var(--line)]">
+            {checklist.map((item) => (
+              <div
+                key={item.id}
+                className="flex flex-col justify-between gap-2.5 px-4 py-3 transition-colors hover:bg-[var(--surface-2)]/30 sm:flex-row sm:items-center sm:px-5"
+              >
+                <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                  <span
+                    className={`mt-0.5 shrink-0 ${
+                      item.ok ? "text-[var(--ok)]" : "text-[var(--warn)]"
                     }`}
-                    title={g.source || g.error || ""}
                   >
-                    {g.source || g.error || "—"}
+                    {item.ok ? (
+                      <CheckCircle2 className="h-4 w-4" />
+                    ) : (
+                      <CircleAlert className="h-4 w-4" />
+                    )}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-medium text-[var(--ink)]">
+                      {item.title}
+                    </div>
+                    <p className="mt-0.5 break-words text-xs leading-relaxed text-[var(--muted)]">
+                      {item.desc}
+                    </p>
                   </div>
                 </div>
-              ))}
-            </div>
-          )}
+                <div className="flex shrink-0 justify-end">
+                  <button
+                    type="button"
+                    onClick={() => navigateTo(item.target)}
+                    className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--ink-2)] hover:text-[var(--ink)]"
+                  >
+                    {item.actionLabel}
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
         </Card>
-      </div>
+      )}
     </div>
   );
 }

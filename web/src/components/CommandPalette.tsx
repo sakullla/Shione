@@ -48,6 +48,7 @@ interface CommandItem {
   group: "navigation" | "subscriptions" | "tasks" | "workspace" | "action";
   label: string;
   description?: string;
+  meta?: string;
   keywords: string;
   icon: React.ReactNode;
   active?: boolean;
@@ -324,6 +325,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
         group: "tasks",
         label: title,
         description: descParts.join(" · "),
+        meta: relTime || undefined,
         keywords: `task report 任务 报告 ${title} ${task.task_id} ${task.report_number || ""} ${task.source_label || ""}`,
         icon: <FileText className="h-4 w-4" />,
         badgeText: statusLabel(task.state),
@@ -492,6 +494,8 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
     itemRefs.current[activeIndex]?.scrollIntoView({ block: "nearest" });
   }, [open, activeIndex]);
 
+  const isSearching = query.trim().length > 0;
+
   if (!open || typeof document === "undefined") return null;
 
   const activeOptionId =
@@ -587,14 +591,14 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
           id={listboxId}
           role="listbox"
           aria-label={t("命令面板")}
-          className="flex-1 overflow-y-auto p-2"
+          className="flex-1 overflow-y-auto p-1.5"
         >
           {sections.length === 0 ? (
             <div className="px-4 py-12 text-center text-xs text-[var(--muted)]">
               {t("未找到匹配的页面、订阅或任务")}
             </div>
           ) : (
-            <div className="space-y-3">
+            <div className="space-y-2">
               {sections.map((section) => (
                 <div
                   key={section.key}
@@ -603,7 +607,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
                 >
                   <div
                     id={`${listboxId}-grp-${section.key}`}
-                    className="px-2.5 pb-1.5 text-xs font-medium text-[var(--muted)]"
+                    className="px-2.5 pb-1 pt-1 text-[11px] font-medium text-[var(--muted)]"
                   >
                     {section.title}
                   </div>
@@ -624,7 +628,9 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
                           tabIndex={-1}
                           onMouseEnter={() => setActiveIndex(index)}
                           onClick={() => execute(item)}
-                          className={`flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                          className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 text-left transition-colors ${
+                            isSearching ? "py-2" : "py-1.5"
+                          } ${
                             isHighlighted
                               ? isDanger
                                 ? "bg-[var(--bad-soft)] text-[var(--bad)]"
@@ -635,7 +641,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
                           }`}
                         >
                           <span
-                            className={`flex h-6 w-6 shrink-0 items-center justify-center transition-colors ${
+                            className={`flex h-5 w-5 shrink-0 items-center justify-center transition-colors ${
                               isHighlighted
                                 ? isDanger
                                   ? "text-[var(--bad)]"
@@ -646,22 +652,27 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
                             {item.icon}
                           </span>
                           <span className="min-w-0 flex-1">
-                            <span className="block truncate text-sm font-medium">
+                            <span className="block truncate text-[13px] font-medium">
                               {item.label}
                             </span>
-                            {item.description && (
-                              <span className="block truncate text-xs text-[var(--muted)]">
+                            {isSearching && item.description && (
+                              <span className="block truncate text-[11px] text-[var(--muted)]">
                                 {item.description}
                               </span>
                             )}
                           </span>
+                          {!isSearching && item.meta && (
+                            <span className="hidden shrink-0 text-[11px] tabular-nums text-[var(--muted)] sm:inline">
+                              {item.meta}
+                            </span>
+                          )}
                           {item.badgeText && (
                             <Badge tone={item.badgeTone || "neutral"}>
                               {item.badgeText}
                             </Badge>
                           )}
                           {item.active && (
-                            <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[var(--brand-soft)] px-2 py-0.5 text-xs font-medium text-[var(--brand-ink)]">
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[var(--brand-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--brand-ink)]">
                               <Check className="h-3 w-3" />
                               {t("当前")}
                             </span>

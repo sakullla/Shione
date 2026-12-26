@@ -178,11 +178,11 @@ export function AdminPage({
         </AlertBanner>
       )}
 
-      {/* Standalone Admin Workspace: Single-layer Module Rail + Spacious Content Canvas */}
-      <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:gap-6">
-        <aside className="lg:sticky lg:top-[68px] lg:w-56 lg:shrink-0">
-          <div className="mb-3 hidden px-2 lg:block">
-            <h1 className="text-base font-semibold tracking-tight text-[var(--ink)]">
+      {/* Standalone Admin Workspace: Flat Module Rail + Spacious Content Canvas */}
+      <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:gap-7">
+        <aside className="lg:sticky lg:top-[68px] lg:w-52 lg:shrink-0 lg:border-r lg:border-[var(--line)] lg:pr-5">
+          <div className="mb-3 hidden px-2.5 lg:block">
+            <h1 className="text-[15px] font-semibold tracking-tight text-[var(--ink)]">
               {t("管理控制台")}
             </h1>
             <p className="mt-0.5 text-xs text-[var(--muted)]">
@@ -193,7 +193,7 @@ export function AdminPage({
           <nav
             aria-label={t("管理模块")}
             role="tablist"
-            className="card-surface flex items-center gap-1 overflow-x-auto rounded-xl p-1.5 lg:flex-col lg:items-stretch lg:overflow-hidden"
+            className="no-scrollbar flex items-center gap-1 overflow-x-auto border-b border-[var(--line)] pb-2 lg:flex-col lg:items-stretch lg:overflow-visible lg:border-b-0 lg:pb-0"
           >
             {modules.map((m) => {
               const active = module === m.id;
@@ -204,16 +204,16 @@ export function AdminPage({
                   role="tab"
                   aria-selected={active}
                   onClick={() => navigateTo(`admin/${m.id}`)}
-                  className={`group relative inline-flex shrink-0 items-center justify-between gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-medium transition-colors lg:w-full lg:text-sm ${
+                  className={`group relative inline-flex shrink-0 items-center justify-between gap-2 whitespace-nowrap rounded-lg px-2.5 py-2 text-xs font-medium transition-colors lg:w-full lg:text-[13px] ${
                     active
-                      ? "bg-[var(--brand-soft)] font-semibold text-[var(--brand-ink)]"
-                      : "text-[var(--ink-2)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+                      ? "bg-[var(--surface-2)] font-semibold text-[var(--ink)]"
+                      : "text-[var(--ink-2)] hover:bg-[var(--surface-2)]/60 hover:text-[var(--ink)]"
                   }`}
                 >
                   {active && (
                     <span
                       aria-hidden="true"
-                      className="hidden lg:block absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-full bg-[var(--brand)]"
+                      className="hidden lg:block absolute left-0 top-2 bottom-2 w-0.5 rounded-full bg-[var(--brand)]"
                     />
                   )}
                   <span className="inline-flex min-w-0 items-center gap-2.5">
@@ -221,7 +221,7 @@ export function AdminPage({
                       className={
                         active
                           ? "text-[var(--brand)]"
-                          : "text-[var(--muted)] group-hover:text-[var(--ink)]"
+                          : "text-[var(--muted)] group-hover:text-[var(--ink-2)]"
                       }
                     >
                       {m.icon}
@@ -230,14 +230,20 @@ export function AdminPage({
                   </span>
                   {m.badge && (
                     <span
-                      className={`rounded-md px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${
-                        active
-                          ? "bg-[var(--surface)]/90 text-[var(--brand-ink)]"
-                          : m.badgeTone === "ok"
-                            ? "bg-[var(--ok-soft)] text-[var(--ok)]"
-                            : "bg-[var(--surface-2)] text-[var(--muted)]"
+                      className={`inline-flex items-center gap-1 text-[11px] font-medium tabular-nums ${
+                        m.badgeTone === "ok"
+                          ? "text-[var(--ok)]"
+                          : "text-[var(--muted)]"
                       }`}
                     >
+                      <span
+                        aria-hidden="true"
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          m.badgeTone === "ok"
+                            ? "bg-[var(--ok)]"
+                            : "bg-[var(--muted)]"
+                        }`}
+                      />
                       {m.badge}
                     </span>
                   )}

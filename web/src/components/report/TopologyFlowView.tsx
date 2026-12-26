@@ -142,7 +142,7 @@ function EntryFlowRow({
   };
 
   return (
-    <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/30 p-3 sm:p-4">
+    <div className="py-3.5 first:pt-0 last:pb-0">
       {/* Desktop 3-column Entry -> SVG Bézier Ribbons -> Exits */}
       <div
         ref={desktopGridRef}
@@ -548,7 +548,7 @@ export function TopologyFlowView({
           {t("没有匹配的拓扑分流路径")}
         </div>
       ) : (
-        <div className="space-y-3">
+        <div className="divide-y divide-[var(--line)]">
           <PagedList
             key={`${listKey}:${query}`}
             items={filteredEntries}

@@ -1,21 +1,14 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import {
   Activity,
   AlertCircle,
   AlertTriangle,
-  ArrowRight,
-  ArrowRightLeft,
-  ArrowUpRight,
   Check,
   Clock,
   Gauge,
-  Globe,
   Lock,
   Radio,
-  Route,
-  Server,
   X,
-  Zap,
 } from "lucide-react";
 import { t } from "@/i18n";
 import {
@@ -47,7 +40,7 @@ export interface DiagnosticPickerProps {
   readOnly?: boolean;
   /** Optional diff summary shown after HTTP 409 config version conflict */
   configChangedNotice?: string;
-  /** Compact 2-column card grid suitable for drawers and narrow panels */
+  /** Compact layout hint for drawers and narrow panels */
   compact?: boolean;
   /** Inline download/upload bandwidth direction controls for loaded latency mode */
   loadedDirectionControls?: {
@@ -58,72 +51,77 @@ export interface DiagnosticPickerProps {
   hideResetButton?: boolean;
 }
 
-interface ModeCardMeta {
-  mode: Exclude<DiagnosticMode, "">;
-  tag: () => string;
-  desc: () => string;
-  icon: React.ReactNode;
-}
+type RouteDepth = "mtr" | "trace";
+type RouteDirection = "entry" | "exit" | "both";
 
-const ROUTE_MODE_CARDS: readonly ModeCardMeta[] = [
-  {
-    mode: "mtr_entry",
-    tag: () => "MTR",
-    desc: () => t("多轮探测后端至节点入口的逐跳延迟与丢包"),
-    icon: <Route className="h-3.5 w-3.5" />,
-  },
-  {
-    mode: "mtr_exit",
-    tag: () => "MTR",
-    desc: () => t("多轮探测出口探针至预设目标的逐跳表现"),
-    icon: <Globe className="h-3.5 w-3.5" />,
-  },
-  {
-    mode: "mtr_both",
-    tag: () => "MTR",
-    desc: () => t("同时对照入口段与出口段的多轮逐跳路由"),
-    icon: <ArrowRightLeft className="h-3.5 w-3.5" />,
-  },
-  {
-    mode: "trace_entry",
-    tag: () => t("单轮"),
-    desc: () => t("单轮快速快照后端至节点入口的当前路径"),
-    icon: <Zap className="h-3.5 w-3.5" />,
-  },
-  {
-    mode: "trace_exit",
-    tag: () => t("单轮"),
-    desc: () => t("单轮快速快照出口探针至目标的当前路径"),
-    icon: <Zap className="h-3.5 w-3.5" />,
-  },
-  {
-    mode: "trace_both",
-    tag: () => t("单轮"),
-    desc: () => t("单轮快速对照入口与出口两段当前路由"),
-    icon: <Zap className="h-3.5 w-3.5" />,
-  },
+const ROUTE_DIRECTIONS: readonly { id: RouteDirection; label: () => string }[] = [
+  { id: "entry", label: () => t("入口") },
+  { id: "exit", label: () => t("出口") },
+  { id: "both", label: () => t("双向") },
 ];
 
-const APP_MODE_CARDS: readonly ModeCardMeta[] = [
+const APP_MODES: readonly {
+  mode: "stability" | "loaded" | "http_timing";
+  desc: () => string;
+  icon: React.ReactNode;
+}[] = [
   {
     mode: "stability",
-    tag: () => t("握手"),
     desc: () => t("连续握手采样，观测中位数、P95 与相邻抖动"),
     icon: <Activity className="h-3.5 w-3.5" />,
   },
   {
     mode: "loaded",
-    tag: () => t("带载"),
     desc: () => t("对比空闲与下载或上传期间的延迟增量"),
     icon: <Gauge className="h-3.5 w-3.5" />,
   },
   {
     mode: "http_timing",
-    tag: () => "HTTP",
     desc: () => t("拆解 DNS、建连、TLS 与首字节等待耗时"),
     icon: <Clock className="h-3.5 w-3.5" />,
   },
 ];
+
+function parseRouteMode(
+  mode: DiagnosticMode
+): { depth: RouteDepth; dir: RouteDirection } | null {
+  if (mode === "mtr_entry") return { depth: "mtr", dir: "entry" };
+  if (mode === "mtr_exit") return { depth: "mtr", dir: "exit" };
+  if (mode === "mtr_both") return { depth: "mtr", dir: "both" };
+  if (mode === "trace_entry") return { depth: "trace", dir: "entry" };
+  if (mode === "trace_exit") return { depth: "trace", dir: "exit" };
+  if (mode === "trace_both") return { depth: "trace", dir: "both" };
+  return null;
+}
+
+function buildRouteMode(depth: RouteDepth, dir: RouteDirection): DiagnosticMode {
+  return `${depth}_${dir}` as DiagnosticMode;
+}
+
+function activeModeHint(mode: DiagnosticMode): string {
+  switch (mode) {
+    case "mtr_entry":
+      return t("多轮探测后端至节点入口的逐跳延迟与丢包");
+    case "mtr_exit":
+      return t("多轮探测出口探针至预设目标的逐跳表现");
+    case "mtr_both":
+      return t("同时对照入口段与出口段的多轮逐跳路由");
+    case "trace_entry":
+      return t("单轮快速快照后端至节点入口的当前路径");
+    case "trace_exit":
+      return t("单轮快速快照出口探针至目标的当前路径");
+    case "trace_both":
+      return t("单轮快速对照入口与出口两段当前路由");
+    case "stability":
+      return t("连续握手采样，观测中位数、P95 与相邻抖动");
+    case "loaded":
+      return t("按所选方向测速并计入流量，不会自动添加未勾选的带宽测试。");
+    case "http_timing":
+      return t("拆解 DNS、建连、TLS 与首字节等待耗时");
+    default:
+      return "";
+  }
+}
 
 export function DiagnosticPicker({
   backends,
@@ -138,18 +136,31 @@ export function DiagnosticPicker({
   loadedDirectionControls,
   hideResetButton = false,
 }: DiagnosticPickerProps) {
+  const parsedRoute = parseRouteMode(mode);
+  const [routeDepth, setRouteDepth] = useState<RouteDepth>(
+    parsedRoute?.depth || "mtr"
+  );
+
+  useEffect(() => {
+    if (parsedRoute) {
+      setRouteDepth(parsedRoute.depth);
+    }
+  }, [parsedRoute?.depth]);
+
+  const activeDepth: RouteDepth = parsedRoute ? parsedRoute.depth : routeDepth;
+  const activeDir: RouteDirection | null = parsedRoute ? parsedRoute.dir : null;
+
   const error = diagnosticBlock(mode, backends, items, count);
   const sides = routeSides(mode);
   const isTrace = mode.startsWith("trace_");
-  const upgradeMode = isTrace
-    ? (mode.replace("trace_", "mtr_") as DiagnosticMode)
-    : "";
   const bindingReason = (candidate: DiagnosticMode) =>
     diagnosticBlock(candidate, backends, items);
-  const upgradeBlocked = upgradeMode ? bindingReason(upgradeMode) : "";
 
   const visibleBackends = backends.filter(
-    (b) => Boolean(b.diagnostics && !b.diagnostics.unavailable && b.state !== "offline")
+    (b) =>
+      Boolean(
+        b.diagnostics && !b.diagnostics.unavailable && b.state !== "offline"
+      )
   );
   const hasDownload = items.includes("bandwidth.download");
   const hasUpload = items.includes("bandwidth.upload");
@@ -168,156 +179,234 @@ export function DiagnosticPicker({
           !diagnosticBlock("loaded", backends, [...items, "bandwidth.upload"])))
   );
 
-  const cardGridClass = "grid grid-cols-1 gap-2 sm:grid-cols-2";
-
-  function renderModeCard(meta: ModeCardMeta) {
-    const selected = mode === meta.mode;
-    const rawReason = bindingReason(meta.mode);
-    const allowInlineLoadedPick =
-      meta.mode === "loaded" &&
-      !hasDownload &&
-      !hasUpload &&
-      loadedCanPickInline;
-    const reason = allowInlineLoadedPick ? "" : rawReason;
-    const isUnavailable = Boolean(reason);
-    const cardDisabled = Boolean(disabled || (isUnavailable && !selected));
-
-    return (
-      <button
-        key={meta.mode}
-        type="button"
-        aria-pressed={selected}
-        data-diagnostic-mode={meta.mode}
-        data-selected={selected ? "true" : undefined}
-        data-disabled={isUnavailable ? "true" : undefined}
-        disabled={cardDisabled}
-        title={isUnavailable ? reason : meta.desc()}
-        onClick={() => {
-          if (!disabled && !isUnavailable) {
-            onChange(meta.mode);
-          }
-        }}
-        className="diag-mode-card group flex min-w-0 flex-col justify-between gap-1.5 rounded-xl px-3.5 py-2.5 text-left"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <span className="flex min-w-0 items-center gap-1.5">
-            <span
-              className={`shrink-0 ${
-                selected
-                  ? "text-[var(--brand)]"
-                  : isUnavailable
-                    ? "text-[var(--muted)]"
-                    : "text-[var(--ink-2)]"
-              }`}
-            >
-              {meta.icon}
-            </span>
-            <span className="truncate text-xs font-semibold text-[var(--ink)]">
-              {t(diagnosticLabels[meta.mode])}
-            </span>
-          </span>
-          <span className="flex shrink-0 items-center gap-1.5">
-            <span
-              className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-none ${
-                selected
-                  ? "bg-[var(--brand)] text-[var(--brand-on)]"
-                  : "bg-[var(--surface-2)] text-[var(--muted)]"
-              }`}
-            >
-              {meta.tag()}
-            </span>
-            {selected && <Check className="h-3.5 w-3.5 text-[var(--brand)]" />}
-          </span>
-        </div>
-
-        {isUnavailable ? (
-          <div className="flex items-start gap-1.5 text-xs leading-relaxed text-[var(--muted)]">
-            <Lock className="mt-0.5 h-3 w-3 shrink-0 opacity-75" />
-            <span className="min-w-0 break-words">{reason}</span>
-          </div>
-        ) : (
-          <p className="break-words text-xs leading-relaxed text-[var(--muted)]">
-            {meta.desc()}
-          </p>
-        )}
-      </button>
-    );
+  function handleDepthChange(nextDepth: RouteDepth) {
+    if (disabled) return;
+    setRouteDepth(nextDepth);
+    if (activeDir) {
+      const candidate = buildRouteMode(nextDepth, activeDir);
+      if (!bindingReason(candidate)) {
+        onChange(candidate);
+        return;
+      }
+    }
+    if (!parsedRoute) {
+      const firstAvailable = ROUTE_DIRECTIONS.map((d) =>
+        buildRouteMode(nextDepth, d.id)
+      ).find((m) => !bindingReason(m));
+      if (firstAvailable) {
+        onChange(firstAvailable);
+      }
+    }
   }
 
   return (
-    <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-3.5 text-xs leading-relaxed sm:p-4">
-      {/* Header Row */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <Radio className="h-3.5 w-3.5 shrink-0 text-[var(--brand)]" />
-          <span className="text-sm font-semibold text-[var(--ink)]">
-            {readOnly ? t("诊断配置预览") : t("高级网络诊断")}
-          </span>
-          {mode ? (
-            <span className="inline-flex items-center rounded-md bg-[var(--brand-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--brand-ink)]">
-              {t(diagnosticLabels[mode])}
+    <div className="space-y-3 text-xs leading-relaxed">
+      {/* Compact Header (shown when readOnly or reset button is enabled) */}
+      {(readOnly || !hideResetButton) && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <Radio className="h-3.5 w-3.5 shrink-0 text-[var(--brand)]" />
+            <span className="text-sm font-semibold text-[var(--ink)]">
+              {readOnly ? t("诊断配置预览") : t("高级网络诊断")}
             </span>
-          ) : (
-            !readOnly && (
-              <span className="text-xs text-[var(--muted)]">
-                {t("普通测试")}
+            {mode ? (
+              <span className="text-xs font-medium text-[var(--brand-ink)]">
+                · {t(diagnosticLabels[mode])}
               </span>
-            )
+            ) : (
+              !readOnly && (
+                <span className="text-xs text-[var(--muted)]">
+                  · {t("普通测试")}
+                </span>
+              )
+            )}
+          </div>
+
+          {!readOnly && !hideResetButton && mode && (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => onChange("")}
+              className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+            >
+              <X className="h-3.5 w-3.5" />
+              <span>{t("切回普通测试")}</span>
+            </button>
           )}
         </div>
+      )}
 
-        {!readOnly && !hideResetButton && mode && (
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() => onChange("")}
-            className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
-          >
-            <X className="h-3.5 w-3.5" />
-            <span>{t("切回普通测试")}</span>
-          </button>
-        )}
-      </div>
-
-      {/* Mode Selection Groups */}
+      {/* Compact 2-Axis Route Selector + Single-Row App Diagnostics */}
       {!readOnly && (
-        <div className="mt-3.5 space-y-3.5">
+        <div className="space-y-3">
           {!backends.length && (
-            <div className="flex items-center gap-2 rounded-lg border border-[var(--warn-line)] bg-[var(--warn-soft)]/70 px-3 py-2 text-xs text-[var(--ink)]">
+            <div className="flex items-center gap-2 rounded-lg bg-[var(--warn-soft)]/70 px-3 py-2 text-xs text-[var(--ink)]">
               <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--warn)]" />
               <span>{t("请先选择测速后端")}</span>
             </div>
           )}
 
-          {/* Group 1: Path Observation */}
+          {/* Row 1: Path Observation — 2-Axis (Depth × Direction) */}
           <div className="space-y-2">
-            <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
-              <span className="text-xs font-semibold text-[var(--ink-2)]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[var(--muted)]">
                 {t("路径观测")}
               </span>
-              <span className="text-xs text-[var(--muted)]">
-                {t("定位路由绕行、中间跳丢包与出入口链路")}
-              </span>
+
+              {/* Axis 1: Depth (Multi-round MTR vs Single-round Quick Trace) */}
+              <div
+                role="group"
+                aria-label={t("深度")}
+                className="inline-flex items-center rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/60 p-0.5"
+              >
+                {(
+                  [
+                    { id: "mtr", label: t("多轮 MTR") },
+                    { id: "trace", label: t("单轮快查") },
+                  ] as const
+                ).map((opt) => {
+                  const selected = activeDepth === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={disabled}
+                      aria-pressed={selected}
+                      onClick={() => handleDepthChange(opt.id)}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                        selected
+                          ? "bg-[var(--surface)] font-semibold text-[var(--ink)] shadow-[var(--shadow-xs)]"
+                          : "text-[var(--muted)] hover:text-[var(--ink)]"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-            <div className={cardGridClass}>
-              {ROUTE_MODE_CARDS.map(renderModeCard)}
+
+            {/* Axis 2: Direction (Entry / Exit / Both) */}
+            <div
+              role="group"
+              aria-label={t("方向")}
+              className="grid grid-cols-3 gap-1.5"
+            >
+              {ROUTE_DIRECTIONS.map((dir) => {
+                const candidate = buildRouteMode(activeDepth, dir.id);
+                const selected = mode === candidate;
+                const reason = bindingReason(candidate);
+                const unavailable = Boolean(reason);
+                return (
+                  <button
+                    key={dir.id}
+                    type="button"
+                    aria-pressed={selected}
+                    data-diagnostic-mode={candidate}
+                    data-selected={selected ? "true" : undefined}
+                    data-disabled={unavailable ? "true" : undefined}
+                    disabled={Boolean(disabled || (unavailable && !selected))}
+                    title={
+                      unavailable
+                        ? reason
+                        : t(diagnosticLabels[candidate])
+                    }
+                    onClick={() => {
+                      if (!disabled && !unavailable) {
+                        onChange(candidate);
+                      }
+                    }}
+                    className={`inline-flex min-w-0 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors ${
+                      unavailable && !selected
+                        ? "cursor-not-allowed border-transparent bg-[var(--surface-2)]/50 text-[var(--muted)] opacity-55"
+                        : selected
+                          ? "border-[var(--brand)] bg-[var(--brand-soft)] font-semibold text-[var(--brand-ink)]"
+                          : "border-[var(--line)] bg-[var(--surface-2)]/40 text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:bg-[var(--surface)] hover:text-[var(--ink)]"
+                    }`}
+                  >
+                    {unavailable ? (
+                      <Lock className="h-3 w-3 shrink-0 opacity-70" />
+                    ) : selected ? (
+                      <Check className="h-3 w-3 shrink-0 text-[var(--brand)]" />
+                    ) : null}
+                    <span className="truncate">{dir.label()}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          {/* Group 2: Application Observation */}
+          {/* Row 2: Application Observation — Single Compact 3-Column Row */}
           <div className="space-y-2">
-            <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
-              <span className="text-xs font-semibold text-[var(--ink-2)]">
-                {t("应用观测")}
-              </span>
-              <span className="text-xs text-[var(--muted)]">
-                {t("评估经代理延迟抖动、带载膨胀与 HTTP 首字节阶段")}
-              </span>
-            </div>
-            <div className={cardGridClass}>
-              {APP_MODE_CARDS.map(renderModeCard)}
+            <span className="block text-xs font-medium text-[var(--muted)]">
+              {t("应用观测")}
+            </span>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+              {APP_MODES.map((meta) => {
+                const selected = mode === meta.mode;
+                const rawReason = bindingReason(meta.mode);
+                const allowInlineLoadedPick =
+                  meta.mode === "loaded" &&
+                  !hasDownload &&
+                  !hasUpload &&
+                  loadedCanPickInline;
+                const reason = allowInlineLoadedPick ? "" : rawReason;
+                const unavailable = Boolean(reason);
+                return (
+                  <button
+                    key={meta.mode}
+                    type="button"
+                    aria-pressed={selected}
+                    data-diagnostic-mode={meta.mode}
+                    data-selected={selected ? "true" : undefined}
+                    data-disabled={unavailable ? "true" : undefined}
+                    disabled={Boolean(disabled || (unavailable && !selected))}
+                    title={unavailable ? reason : meta.desc()}
+                    onClick={() => {
+                      if (!disabled && !unavailable) {
+                        onChange(meta.mode);
+                      }
+                    }}
+                    className={`inline-flex min-w-0 items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs font-medium transition-colors ${
+                      unavailable && !selected
+                        ? "cursor-not-allowed border-transparent bg-[var(--surface-2)]/50 text-[var(--muted)] opacity-55"
+                        : selected
+                          ? "border-[var(--brand)] bg-[var(--brand-soft)] font-semibold text-[var(--brand-ink)]"
+                          : "border-[var(--line)] bg-[var(--surface-2)]/40 text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:bg-[var(--surface)] hover:text-[var(--ink)]"
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span
+                        className={
+                          selected
+                            ? "text-[var(--brand)]"
+                            : "text-[var(--muted)]"
+                        }
+                      >
+                        {unavailable ? (
+                          <Lock className="h-3 w-3 shrink-0" />
+                        ) : (
+                          meta.icon
+                        )}
+                      </span>
+                      <span className="truncate">
+                        {t(diagnosticLabels[meta.mode])}
+                      </span>
+                    </span>
+                    {selected && (
+                      <Check className="h-3.5 w-3.5 shrink-0 text-[var(--brand)]" />
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
+
+          {mode && (
+            <p className="text-xs text-[var(--muted)]">
+              {activeModeHint(mode)}
+            </p>
+          )}
         </div>
       )}
 
@@ -326,7 +415,7 @@ export function DiagnosticPicker({
         mode === "loaded" &&
         loadedDirectionControls &&
         (loadedDirectionControls.download || loadedDirectionControls.upload) && (
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] pt-2.5 text-xs">
             <span className="font-medium text-[var(--ink-2)]">
               {t("负载方向")}
             </span>
@@ -344,7 +433,7 @@ export function DiagnosticPicker({
                   className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                     loadedDirectionControls.download.checked
                       ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                      : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--ink)]"
+                      : "border-[var(--line)] bg-[var(--surface-2)]/45 text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
                   } ${
                     loadedDirectionControls.download.disabled
                       ? "cursor-not-allowed opacity-50"
@@ -370,7 +459,7 @@ export function DiagnosticPicker({
                   className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                     loadedDirectionControls.upload.checked
                       ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                      : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--ink)]"
+                      : "border-[var(--line)] bg-[var(--surface-2)]/45 text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
                   } ${
                     loadedDirectionControls.upload.disabled
                       ? "cursor-not-allowed opacity-50"
@@ -391,9 +480,9 @@ export function DiagnosticPicker({
       {configChangedNotice && (
         <div
           role="status"
-          className="mt-3 flex items-start gap-2 rounded-xl border border-[var(--warn-line)] bg-[var(--warn-soft)]/70 p-3 text-xs text-[var(--ink)]"
+          className="flex items-start gap-2 rounded-lg bg-[var(--warn-soft)]/70 p-2.5 text-xs text-[var(--ink)]"
         >
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--warn)]" />
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--warn)]" />
           <div className="min-w-0 space-y-0.5">
             <div className="font-semibold text-[var(--warn)]">
               {t("诊断配置已更新，请核对最新条件后重新确认")}
@@ -409,42 +498,16 @@ export function DiagnosticPicker({
       {error && (
         <div
           role="alert"
-          className="mt-3 flex items-start gap-2 rounded-xl border border-[var(--bad-line)] bg-[var(--bad-soft)]/70 p-3 text-xs font-medium text-[var(--bad)]"
+          className="flex items-start gap-2 rounded-lg bg-[var(--bad-soft)]/70 p-2.5 text-xs font-medium text-[var(--bad)]"
         >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span className="min-w-0 break-words">{error}</span>
         </div>
       )}
 
-      {/* Quick Trace -> Multi-round MTR Upgrade Callout */}
-      {isTrace && !readOnly && upgradeMode && (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2.5">
-          <div className="min-w-0 flex-1 text-xs text-[var(--ink-2)]">
-            {t("当前为单轮快速跟踪；如需统计丢包率与多轮延迟区间，可一键切换为多轮 MTR。")}
-          </div>
-          <button
-            type="button"
-            disabled={Boolean(disabled || upgradeBlocked)}
-            onClick={() => onChange(upgradeMode)}
-            className="btn-secondary inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-[var(--brand-ink)]"
-          >
-            <ArrowUpRight className="h-3.5 w-3.5" />
-            <span>{t("切换为多轮 MTR")}</span>
-          </button>
-        </div>
-      )}
-
-      {/* Link & Budget Preview Cards */}
-      {mode && (
-        <div className="mt-3 space-y-2.5">
-          {!readOnly && (
-            <p className="text-xs text-[var(--muted)]">
-              {mode === "loaded"
-                ? t("按所选方向测速并计入流量，不会自动添加未勾选的带宽测试。")
-                : t("本次仅运行所选高级诊断，不运行其余普通测速项。")}
-            </p>
-          )}
-
+      {/* Crisp Inline Backend Scope & Budget Metadata (no decorative diagrams or nested cards) */}
+      {mode && visibleBackends.length > 0 && (
+        <div className="divide-y divide-[var(--line)] border-t border-[var(--line)] pt-2 tabular-nums">
           {visibleBackends.map((b) => {
             const o = b.diagnostics!;
             const rounds = isTrace ? 1 : o.rounds;
@@ -459,24 +522,66 @@ export function DiagnosticPicker({
                 ? count * sides.length * rounds * o.hops
                 : sides.length * rounds * o.hops;
 
+            const pathParts: string[] = [];
+            if (sides.includes("entry")) {
+              pathParts.push(`${t("入口")} ${name} → ${t("授权节点入口")}`);
+            }
+            if (sides.includes("exit")) {
+              pathParts.push(
+                `${t("出口")} ${t("绑定的出口探针")} → ${o.target || t("预设目标")}`
+              );
+            }
+            if (sides.length === 0) {
+              pathParts.push(
+                `${name} → ${t("目标代理节点")}`
+              );
+            }
+
+            const metaParts: string[] = [];
+            if (sides.length > 0) {
+              metaParts.push(protoText);
+              metaParts.push(
+                t("{0} 轮 × {1} 跳 · {2} 秒", rounds, o.hops, o.timeout_seconds)
+              );
+              metaParts.push(
+                count !== undefined
+                  ? t("{0} 个节点 · 最多 {1} 次逐跳观测", count, maxHopProbes)
+                  : t("单节点最多 {0} 次逐跳观测", maxHopProbes)
+              );
+            } else {
+              metaParts.push(
+                mode === "http_timing"
+                  ? t("HTTP 请求 ≤ {0} 次 · 记录首次耗时", budget.samples ?? "—")
+                  : mode === "loaded"
+                    ? t("空闲和各方向握手 ≤ {0} 次", budget.samples ?? "—")
+                    : t("每节点最多 {0} 次握手。", budget.samples ?? "—")
+              );
+              metaParts.push(
+                t(
+                  "单次超时 {0} 秒，每项限时 {1} 秒",
+                  budget.single ?? "—",
+                  budget.timeout ?? "—"
+                )
+              );
+              if (mode === "loaded") {
+                if (hasDownload) {
+                  metaParts.push(t("下载 {0} 秒", budget.download ?? "—"));
+                }
+                if (hasUpload) {
+                  metaParts.push(t("上传 {0} 秒", budget.upload ?? "—"));
+                }
+              }
+            }
+
             return (
-              <div
-                key={b.id}
-                className="space-y-2.5 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-3.5 tabular-nums"
-              >
-                {/* Backend Header */}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <Server className="h-3.5 w-3.5 shrink-0 text-[var(--brand)]" />
-                    <strong className="truncate text-xs font-semibold text-[var(--ink)]">
-                      {name}
-                    </strong>
-                  </div>
+              <div key={b.id} className="space-y-0.5 py-2 first:pt-1 last:pb-0">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <span className="min-w-0 truncate font-medium text-[var(--ink-2)]">
+                    {pathParts.join(" · ")}
+                  </span>
                   <span
-                    className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium ${
-                      overNodeLimit
-                        ? "bg-[var(--bad-soft)] text-[var(--bad)]"
-                        : "bg-[var(--surface-2)] text-[var(--ink-2)]"
+                    className={`shrink-0 text-[11px] font-medium ${
+                      overNodeLimit ? "text-[var(--bad)]" : "text-[var(--muted)]"
                     }`}
                   >
                     {count !== undefined
@@ -484,147 +589,9 @@ export function DiagnosticPicker({
                       : t("最多 {0} 个节点", o.max_nodes)}
                   </span>
                 </div>
-
-                {/* Origin -> Destination Route Diagram */}
-                {sides.length > 0 ? (
-                  <div className="space-y-1.5">
-                    {sides.includes("entry") && (
-                      <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-[var(--surface-2)]/55 px-2.5 py-1.5 text-xs">
-                        <span className="rounded-md bg-[var(--brand-soft)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--brand-ink)]">
-                          {t("入口线路")}
-                        </span>
-                        <span className="break-all font-medium text-[var(--ink)]">
-                          {name}
-                        </span>
-                        <ArrowRight className="h-3 w-3 shrink-0 text-[var(--brand)]" />
-                        <span className="font-medium text-[var(--ink)]">
-                          {t("授权节点入口")}
-                        </span>
-                      </div>
-                    )}
-                    {sides.includes("exit") && (
-                      <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-[var(--surface-2)]/55 px-2.5 py-1.5 text-xs">
-                        <span className="rounded-md bg-[var(--info-soft)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--info)]">
-                          {t("出口线路")}
-                        </span>
-                        <span className="font-medium text-[var(--ink)]">
-                          {t("绑定的出口探针")}
-                        </span>
-                        <ArrowRight className="h-3 w-3 shrink-0 text-[var(--brand)]" />
-                        <span className="break-all font-medium text-[var(--ink)]">
-                          {o.target || t("预设目标")}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-[var(--surface-2)]/55 px-2.5 py-1.5 text-xs">
-                    <span className="rounded-md bg-[var(--brand-soft)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--brand-ink)]">
-                      {t("经代理观测")}
-                    </span>
-                    <span className="break-all font-medium text-[var(--ink)]">
-                      {name}
-                    </span>
-                    <ArrowRight className="h-3 w-3 shrink-0 text-[var(--brand)]" />
-                    <span className="font-medium text-[var(--ink)]">
-                      {t("目标代理节点")}
-                    </span>
-                    <ArrowRight className="h-3 w-3 shrink-0 text-[var(--brand)]" />
-                    <span className="font-medium text-[var(--ink)]">
-                      {mode === "http_timing"
-                        ? t("HTTP 分段观测")
-                        : mode === "loaded"
-                          ? t("空闲与带载延迟")
-                          : t("握手稳定性采样")}
-                    </span>
-                  </div>
-                )}
-
-                {/* Budget & Constraints Strip */}
-                {sides.length > 0 ? (
-                  <div className="grid grid-cols-1 gap-2 border-t border-[var(--line)] pt-2.5 sm:grid-cols-3">
-                    <div>
-                      <div className="text-[11px] text-[var(--muted)]">
-                        {t("协议与地址族")}
-                      </div>
-                      <div className="mt-0.5 font-mono text-xs font-semibold text-[var(--ink)]">
-                        {protoText}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] text-[var(--muted)]">
-                        {t("轮次 × 跳数 × 超时")}
-                      </div>
-                      <div className="mt-0.5 text-xs font-semibold text-[var(--ink)]">
-                        {t("{0} 轮 × {1} 跳 · {2} 秒", rounds, o.hops, o.timeout_seconds)}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] text-[var(--muted)]">
-                        {t("预计观测开销")}
-                      </div>
-                      <div className="mt-0.5 text-xs font-semibold text-[var(--ink)]">
-                        {count !== undefined
-                          ? t("{0} 个节点 · 最多 {1} 次逐跳观测", count, maxHopProbes)
-                          : t("单节点最多 {0} 次逐跳观测", maxHopProbes)}
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 gap-2 border-t border-[var(--line)] pt-2.5 sm:grid-cols-3">
-                    <div>
-                      <div className="text-[11px] text-[var(--muted)]">
-                        {t("采样预算")}
-                      </div>
-                      <div className="mt-0.5 text-xs font-semibold text-[var(--ink)]">
-                        {mode === "http_timing"
-                          ? t("HTTP 请求 ≤ {0} 次 · 记录首次耗时", budget.samples ?? "—")
-                          : mode === "loaded"
-                            ? t("空闲和各方向握手 ≤ {0} 次", budget.samples ?? "—")
-                            : t("每节点最多 {0} 次握手。", budget.samples ?? "—")}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] text-[var(--muted)]">
-                        {t("超时限制")}
-                      </div>
-                      <div className="mt-0.5 text-xs font-semibold text-[var(--ink)]">
-                        {t("单次超时 {0} 秒，每项限时 {1} 秒", budget.single ?? "—", budget.timeout ?? "—")}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] text-[var(--muted)]">
-                        {mode === "loaded" ? t("带宽负载方向") : t("节点上限")}
-                      </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
-                        {mode === "loaded" ? (
-                          hasDownload || hasUpload ? (
-                            <>
-                              {hasDownload && (
-                                <span className="rounded-md bg-[var(--ok-soft)] px-1.5 py-0.5 text-[11px] text-[var(--ok)]">
-                                  {t("下载 {0} 秒", budget.download ?? "—")}
-                                </span>
-                              )}
-                              {hasUpload && (
-                                <span className="rounded-md bg-[var(--info-soft)] px-1.5 py-0.5 text-[11px] text-[var(--info)]">
-                                  {t("上传 {0} 秒", budget.upload ?? "—")}
-                                </span>
-                              )}
-                            </>
-                          ) : (
-                            <span className="text-[var(--bad)]">
-                              {t("请先手动勾选下载或上传")}
-                            </span>
-                          )
-                        ) : count !== undefined ? (
-                          t("已选 {0} / 最多 {1} 个节点", count, o.max_nodes)
-                        ) : (
-                          t("最多 {0} 个节点", o.max_nodes)
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                )}
+                <div className="text-[11px] text-[var(--muted)]">
+                  {metaParts.join(" · ")}
+                </div>
               </div>
             );
           })}

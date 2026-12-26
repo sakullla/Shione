@@ -7,15 +7,12 @@ import {
   ChevronUp,
   Copy,
   Globe,
-  Layers,
   Loader2,
   Play,
   Plus,
   Radio,
   Send,
   Trash2,
-  Wifi,
-  WifiOff,
 } from "lucide-react";
 import { t } from "@/i18n";
 import { useToast } from "@/context/ToastContext";
@@ -57,7 +54,7 @@ function cloneReverseTargetsForEdit(
   }));
 }
 
-type IntegrationTab = "all" | "telegram" | "notifications" | "substore" | "compat";
+type IntegrationTab = "telegram" | "notifications" | "substore" | "compat";
 
 const DEFAULT_NOTIF_SETTINGS: NotificationSettings = {
   schedules_enabled: true,
@@ -120,15 +117,13 @@ export function AdminIntegrations({
   const { toast } = useToast();
 
   const activeTab: IntegrationTab =
-    subTab === "all"
-      ? "all"
-      : subTab === "notifications"
-        ? "notifications"
-        : subTab === "substore"
-          ? "substore"
-          : subTab === "compat"
-            ? "compat"
-            : "telegram";
+    subTab === "notifications"
+      ? "notifications"
+      : subTab === "substore"
+        ? "substore"
+        : subTab === "compat"
+          ? "compat"
+          : "telegram";
 
   // Telegram Bot state
   const [tg, setTg] = useState<TelegramSettings>({
@@ -691,16 +686,15 @@ export function AdminIntegrations({
     }
   }
 
-  const showTelegram = activeTab === "all" || activeTab === "telegram";
-  const showNotifications =
-    activeTab === "all" || activeTab === "notifications";
-  const showSubStore = activeTab === "all" || activeTab === "substore";
-  const showCompat = activeTab === "all" || activeTab === "compat";
+  const showTelegram = activeTab === "telegram";
+  const showNotifications = activeTab === "notifications";
+  const showSubStore = activeTab === "substore";
+  const showCompat = activeTab === "compat";
 
   return (
     <div className="space-y-5">
       {/* Quick Sub-route Segmented Switcher */}
-      <div className="max-w-full overflow-x-auto pb-0.5">
+      <div className="no-scrollbar max-w-full overflow-x-auto pb-0.5">
         <SegmentedControl<IntegrationTab>
           ariaLabel={t("集成模块切换")}
           value={activeTab}
@@ -729,11 +723,6 @@ export function AdminIntegrations({
               value: "compat",
               label: t("Koipy 兼容入口"),
               icon: <Radio className="h-3.5 w-3.5" />,
-            },
-            {
-              value: "all",
-              label: t("全部集成"),
-              icon: <Layers className="h-3.5 w-3.5" />,
             },
           ]}
         />
@@ -810,65 +799,8 @@ export function AdminIntegrations({
             </AlertBanner>
           ) : (
             <form onSubmit={saveNotifications} noValidate className="space-y-5">
-            {effectiveNotifView?.stats && (
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3 py-2 text-xs">
-                  <div className="text-[11px] text-[var(--muted)]">
-                    {t("已保存订阅源")}
-                  </div>
-                  <div className="mt-0.5 text-base font-semibold tabular-nums text-[var(--ink)]">
-                    {effectiveNotifView.stats.subscriptions_total}
-                  </div>
-                </div>
-                <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3 py-2 text-xs">
-                  <div className="text-[11px] text-[var(--muted)]">
-                    {t("运行中巡检计划")}
-                  </div>
-                  <div className="mt-0.5 text-base font-semibold tabular-nums text-[var(--ink)]">
-                    {effectiveNotifView.stats.schedules_enabled} /{" "}
-                    <span className="text-xs font-normal text-[var(--muted)]">
-                      {effectiveNotifView.stats.schedules_total}
-                    </span>
-                  </div>
-                </div>
-                <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3 py-2 text-xs">
-                  <div className="text-[11px] text-[var(--muted)]">
-                    {t("熔断暂停计划")}
-                  </div>
-                  <div
-                    className={`mt-0.5 text-base font-semibold tabular-nums ${
-                      effectiveNotifView.stats.schedules_paused > 0
-                        ? "text-[var(--warn)]"
-                        : "text-[var(--ink)]"
-                    }`}
-                  >
-                    {effectiveNotifView.stats.schedules_paused}
-                  </div>
-                </div>
-                <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3 py-2 text-xs">
-                  <div className="text-[11px] text-[var(--muted)]">
-                    {t("Telegram 通道")}
-                  </div>
-                  <div className="mt-1">
-                    <Badge
-                      dot
-                      tone={
-                        effectiveNotifView.stats.telegram_bot_running
-                          ? "ok"
-                          : "neutral"
-                      }
-                    >
-                      {effectiveNotifView.stats.telegram_bot_running
-                        ? t("Bot 运行中")
-                        : t("Bot 未运行")}
-                    </Badge>
-                  </div>
-                </div>
-              </div>
-            )}
-
             {/* Section 1: Global Schedule Governance */}
-            <div className="space-y-3.5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/25 p-4">
+            <div className="space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
                   <CalendarClock className="h-3.5 w-3.5 text-[var(--brand)]" />
@@ -991,7 +923,10 @@ export function AdminIntegrations({
             </div>
 
             {/* Section 2: Alert Channels & Webhook */}
-            <div className="space-y-4 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-4">
+            <div className="space-y-4 border-t border-[var(--line)] pt-4">
+              <div className="text-xs font-semibold text-[var(--ink)]">
+                {t("异常告警通道")}
+              </div>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <Toggle
                   checked={Boolean(notif.telegram_enabled)}
@@ -1167,7 +1102,10 @@ export function AdminIntegrations({
             </div>
 
             {/* Section 3: Test Notification Sending */}
-            <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/30 p-4">
+            <div className="space-y-3 border-t border-[var(--line)] pt-4">
+              <div className="text-xs font-semibold text-[var(--ink)]">
+                {t("测试连通性")}
+              </div>
               <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
                 <label className="min-w-0 flex-1 space-y-1 text-xs font-medium text-[var(--ink-2)]">
                   <span>{t("测试 Telegram Chat ID（可选）")}</span>
@@ -1371,8 +1309,10 @@ export function AdminIntegrations({
                 />
               </div>
 
-              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("Bot 用户名（不含 @）")}</span>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-[var(--ink-2)]">
+                  {t("Bot 用户名（不含 @）")}
+                </label>
                 <input
                   type="text"
                   value={tg.username || ""}
@@ -1382,9 +1322,11 @@ export function AdminIntegrations({
                   placeholder="ShioneBot"
                   className="field-input"
                 />
-              </label>
-              <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
-                <span>{t("Mini App 短名称（可选）")}</span>
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-[var(--ink-2)]">
+                  {t("Mini App 短名称（可选）")}
+                </label>
                 <input
                   type="text"
                   value={tg.mini_app_name || ""}
@@ -1394,14 +1336,14 @@ export function AdminIntegrations({
                   placeholder="app"
                   className="field-input"
                 />
-              </label>
+              </div>
             </div>
 
-            <div className="overflow-hidden rounded-xl border border-[var(--line)]">
+            <div className="border-t border-[var(--line)] pt-3">
               <button
                 type="button"
                 onClick={() => setTgAdv((v) => !v)}
-                className="flex w-full items-center justify-between px-4 py-3 text-xs font-medium text-[var(--ink-2)] transition-colors hover:bg-[var(--surface-2)]/45"
+                className="flex w-full items-center justify-between py-1 text-xs font-medium text-[var(--ink-2)] transition-colors hover:text-[var(--ink)]"
               >
                 <span>{t("高级选项（自定义 API 地址 / 分页 / 限速）")}</span>
                 {tgAdv ? (
@@ -1411,7 +1353,7 @@ export function AdminIntegrations({
                 )}
               </button>
               {tgAdv && (
-                <div className="space-y-3.5 border-t border-[var(--line)] bg-[var(--surface-2)]/20 p-4">
+                <div className="mt-3 space-y-3.5">
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                       <span>{t("自定义 Bot API URL")}</span>
@@ -1583,11 +1525,11 @@ export function AdminIntegrations({
               </label>
             </div>
 
-            <div className="overflow-hidden rounded-xl border border-[var(--line)]">
+            <div className="border-t border-[var(--line)] pt-3">
               <button
                 type="button"
                 onClick={() => setSubAdv((v) => !v)}
-                className="flex w-full items-center justify-between px-4 py-3 text-xs font-medium text-[var(--ink-2)] transition-colors hover:bg-[var(--surface-2)]/45"
+                className="flex w-full items-center justify-between py-1 text-xs font-medium text-[var(--ink-2)] transition-colors hover:text-[var(--ink)]"
               >
                 <span>{t("高级选项（订阅名 / 超时 / 内容转换）")}</span>
                 {subAdv ? (
@@ -1597,7 +1539,7 @@ export function AdminIntegrations({
                 )}
               </button>
               {subAdv && (
-                <div className="space-y-3.5 border-t border-[var(--line)] bg-[var(--surface-2)]/20 p-4">
+                <div className="mt-3 space-y-3.5">
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                       <span>{t("默认订阅名称")}</span>
@@ -1743,7 +1685,7 @@ export function AdminIntegrations({
 
           {/* Copyable runtime.compat_url */}
           {settings.runtime?.compat_url && (
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 px-3.5 py-2.5 text-xs">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--surface-2)]/55 px-3 py-2 text-xs">
               <div className="flex min-w-0 flex-1 items-center gap-2">
                 <span className="shrink-0 font-medium text-[var(--muted)]">
                   {t("当前监听入口")}:
@@ -1854,11 +1796,11 @@ export function AdminIntegrations({
               </div>
             </div>
 
-            <div className="overflow-hidden rounded-xl border border-[var(--line)]">
+            <div className="border-t border-[var(--line)] pt-3">
               <button
                 type="button"
                 onClick={() => setCompatAdv((v) => !v)}
-                className="flex w-full items-center justify-between px-4 py-3 text-xs font-medium text-[var(--ink-2)] transition-colors hover:bg-[var(--surface-2)]/45"
+                className="flex w-full items-center justify-between py-1 text-xs font-medium text-[var(--ink-2)] transition-colors hover:text-[var(--ink)]"
               >
                 <span>{t("高级选项（Build Token / 绑定后端 / 上传开关）")}</span>
                 {compatAdv ? (
@@ -1868,7 +1810,7 @@ export function AdminIntegrations({
                 )}
               </button>
               {compatAdv && (
-                <div className="space-y-3.5 border-t border-[var(--line)] bg-[var(--surface-2)]/20 p-4">
+                <div className="mt-3 space-y-3.5">
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                     <div className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                       <div className="flex items-center justify-between gap-2">
@@ -2008,54 +1950,48 @@ export function AdminIntegrations({
               </div>
 
               {(compat.reverse_targets || []).length === 0 ? (
-                <div className="rounded-xl border border-dashed border-[var(--line-strong)] bg-[var(--surface-2)]/25 px-4 py-4 text-center text-xs text-[var(--muted)]">
+                <div className="border-t border-[var(--line)] py-4 text-center text-xs text-[var(--muted)]">
                   {t("尚未配置反向回连目标。点击右上角「添加回连目标」可回连上游原版 Koipy。")}
                 </div>
               ) : (
-                <div className="space-y-3">
+                <div className="divide-y divide-[var(--line)] border-t border-[var(--line)]">
                   {(compat.reverse_targets || []).map((target, idx) => {
                     const st = reverseStatusById.get(target.id.trim());
                     const isExpanded =
                       expandedReverseId === target.id || !target.url.trim();
+                    const statusMeta = st
+                      ? [
+                          t("会话 {0}/{1}", st.active_sessions, st.pool_target),
+                          st.control_connected ? t("控制链已连接") : "",
+                          st.last_connected_at
+                            ? `${t("最近连接")} ${formatDateTime(st.last_connected_at)}`
+                            : "",
+                        ].filter(Boolean)
+                      : [];
                     return (
-                      <div
-                        key={idx}
-                        className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/25 p-3.5"
-                      >
+                      <div key={idx} className="py-4 first:pt-3.5 last:pb-0">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                             <span className="font-mono text-xs font-semibold text-[var(--ink)]">
                               {target.id.trim() || `#${idx + 1}`}
                             </span>
-                            <Badge tone={target.enabled ? "brand" : "neutral"}>
-                              {target.enabled ? t("已启用") : t("已停用")}
-                            </Badge>
-                            {st && (
-                              <>
-                                <Badge
-                                  tone={st.connected ? "ok" : "warn"}
-                                  className="tabular-nums"
-                                >
-                                  {st.connected ? (
-                                    <>
-                                      <Wifi className="h-3 w-3" />
-                                      {t(
-                                        "已连接 · {0}/{1} 会话",
-                                        st.active_sessions,
-                                        st.pool_target
-                                      )}
-                                    </>
-                                  ) : (
-                                    <>
-                                      <WifiOff className="h-3 w-3" />
-                                      {t("未连接")}
-                                    </>
-                                  )}
-                                </Badge>
-                                {st.control_connected && (
-                                  <Badge tone="info">{t("控制链已连接")}</Badge>
-                                )}
-                              </>
+                            {!target.enabled ? (
+                              <Badge dot tone="neutral">
+                                {t("已停用")}
+                              </Badge>
+                            ) : st ? (
+                              <Badge dot tone={st.connected ? "ok" : "warn"}>
+                                {st.connected ? t("在线") : t("未连接")}
+                              </Badge>
+                            ) : (
+                              <Badge dot tone="brand">
+                                {t("已启用")}
+                              </Badge>
+                            )}
+                            {statusMeta.length > 0 && (
+                              <span className="text-[11px] tabular-nums text-[var(--muted)]">
+                                {statusMeta.join(" · ")}
+                              </span>
                             )}
                           </div>
                           <div className="flex items-center gap-2">
@@ -2092,19 +2028,10 @@ export function AdminIntegrations({
                           </div>
                         </div>
 
-                        {st && (st.last_connected_at || st.last_error) && (
-                          <div className="mt-2 space-y-1.5 text-[11px]">
-                            {st.last_connected_at && (
-                              <div className="tabular-nums text-[var(--muted)]">
-                                {t("最近连接")}：{formatDateTime(st.last_connected_at)}
-                              </div>
-                            )}
-                            {st.last_error && (
-                              <div className="flex items-start gap-1.5 rounded-xl border border-[var(--bad-line)] bg-[var(--bad-soft)]/50 px-2.5 py-1.5 text-[var(--bad)]">
-                                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                                <span className="break-words">{st.last_error}</span>
-                              </div>
-                            )}
+                        {st?.last_error && (
+                          <div className="mt-1.5 flex items-start gap-1.5 text-[11px] text-[var(--bad)]">
+                            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                            <span className="break-words">{st.last_error}</span>
                           </div>
                         )}
 

@@ -142,8 +142,8 @@ export function AdvancedDrawer({
   const showBandwidthParams = hasDownloadItem || hasUploadItem;
 
   return (
-    <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-4">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-3">
+    <div className="border-t border-[var(--line)] pt-4">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <SegmentedControl<"filter" | "params">
           size="sm"
           ariaLabel={t("高级设置分组")}
@@ -260,7 +260,7 @@ export function AdvancedDrawer({
                     className={`rounded-lg border px-2.5 py-1 font-mono text-xs font-medium uppercase transition-colors ${
                       active
                         ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                        : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--brand-line)] hover:text-[var(--ink)]"
+                        : "border-[var(--line)] bg-[var(--surface-2)]/45 text-[var(--muted)] hover:border-[var(--line-strong)] hover:bg-[var(--surface)] hover:text-[var(--ink)]"
                     }`}
                   >
                     {proto}
@@ -275,10 +275,10 @@ export function AdvancedDrawer({
       {tab === "params" && (
         <div className="space-y-4">
           {showBandwidthParams && (
-            <div className="space-y-3 rounded-xl border border-[var(--brand-line)] bg-[var(--brand-soft)]/30 p-3.5">
+            <div className="space-y-3 border-l-2 border-[var(--brand-line)] pl-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--brand-ink)]">
-                  <Gauge className="h-3.5 w-3.5" />
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
+                  <Gauge className="h-3.5 w-3.5 text-[var(--brand)]" />
                   {t("带宽测速参数")}
                 </div>
                 <span className="text-xs text-[var(--muted)] tabular-nums">
@@ -370,8 +370,8 @@ export function AdvancedDrawer({
                         onClick={() => onChangeDownloadThreads("")}
                         className={`rounded-md border px-2 py-0.5 text-[11px] font-medium tabular-nums transition-colors ${
                           !downloadThreads
-                            ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
-                            : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--ink)]"
+                            ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                            : "border-[var(--line)] bg-[var(--surface-2)]/45 text-[var(--muted)] hover:text-[var(--ink)]"
                         }`}
                       >
                         {t("默认")}
@@ -385,8 +385,8 @@ export function AdvancedDrawer({
                           onClick={() => onChangeDownloadThreads(String(n))}
                           className={`rounded-md border px-2 py-0.5 text-[11px] font-medium tabular-nums transition-colors ${
                             downloadThreads === String(n)
-                              ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
-                              : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--ink)]"
+                              ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                              : "border-[var(--line)] bg-[var(--surface-2)]/45 text-[var(--muted)] hover:text-[var(--ink)]"
                           }`}
                         >
                           {n}T
@@ -425,8 +425,8 @@ export function AdvancedDrawer({
                         onClick={() => onChangeUploadThreads("")}
                         className={`rounded-md border px-2 py-0.5 text-[11px] font-medium tabular-nums transition-colors ${
                           !uploadThreads
-                            ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
-                            : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--ink)]"
+                            ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                            : "border-[var(--line)] bg-[var(--surface-2)]/45 text-[var(--muted)] hover:text-[var(--ink)]"
                         }`}
                       >
                         {t("默认")}
@@ -440,8 +440,8 @@ export function AdvancedDrawer({
                           onClick={() => onChangeUploadThreads(String(n))}
                           className={`rounded-md border px-2 py-0.5 text-[11px] font-medium tabular-nums transition-colors ${
                             uploadThreads === String(n)
-                              ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
-                              : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--ink)]"
+                              ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                              : "border-[var(--line)] bg-[var(--surface-2)]/45 text-[var(--muted)] hover:text-[var(--ink)]"
                           }`}
                         >
                           {n}T
@@ -532,7 +532,7 @@ export function AdvancedDrawer({
           </div>
 
           {selectedBackendsCount >= 2 && onChangeBackendMode && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3.5 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--line)] pt-3.5">
               <div className="space-y-0.5">
                 <div className="text-xs font-semibold text-[var(--ink)]">
                   {t("多后端调度模式")}
@@ -559,7 +559,7 @@ export function AdvancedDrawer({
             </div>
           )}
 
-          <div className="border-t border-[var(--line)] pt-3">
+          <div className="border-t border-[var(--line)] pt-3.5">
             <Toggle
               checked={ephemeral}
               onChange={onChangeEphemeral}

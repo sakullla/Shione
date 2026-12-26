@@ -80,217 +80,211 @@ export function ReportKpiStrip<
       : kpis.peakUploadBurstMbps
     : highestAverage;
 
-  // 5-tile strip uses a 6-col mid grid (3 equal cards on row 1, 2 equal wide cards on row 2)
-  // so sm-md viewports never leave an orphan 3+2 empty slot.
-  const isFiveTile = !routeOnly && kpis.hasServiceItems;
-  const gridCols = routeOnly
-    ? "grid-cols-2"
-    : isFiveTile
-      ? "grid-cols-2 sm:grid-cols-6 lg:grid-cols-5"
-      : "grid-cols-2 sm:grid-cols-4";
-  const topRowSpan = isFiveTile ? "sm:col-span-2 lg:col-span-1" : "";
-  const fourthTileSpan = isFiveTile ? "sm:col-span-3 lg:col-span-1" : "";
-
   return (
-    <section aria-label={t("报告概览")}>
-      <div className="card-surface overflow-hidden rounded-xl">
+    <section
+      aria-label={t("报告概览")}
+      className="border-y border-[var(--line)] py-2.5"
+    >
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 tabular-nums">
         {(scopeLabel || isActive) && (
-          <div className="flex items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--surface-2)]/40 px-4 py-2">
-            <span className="truncate text-xs font-medium text-[var(--ink-2)]">
-              {scopeLabel || t("报告概览")}
-            </span>
+          <div className="flex shrink-0 items-center gap-2 pr-1 sm:border-r sm:border-[var(--line)] sm:pr-4">
+            {scopeLabel && (
+              <span className="max-w-[180px] truncate text-xs font-medium text-[var(--ink-2)]">
+                {scopeLabel}
+              </span>
+            )}
             {isActive && (
-              <span className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-[var(--info-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--info)]">
-                <span className="h-1.5 w-1.5 rounded-full bg-current animate-pulse" aria-hidden="true" />
+              <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-[var(--info)]">
+                <span
+                  className="h-1.5 w-1.5 rounded-full bg-current animate-pulse"
+                  aria-hidden="true"
+                />
                 {t("实时")}
               </span>
             )}
           </div>
         )}
-        <div className={`grid -mb-px -mr-px ${gridCols}`}>
-          {/* 1. Availability Pass Rate */}
-          <div className={`border-b border-r border-[var(--line)] px-4 py-3 ${topRowSpan}`}>
-            <div className="text-xs font-medium text-[var(--muted)]">
-              {routeOnly ? t("观测成功率") : t("可用率")}
-            </div>
-            {pending ? (
-              <div className="skeleton-box mt-2 h-6 w-20 rounded-md" />
-            ) : (
-              <>
-                <div className="mt-1.5 flex items-baseline gap-1.5 tabular-nums">
-                  <span
-                    className="text-xl font-semibold leading-none tracking-tight sm:text-[22px]"
-                    style={{ color: kpis.rate !== null ? rateColor : "var(--ink)" }}
-                  >
-                    {kpis.rate !== null ? `${kpis.rate}%` : "—"}
-                  </span>
-                  <span className="text-xs text-[var(--muted)]">
-                    {kpis.healthy}/{kpis.evaluated}
-                  </span>
-                </div>
-                {kpis.total > 0 && kpis.evaluated < kpis.total && (
-                  <div className="mt-1 text-xs text-[var(--muted)] tabular-nums">
-                    {t("共 {0} 节点", kpis.total)}
-                  </div>
-                )}
-              </>
-            )}
-          </div>
 
-          {/* 2. Healthy / Issue Nodes */}
-          <div className={`border-b border-r border-[var(--line)] px-4 py-3 ${topRowSpan}`}>
-            <div className="text-xs font-medium text-[var(--muted)]">
-              {routeOnly ? t("成功 / 异常观测") : t("正常 / 异常节点")}
-            </div>
-            {pending ? (
-              <div className="skeleton-box mt-2 h-6 w-16 rounded-md" />
-            ) : (
-              <>
-                <div className="mt-1.5 flex items-baseline gap-1 tabular-nums">
-                  <span className="text-xl font-semibold leading-none tracking-tight text-[var(--ok)] sm:text-[22px]">
-                    {kpis.healthy}
-                  </span>
-                  <span className="text-xs text-[var(--muted)]">/</span>
-                  <span
-                    className={`text-xl font-semibold leading-none tracking-tight sm:text-[22px] ${
-                      kpis.issues > 0 ? "text-[var(--bad)]" : "text-[var(--muted)]"
-                    }`}
-                  >
-                    {kpis.issues}
-                  </span>
-                </div>
-                {kpis.total > 0 && (
-                  <div className="mt-1 text-xs text-[var(--muted)] tabular-nums">
-                    {onShowIssues && kpis.issues > 0 ? (
-                      <button
-                        type="button"
-                        onClick={onShowIssues}
-                        className="font-medium text-[var(--brand-ink)] underline-offset-4 hover:underline"
-                      >
-                        {t("查看异常节点")}
-                      </button>
-                    ) : (
-                      <>
-                        {t("节点总数")} {kpis.total}
-                      </>
-                    )}
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-
-          {!routeOnly && (
-            <>
-              {/* 3. Lowest & Average Latency */}
-              <div className={`border-b border-r border-[var(--line)] px-4 py-3 ${topRowSpan}`}>
-                <div className="text-xs font-medium text-[var(--muted)]">
-                  {t("最低延迟")}
-                </div>
-                {pending ? (
-                  <div className="skeleton-box mt-2 h-6 w-16 rounded-md" />
-                ) : (
-                  <>
-                    <div className="mt-1.5 flex items-baseline gap-1 tabular-nums">
-                      <span className="text-xl font-semibold leading-none tracking-tight text-[var(--ink)] sm:text-[22px]">
-                        {kpis.fastestMs !== null ? kpis.fastestMs : "—"}
-                      </span>
-                      {kpis.fastestMs !== null && (
-                        <span className="text-xs text-[var(--muted)]">ms</span>
-                      )}
-                    </div>
-                    {avgLatencyMs !== null && (
-                      <div className="mt-1 text-xs text-[var(--muted)] tabular-nums">
-                        {t("平均延迟")} {avgLatencyMs} ms
-                      </div>
-                    )}
-                  </>
-                )}
-              </div>
-
-              {/* 4. Peak Bandwidth (or Total Nodes fallback) */}
-              <div className={`border-b border-r border-[var(--line)] px-4 py-3 ${fourthTileSpan}`}>
-                <div className="text-xs font-medium text-[var(--muted)]">
-                  {!download && !upload
-                    ? t("节点总数")
-                    : download
-                      ? peak
-                        ? t("峰值下载")
-                        : t("最高下载均速")
-                      : peak
-                        ? t("峰值上传")
-                        : t("最高上传均速")}
-                </div>
-                {pending ? (
-                  <div className="skeleton-box mt-2 h-6 w-20 rounded-md" />
-                ) : (
-                  <>
-                    <div className="mt-1.5 flex flex-wrap items-baseline gap-1 tabular-nums">
-                      <span className="text-xl font-semibold leading-none tracking-tight text-[var(--ink)] sm:text-[22px]">
-                        {download || upload
-                          ? formatSpeedCompactNumber(speed, speedUnit)
-                          : kpis.total}
-                      </span>
-                      {(download || upload) && (
-                        <span className="text-xs text-[var(--muted)]">
-                          {speedUnit}
-                        </span>
-                      )}
-                    </div>
-                    {(peak && hasAverage) || (download && upload) ? (
-                      <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-[var(--muted)] tabular-nums">
-                        {peak && hasAverage && (
-                          <span>
-                            {t("最高均速")}{" "}
-                            {formatSpeedCompactNumber(highestAverage, speedUnit)}{" "}
-                            {speedUnit}
-                          </span>
-                        )}
-                        {download && upload && (
-                          <span>
-                            {kpis.hasUploadPeak
-                              ? t("峰值上传")
-                              : t("最高上传均速")}{" "}
-                            {formatSpeedCompactNumber(
-                              kpis.hasUploadPeak
-                                ? kpis.peakUploadBurstMbps
-                                : kpis.peakUploadMbps,
-                              speedUnit
-                            )}{" "}
-                            {speedUnit}
-                          </span>
-                        )}
-                      </div>
-                    ) : null}
-                  </>
-                )}
-              </div>
-            </>
+        {/* 1. Availability Pass Rate */}
+        <div className="flex items-baseline gap-2">
+          <span className="text-xs text-[var(--muted)]">
+            {routeOnly ? t("观测成功率") : t("可用率")}
+          </span>
+          {pending ? (
+            <span className="skeleton-box inline-block h-4 w-14 rounded align-middle" />
+          ) : (
+            <span className="inline-flex items-baseline gap-1">
+              <span
+                className="text-base font-semibold leading-none tracking-tight"
+                style={{ color: kpis.rate !== null ? rateColor : "var(--ink)" }}
+              >
+                {kpis.rate !== null ? `${kpis.rate}%` : "—"}
+              </span>
+              <span className="text-xs text-[var(--muted)]">
+                ({kpis.healthy}/{kpis.evaluated}
+                {kpis.total > 0 && kpis.evaluated < kpis.total
+                  ? ` · ${kpis.total}`
+                  : ""}
+                )
+              </span>
+            </span>
           )}
+        </div>
 
-          {/* 5. Streaming / AI Unlock Overview */}
-          {kpis.hasServiceItems && (
-            <div
-              className={`col-span-2 border-b border-r border-[var(--line)] px-4 py-3 ${fourthTileSpan}`}
-            >
-              <div className="text-xs font-medium text-[var(--muted)]">
-                {t("解锁命中")}
-              </div>
+        <span
+          aria-hidden="true"
+          className="hidden h-3.5 w-px bg-[var(--line)] sm:inline-block"
+        />
+
+        {/* 2. Healthy / Issue Nodes */}
+        <div className="flex items-baseline gap-2">
+          <span className="text-xs text-[var(--muted)]">
+            {routeOnly ? t("成功 / 异常观测") : t("正常 / 异常")}
+          </span>
+          {pending ? (
+            <span className="skeleton-box inline-block h-4 w-12 rounded align-middle" />
+          ) : (
+            <span className="inline-flex items-baseline gap-1.5">
+              <span className="inline-flex items-baseline gap-0.5 text-base font-semibold leading-none tracking-tight">
+                <span className="text-[var(--ok)]">{kpis.healthy}</span>
+                <span className="text-xs font-normal text-[var(--muted)]">/</span>
+                <span
+                  className={
+                    kpis.issues > 0 ? "text-[var(--bad)]" : "text-[var(--muted)]"
+                  }
+                >
+                  {kpis.issues}
+                </span>
+              </span>
+              {onShowIssues && kpis.issues > 0 && (
+                <button
+                  type="button"
+                  onClick={onShowIssues}
+                  className="text-xs font-medium text-[var(--brand-ink)] underline-offset-4 hover:underline"
+                >
+                  {t("查看异常节点")}
+                </button>
+              )}
+            </span>
+          )}
+        </div>
+
+        {!routeOnly && (
+          <>
+            <span
+              aria-hidden="true"
+              className="hidden h-3.5 w-px bg-[var(--line)] sm:inline-block"
+            />
+
+            {/* 3. Lowest & Average Latency */}
+            <div className="flex items-baseline gap-2">
+              <span className="text-xs text-[var(--muted)]">
+                {t("最低延迟")}
+              </span>
               {pending ? (
-                <div className="skeleton-box mt-2 h-6 w-20 rounded-md" />
+                <span className="skeleton-box inline-block h-4 w-12 rounded align-middle" />
               ) : (
-                <div className="mt-1.5 flex items-baseline gap-1.5 tabular-nums">
-                  <span className="text-xl font-semibold leading-none tracking-tight text-[var(--brand-ink)] sm:text-[22px]">
+                <span className="inline-flex items-baseline gap-1.5">
+                  <span className="text-base font-semibold leading-none tracking-tight text-[var(--ink)]">
+                    {kpis.fastestMs !== null ? kpis.fastestMs : "—"}
+                    {kpis.fastestMs !== null && (
+                      <span className="ml-0.5 text-xs font-normal text-[var(--muted)]">
+                        ms
+                      </span>
+                    )}
+                  </span>
+                  {avgLatencyMs !== null && (
+                    <span className="text-xs text-[var(--muted)]">
+                      {t("平均")} {avgLatencyMs}ms
+                    </span>
+                  )}
+                </span>
+              )}
+            </div>
+
+            <span
+              aria-hidden="true"
+              className="hidden h-3.5 w-px bg-[var(--line)] sm:inline-block"
+            />
+
+            {/* 4. Peak Bandwidth (or Total Nodes fallback) */}
+            <div className="flex items-baseline gap-2">
+              <span className="text-xs text-[var(--muted)]">
+                {!download && !upload
+                  ? t("节点总数")
+                  : download
+                    ? peak
+                      ? t("峰值下载")
+                      : t("最高下载均速")
+                    : peak
+                      ? t("峰值上传")
+                      : t("最高上传均速")}
+              </span>
+              {pending ? (
+                <span className="skeleton-box inline-block h-4 w-16 rounded align-middle" />
+              ) : (
+                <span className="inline-flex flex-wrap items-baseline gap-1.5">
+                  <span className="text-base font-semibold leading-none tracking-tight text-[var(--ink)]">
+                    {download || upload
+                      ? formatSpeedCompactNumber(speed, speedUnit)
+                      : kpis.total}
+                    {(download || upload) && (
+                      <span className="ml-0.5 text-xs font-normal text-[var(--muted)]">
+                        {speedUnit}
+                      </span>
+                    )}
+                  </span>
+                  {peak && hasAverage && (
+                    <span className="text-xs text-[var(--muted)]">
+                      {t("最高均速")}{" "}
+                      {formatSpeedCompactNumber(highestAverage, speedUnit)}{" "}
+                      {speedUnit}
+                    </span>
+                  )}
+                  {download && upload && (
+                    <span className="text-xs text-[var(--muted)]">
+                      ↑{" "}
+                      {formatSpeedCompactNumber(
+                        kpis.hasUploadPeak
+                          ? kpis.peakUploadBurstMbps
+                          : kpis.peakUploadMbps,
+                        speedUnit
+                      )}{" "}
+                      {speedUnit}
+                    </span>
+                  )}
+                </span>
+              )}
+            </div>
+          </>
+        )}
+
+        {/* 5. Streaming / AI Unlock Overview */}
+        {!routeOnly && kpis.hasServiceItems && (
+          <>
+            <span
+              aria-hidden="true"
+              className="hidden h-3.5 w-px bg-[var(--line)] sm:inline-block"
+            />
+            <div className="flex items-baseline gap-2">
+              <span className="text-xs text-[var(--muted)]">
+                {t("解锁命中")}
+              </span>
+              {pending ? (
+                <span className="skeleton-box inline-block h-4 w-14 rounded align-middle" />
+              ) : (
+                <span className="inline-flex items-baseline gap-1">
+                  <span className="text-base font-semibold leading-none tracking-tight text-[var(--brand-ink)]">
                     {kpis.totalUnlocks}
                   </span>
                   <span className="text-xs text-[var(--muted)]">
-                    {t("{0} 节点解锁", kpis.unlockedNodes)}
+                    ({t("{0} 节点解锁", kpis.unlockedNodes)})
                   </span>
-                </div>
+                </span>
               )}
             </div>
-          )}
-        </div>
+          </>
+        )}
       </div>
     </section>
   );

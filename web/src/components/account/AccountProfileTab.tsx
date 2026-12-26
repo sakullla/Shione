@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   Check,
-  CheckCircle2,
   Copy,
   Eye,
   EyeOff,
@@ -11,7 +10,6 @@ import {
   Plus,
   RefreshCw,
   Send,
-  ShieldCheck,
   Trash2,
   Unlink,
 } from "lucide-react";
@@ -296,8 +294,6 @@ export function AccountProfileTab() {
   const pwdDirty = Boolean(currentPwd || newPwd || confirmPwd);
   const pwdMismatch = confirmPwd.length > 0 && newPwd !== confirmPwd;
   const pwdTooShort = newPwd.length > 0 && newPwd.length < 8;
-  const avatarLabel = account?.name || account?.username || t("Telegram 用户");
-  const avatarChar = Array.from(avatarLabel)[0]?.toUpperCase() || "汐";
 
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
@@ -305,9 +301,31 @@ export function AccountProfileTab() {
       <Card
         title={t("基本信息")}
         subtitle={
-          account?.username
-            ? `${t("登录名")}: ${account.username}`
-            : undefined
+          <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 tabular-nums">
+            {account?.username && (
+              <span className="font-mono text-[var(--ink-2)]">
+                @{account.username}
+              </span>
+            )}
+            {account?.username && (
+              <span aria-hidden="true" className="opacity-45">
+                ·
+              </span>
+            )}
+            <span>
+              {account?.role === "admin" ? t("实例管理员") : t("成员")}
+            </span>
+            {account?.telegram_id && (
+              <>
+                <span aria-hidden="true" className="opacity-45">
+                  ·
+                </span>
+                <span className="font-mono text-[var(--ok)]">
+                  TG {account.telegram_id}
+                </span>
+              </>
+            )}
+          </span>
         }
         actions={
           profileDirty ? (
@@ -315,33 +333,6 @@ export function AccountProfileTab() {
           ) : undefined
         }
       >
-        <div className="relative mb-5 flex items-center gap-3.5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 p-3.5">
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--brand)] text-base font-semibold text-[var(--brand-on)]">
-            {avatarChar}
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="truncate text-sm font-semibold text-[var(--ink)]">
-                {avatarLabel}
-              </span>
-              <Badge tone={account?.role === "admin" ? "brand" : "neutral"}>
-                {account?.role === "admin" ? t("实例管理员") : t("成员")}
-              </Badge>
-            </div>
-            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--muted)]">
-              {account?.username && (
-                <span className="font-mono">@{account.username}</span>
-              )}
-              {account?.telegram_id && (
-                <span className="inline-flex items-center gap-1 font-mono text-[var(--ok)] tabular-nums">
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  TG {account.telegram_id}
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
-
         <form onSubmit={saveProfile} noValidate className="space-y-4">
           <label className="block space-y-1.5 text-xs font-medium text-[var(--ink-2)]">
             <span>{t("显示名称")}</span>
@@ -360,7 +351,7 @@ export function AccountProfileTab() {
           {profileError && (
             <p
               role="alert"
-              className="rounded-lg border border-[var(--bad-line)] bg-[var(--bad-soft)] px-3 py-2 text-xs font-medium text-[var(--bad)]"
+              className="text-xs font-medium text-[var(--bad)]"
             >
               {profileError}
             </p>
@@ -411,19 +402,18 @@ export function AccountProfileTab() {
         )}
       >
         {account?.telegram_id ? (
-          <div className="space-y-3">
-            <div className="flex flex-col gap-3 rounded-xl border border-[var(--ok-line)] bg-[var(--ok-soft)]/70 p-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex min-w-0 items-center gap-3">
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--surface)] text-[var(--ok)] shadow-[var(--shadow-xs)]">
-                  <CheckCircle2 className="h-4 w-4" />
-                </span>
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold text-[var(--ink)]">
-                    {t("已绑定 Telegram")}
-                  </div>
-                  <div className="mt-0.5 break-all font-mono text-xs text-[var(--muted)] tabular-nums">
-                    ID: {account.telegram_id}
-                  </div>
+          <div className="divide-y divide-[var(--line)] border-t border-[var(--line)]">
+            <div className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0 space-y-0.5">
+                <div className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--ink)]">
+                  <span
+                    aria-hidden="true"
+                    className="h-2 w-2 rounded-full bg-[var(--ok)]"
+                  />
+                  <span>{t("已绑定 Telegram")}</span>
+                </div>
+                <div className="break-all font-mono text-xs text-[var(--muted)] tabular-nums">
+                  ID: {account.telegram_id}
                 </div>
               </div>
               {authSource === "password" && (
@@ -438,8 +428,8 @@ export function AccountProfileTab() {
                 </button>
               )}
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-3.5 py-2.5 text-xs">
-              <span className="text-[var(--ink-2)]">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 text-xs">
+              <span className="text-[var(--muted)]">
                 {t("巡检异常告警已支持通过 Telegram 私聊送达此绑定账号。")}
               </span>
               <a
@@ -458,7 +448,7 @@ export function AccountProfileTab() {
           <div className="space-y-4">
             <ol
               aria-label={t("Telegram 绑定步骤")}
-              className="grid grid-cols-3 gap-1 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/70 p-1"
+              className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-[var(--line)] pb-3 text-xs"
             >
               {[
                 { num: 1, label: t("输入 ID") },
@@ -470,9 +460,9 @@ export function AccountProfileTab() {
                 return (
                   <li
                     key={st.num}
-                    className={`flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
+                    className={`inline-flex items-center gap-1.5 font-medium ${
                       active
-                        ? "bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)]"
+                        ? "text-[var(--ink)]"
                         : done
                           ? "text-[var(--ok)]"
                           : "text-[var(--muted)]"
@@ -484,22 +474,19 @@ export function AccountProfileTab() {
                           ? "bg-[var(--ok)] text-white"
                           : active
                             ? "bg-[var(--brand)] text-[var(--brand-on)]"
-                            : "bg-[var(--surface-3)] text-[var(--muted)]"
+                            : "bg-[var(--surface-2)] text-[var(--muted)]"
                       }`}
                     >
                       {done ? <Check className="h-2.5 w-2.5" /> : st.num}
                     </span>
-                    <span className="truncate">{st.label}</span>
+                    <span>{st.label}</span>
                   </li>
                 );
               })}
             </ol>
 
             {tgError && (
-              <p
-                role="alert"
-                className="rounded-lg border border-[var(--bad-line)] bg-[var(--bad-soft)] px-3 py-2 text-xs font-medium text-[var(--bad)]"
-              >
+              <p role="alert" className="text-xs font-medium text-[var(--bad)]">
                 {tgError}
               </p>
             )}
@@ -542,13 +529,7 @@ export function AccountProfileTab() {
               </form>
             ) : (
               <div className="space-y-3 text-xs">
-                <div
-                  className={`space-y-2.5 rounded-xl border p-4 ${
-                    challenge.proved
-                      ? "border-[var(--ok-line)] bg-[var(--ok-soft)]/55"
-                      : "border-[var(--line)] bg-[var(--surface-2)]/50"
-                  }`}
-                >
+                <div className="space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-semibold text-[var(--ink)]">
                       {challenge.proved
@@ -561,7 +542,7 @@ export function AccountProfileTab() {
                   </div>
 
                   {challenge.code ? (
-                    <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-2 font-mono text-xs">
+                    <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--surface-2)]/70 px-3 py-2 font-mono text-xs">
                       <code className="min-w-0 break-all text-[var(--ink)]">
                         /link {challenge.code}
                       </code>
@@ -708,46 +689,54 @@ export function AccountProfileTab() {
                   </button>
                 </div>
               </div>
-              <div className="space-y-1">
-                <label className="block space-y-1.5 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("新密码（至少 8 位）")}</span>
-                  <input
-                    type={showPwd ? "text" : "password"}
-                    autoComplete="new-password"
-                    required
-                    minLength={8}
-                    aria-invalid={pwdTooShort || undefined}
-                    value={newPwd}
-                    onChange={(e) => {
-                      setNewPwd(e.target.value);
-                      if (pwdError) setPwdError("");
-                    }}
-                    className="field-input"
-                  />
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="account-new-pwd"
+                  className="block text-xs font-medium text-[var(--ink-2)]"
+                >
+                  {t("新密码（至少 8 位）")}
                 </label>
+                <input
+                  id="account-new-pwd"
+                  type={showPwd ? "text" : "password"}
+                  autoComplete="new-password"
+                  required
+                  minLength={8}
+                  aria-invalid={pwdTooShort || undefined}
+                  value={newPwd}
+                  onChange={(e) => {
+                    setNewPwd(e.target.value);
+                    if (pwdError) setPwdError("");
+                  }}
+                  className="field-input"
+                />
                 {pwdTooShort && (
                   <p className="text-xs text-[var(--warn)]">
                     {t("密码长度需至少 8 位。")}
                   </p>
                 )}
               </div>
-              <div className="space-y-1">
-                <label className="block space-y-1.5 text-xs font-medium text-[var(--ink-2)]">
-                  <span>{t("确认新密码")}</span>
-                  <input
-                    type={showPwd ? "text" : "password"}
-                    autoComplete="new-password"
-                    required
-                    minLength={8}
-                    aria-invalid={pwdMismatch || undefined}
-                    value={confirmPwd}
-                    onChange={(e) => {
-                      setConfirmPwd(e.target.value);
-                      if (pwdError) setPwdError("");
-                    }}
-                    className="field-input"
-                  />
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="account-confirm-pwd"
+                  className="block text-xs font-medium text-[var(--ink-2)]"
+                >
+                  {t("确认新密码")}
                 </label>
+                <input
+                  id="account-confirm-pwd"
+                  type={showPwd ? "text" : "password"}
+                  autoComplete="new-password"
+                  required
+                  minLength={8}
+                  aria-invalid={pwdMismatch || undefined}
+                  value={confirmPwd}
+                  onChange={(e) => {
+                    setConfirmPwd(e.target.value);
+                    if (pwdError) setPwdError("");
+                  }}
+                  className="field-input"
+                />
                 {pwdMismatch && (
                   <p className="text-xs text-[var(--bad)]">
                     {t("两次输入的密码不一致。")}
@@ -867,52 +856,62 @@ export function AccountProfileTab() {
         )}
 
         {tokensLoading ? (
-          <div className="flex items-center gap-2 py-4 text-xs text-[var(--muted)]">
+          <div className="flex items-center gap-2 border-t border-[var(--line)] pt-4 text-xs text-[var(--muted)]">
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
             {t("正在加载 API Token…")}
           </div>
         ) : tokens.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-[var(--line-strong)] py-6 text-center text-xs text-[var(--muted)]">
+          <div className="border-t border-[var(--line)] pt-4 text-xs text-[var(--muted)]">
             {t("尚未创建个人 API Token。")}
           </div>
         ) : (
-          <div className="divide-y divide-[var(--line)] rounded-xl border border-[var(--line)]">
+          <div className="divide-y divide-[var(--line)] border-t border-[var(--line)]">
             {tokens.map((tok) => {
               const statusText = tok.revoked_at
                 ? t("已吊销")
                 : tok.expired
                   ? t("已过期")
                   : t("有效");
-              const tone = tok.revoked_at
-                ? "neutral"
+              const dotClass = tok.revoked_at
+                ? "bg-[var(--muted)]"
                 : tok.expired
-                  ? "warn"
-                  : "ok";
+                  ? "bg-[var(--warn)]"
+                  : "bg-[var(--ok)]";
               return (
                 <div
                   key={tok.id}
-                  className="flex flex-col gap-2 px-4 py-3 text-xs sm:flex-row sm:items-center sm:justify-between"
+                  className="flex flex-col gap-2 py-3 text-xs first:pt-3.5 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
                 >
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        aria-hidden="true"
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`}
+                      />
                       <span className="font-semibold text-[var(--ink)]">
                         {tok.name}
                       </span>
-                      <code className="rounded-md bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[11px] text-[var(--ink-2)]">
+                      <code className="font-mono text-[11px] text-[var(--muted)]">
                         {tok.token_prefix}…
                       </code>
-                      <Badge tone={tone} dot>
+                      <span className="text-[11px] text-[var(--muted)]">
                         {statusText}
-                      </Badge>
+                      </span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[var(--muted)] tabular-nums">
+                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--muted)] tabular-nums">
                       <span>
                         {t("创建于")} {formatDateTime(tok.created_at)}
+                      </span>
+                      <span aria-hidden="true" className="opacity-45">
+                        ·
                       </span>
                       <span>
                         {tok.expires_at
                           ? `${t("到期于")} ${formatDateTime(tok.expires_at)}`
                           : t("永不过期")}
+                      </span>
+                      <span aria-hidden="true" className="opacity-45">
+                        ·
                       </span>
                       <span>
                         {tok.last_used_at
@@ -926,7 +925,7 @@ export function AccountProfileTab() {
                       type="button"
                       disabled={revokingTokenId === tok.id}
                       onClick={() => revokeToken(tok)}
-                      className="btn-secondary inline-flex shrink-0 items-center gap-1 self-start rounded-lg px-3 py-1.5 text-xs font-medium text-[var(--bad)] sm:self-auto"
+                      className="btn-ghost inline-flex shrink-0 items-center gap-1 self-start rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--bad)] sm:self-auto"
                     >
                       {revokingTokenId === tok.id ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />

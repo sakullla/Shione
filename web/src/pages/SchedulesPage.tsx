@@ -1,26 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle,
-  Bell,
-  BellOff,
   CalendarClock,
   Check,
   CheckCircle2,
   Clock,
   Edit3,
   ExternalLink,
+  History,
   Layers,
   Loader2,
   Lock,
+  MoreHorizontal,
   Pause,
   Play,
   Plus,
   RotateCcw,
-  Send,
   Shield,
   SlidersHorizontal,
   Trash2,
-  Webhook,
   Zap,
 } from "lucide-react";
 import { t } from "@/i18n";
@@ -38,8 +35,8 @@ import {
   AlertBanner,
   Badge,
   Card,
+  DropdownMenu,
   EmptyState,
-  MetricStat,
   Modal,
   PageHeader,
   SearchInput,
@@ -47,6 +44,7 @@ import {
   Select,
   Skeleton,
   Toggle,
+  type DropdownMenuItem,
 } from "@/components/ui";
 import type {
   AlertConfig,
@@ -90,7 +88,7 @@ export function SchedulesPage({
 }: {
   initialSubscriptionId?: string;
 } = {}) {
-  const { account, activeGroup, groups, canManageGroup } = useApp();
+  const { account, activeGroup, canManageGroup } = useApp();
   const { toast, confirm } = useToast();
 
   const [loading, setLoading] = useState(true);
@@ -154,14 +152,6 @@ export function SchedulesPage({
   const cronSeqRef = useRef(0);
   const reqSeqRef = useRef(0);
   const prevGroupRef = useRef(activeGroup);
-
-  const activeSpaceName = useMemo(
-    () =>
-      activeGroup
-        ? groups.find((g) => g.id === activeGroup)?.name || t("群共享空间")
-        : t("个人空间"),
-    [activeGroup, groups]
-  );
 
   const loadData = useCallback(async () => {
     const seq = ++reqSeqRef.current;
@@ -576,17 +566,61 @@ export function SchedulesPage({
         ? "Telegram"
         : meta.webhookConfigured
           ? "Webhook"
-          : t("未配置通知通道");
+          : "";
+
+  const noNotifyChannels = !meta.telegramConfigured && !meta.webhookConfigured;
+
+  function buildScheduleMenuItems(sc: Schedule): DropdownMenuItem[] {
+    const items: DropdownMenuItem[] = [];
+    if (sc.can_edit) {
+      items.push(
+        {
+          id: "toggle",
+          label: sc.enabled ? t("暂停") : t("启用"),
+          icon: sc.enabled ? (
+            <Pause className="h-3.5 w-3.5" />
+          ) : (
+            <Play className="h-3.5 w-3.5" />
+          ),
+          disabled:
+            Boolean(togglingId) || (!sc.enabled && !spaceSchedulingAllowed),
+          onSelect: () => void handleToggle(sc, !sc.enabled),
+        },
+        {
+          id: "edit",
+          label: t("编辑计划"),
+          icon: <Edit3 className="h-3.5 w-3.5" />,
+          onSelect: () => openEditModal(sc),
+        }
+      );
+    }
+    items.push({
+      id: "history",
+      label: t("历史与趋势"),
+      icon: <History className="h-3.5 w-3.5" />,
+      onSelect: () =>
+        navigateTo(
+          `history?tab=trends&sub=${encodeURIComponent(sc.subscription_id)}`
+        ),
+    });
+    if (sc.can_edit) {
+      items.push({
+        id: "delete",
+        label: t("删除计划"),
+        icon: <Trash2 className="h-3.5 w-3.5" />,
+        tone: "danger",
+        dividerBefore: true,
+        disabled: deletingId === sc.id,
+        onSelect: () => void handleDelete(sc),
+      });
+    }
+    return items;
+  }
 
   return (
     <div className="space-y-4 sm:space-y-5">
       <PageHeader
         title={t("定时巡检")}
-        subtitle={
-          activeGroup
-            ? t("为「{0}」的共享订阅配置周期自动测速、趋势沉淀与异常告警。", activeSpaceName)
-            : t("基于订阅库自动定时评测节点健康度，异常时推送通知并自动熔断保护配额。")
-        }
         actions={
           <>
             <button
@@ -692,115 +726,99 @@ export function SchedulesPage({
         </AlertBanner>
       )}
 
-      {!meta.telegramConfigured && !meta.webhookConfigured && (
-        <AlertBanner
-          tone="info"
-          title={t("尚未配置外部通知通道")}
-          actions={
-            account?.role === "admin" && !activeGroup ? (
-              <a
-                href="#admin/integrations"
-                className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
-              >
-                {t("配置通知通道")}
-              </a>
-            ) : undefined
-          }
-        >
-          {t("未配置 Telegram 或 Webhook 时，定时巡检仍会照常执行并记录健康趋势，仅不发送外部告警推送。")}
-        </AlertBanner>
-      )}
-
-      {/* Top Precision KPI Strip */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <MetricStat
-          compact
-          icon={<CalendarClock className="h-3.5 w-3.5" />}
-          label={t("巡检计划")}
-          value={
-            meta.maxSchedules > 0
-              ? `${stats.total} / ${meta.maxSchedules}`
-              : stats.total
-          }
-          hint={activeSpaceName}
-        />
-        <MetricStat
-          compact
-          icon={<Play className="h-3.5 w-3.5" />}
-          label={t("运行中")}
-          value={stats.enabled}
-          tone={stats.enabled > 0 ? "ok" : "neutral"}
-          hint={t("已暂停 {0} 个", Math.max(0, stats.total - stats.enabled))}
-        />
-        <MetricStat
-          compact
-          icon={<AlertTriangle className="h-3.5 w-3.5" />}
-          label={t("熔断暂停")}
-          value={stats.tripped}
-          tone={stats.tripped > 0 ? "bad" : "ok"}
-          hint={
-            stats.tripped > 0
-              ? t("请排查原因后点击一键恢复")
-              : t("全部计划运行正常")
-          }
-        />
-        <MetricStat
-          compact
-          icon={<Bell className="h-3.5 w-3.5" />}
-          label={t("最小调度间隔")}
-          value={t("{0} 分钟", meta.minCronIntervalMinutes)}
-          tone="brand"
-          hint={channelSummary}
-        />
-      </div>
-
-      {/* Filter Bar */}
-      {(schedules.length > 0 || filterSubId) && (
-        <div className="card-surface flex flex-wrap items-center justify-between gap-2.5 rounded-xl p-3.5 sm:p-4">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            <SearchInput
-              size="sm"
-              value={search}
-              onChange={setSearch}
-              placeholder={t("搜索计划名称、订阅源或 Cron…")}
-              aria-label={t("搜索巡检计划")}
-              containerClassName="w-full sm:w-64"
-            />
-            {subscriptions.length > 0 && (
-              <Select
-                ariaLabel={t("按订阅筛选")}
-                value={filterSubId}
-                onChange={setFilterSubId}
-                className="min-h-8 w-full py-1 text-xs sm:w-52"
-                options={[
-                  { value: "", label: t("全部订阅源") },
-                  ...subscriptions.map((s) => ({
-                    value: s.id,
-                    label: s.name,
-                  })),
-                ]}
-              />
-            )}
-          </div>
-
-          <SegmentedControl<"all" | "enabled" | "paused" | "tripped">
-            size="sm"
-            ariaLabel={t("按状态筛选")}
-            value={statusFilter}
-            onChange={setStatusFilter}
-            options={[
-              { value: "all", label: t("全部") },
-              { value: "enabled", label: t("运行中") },
-              { value: "paused", label: t("已暂停") },
-              {
-                value: "tripped",
-                label: t("熔断"),
-                badge: stats.tripped > 0 ? stats.tripped : undefined,
-              },
-            ]}
-          />
+      {/* Quiet Inline Summary Strip + Borderless Filter Bar */}
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--muted)] tabular-nums">
+          <span>
+            {t("巡检计划")}{" "}
+            <strong className="font-semibold text-[var(--ink)]">
+              {meta.maxSchedules > 0
+                ? `${stats.total} / ${meta.maxSchedules}`
+                : stats.total}
+            </strong>
+          </span>
+          <span aria-hidden="true" className="opacity-45">
+            ·
+          </span>
+          <span>
+            <strong className="font-semibold text-[var(--ok)]">
+              {stats.enabled}
+            </strong>{" "}
+            {t("运行中")}
+          </span>
+          {stats.tripped > 0 && (
+            <>
+              <span aria-hidden="true" className="opacity-45">
+                ·
+              </span>
+              <span className="font-semibold text-[var(--bad)]">
+                {stats.tripped} {t("熔断暂停")}
+              </span>
+            </>
+          )}
+          <span aria-hidden="true" className="opacity-45">
+            ·
+          </span>
+          <span>
+            {t("最小调度间隔")} {t("{0} 分钟", meta.minCronIntervalMinutes)}
+          </span>
+          {channelSummary && (
+            <>
+              <span aria-hidden="true" className="opacity-45">
+                ·
+              </span>
+              <span className="text-[var(--ink-2)]">{channelSummary}</span>
+            </>
+          )}
         </div>
-      )}
+
+        {(schedules.length > 0 || filterSubId) && (
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <SearchInput
+                size="sm"
+                value={search}
+                onChange={setSearch}
+                placeholder={t("搜索计划名称、订阅源或 Cron…")}
+                aria-label={t("搜索巡检计划")}
+                containerClassName="w-full sm:w-64"
+              />
+              {subscriptions.length > 0 && (
+                <Select
+                  ariaLabel={t("按订阅筛选")}
+                  value={filterSubId}
+                  onChange={setFilterSubId}
+                  className="min-h-8 w-full py-1 text-xs sm:w-52"
+                  options={[
+                    { value: "", label: t("全部订阅源") },
+                    ...subscriptions.map((s) => ({
+                      value: s.id,
+                      label: s.name,
+                    })),
+                  ]}
+                />
+              )}
+            </div>
+
+            <SegmentedControl<"all" | "enabled" | "paused" | "tripped">
+              size="sm"
+              ariaLabel={t("按状态筛选")}
+              value={statusFilter}
+              onChange={setStatusFilter}
+              options={[
+                { value: "all", label: t("全部") },
+                { value: "enabled", label: t("运行中") },
+                { value: "paused", label: t("已暂停") },
+                {
+                  value: "tripped",
+                  label: t("熔断"),
+                  badge: stats.tripped > 0 ? stats.tripped : undefined,
+                },
+              ]}
+            />
+          </div>
+        )}
+      </div>
 
       {/* Main List / Empty States */}
       {subscriptions.length === 0 && schedules.length === 0 ? (
@@ -825,20 +843,36 @@ export function SchedulesPage({
         <EmptyState
           icon={<CalendarClock className="h-5 w-5" />}
           title={t("还没有定时巡检计划")}
-          description={t(
-            "为重要订阅配置每小时、每 6 小时或每日自动测速，自动绘制可用率/延迟/速率趋势并在节点异常时及时推送通知。"
-          )}
+          description={
+            noNotifyChannels
+              ? t(
+                  "未配置 Telegram 或 Webhook 时，定时巡检仍会照常执行并记录健康趋势，仅不发送外部告警推送。"
+                )
+              : t(
+                  "为重要订阅配置每小时、每 6 小时或每日自动测速，自动绘制可用率/延迟/速率趋势并在节点异常时及时推送通知。"
+                )
+          }
           action={
-            canCreate ? (
-              <button
-                type="button"
-                onClick={() => openCreateModal(filterSubId || undefined)}
-                className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                {t("创建第一个巡检计划")}
-              </button>
-            ) : undefined
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {canCreate && (
+                <button
+                  type="button"
+                  onClick={() => openCreateModal(filterSubId || undefined)}
+                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  {t("创建第一个巡检计划")}
+                </button>
+              )}
+              {noNotifyChannels && account?.role === "admin" && !activeGroup && (
+                <a
+                  href="#admin/integrations"
+                  className="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium"
+                >
+                  {t("配置通知通道")}
+                </a>
+              )}
+            </div>
           }
         />
       ) : filteredSchedules.length === 0 ? (
@@ -877,66 +911,87 @@ export function SchedulesPage({
           }
         />
       ) : (
-        <div className="space-y-3">
-          {filteredSchedules.map((sc) => {
-            const tripped = !sc.enabled && Boolean(sc.paused_reason);
-            const isToggling = togglingId === sc.id;
-            const isRunning = runningId === sc.id;
-            const isDeleting = deletingId === sc.id;
-            const alert = sc.alert_config || { enabled: false };
-            const alertParts: string[] = [];
-            if (alert.enabled) {
-              if (alert.min_pass_rate) {
-                alertParts.push(t("可用率 < {0}%", alert.min_pass_rate));
+        <Card noPadding className="overflow-hidden">
+          <div className="divide-y divide-[var(--line)]">
+            {filteredSchedules.map((sc) => {
+              const tripped = !sc.enabled && Boolean(sc.paused_reason);
+              const isToggling = togglingId === sc.id;
+              const isRunning = runningId === sc.id;
+              const alert = sc.alert_config || { enabled: false };
+              const alertParts: string[] = [];
+              if (alert.enabled) {
+                if (alert.min_pass_rate) {
+                  alertParts.push(t("可用率 < {0}%", alert.min_pass_rate));
+                }
+                if (alert.alert_on_all_failed) {
+                  alertParts.push(t("全失败"));
+                }
+                if (alert.max_min_latency_ms) {
+                  alertParts.push(t("延迟 > {0}ms", alert.max_min_latency_ms));
+                }
+                if (alert.required_unlocks && alert.required_unlocks.length > 0) {
+                  alertParts.push(
+                    t("必解锁 {0} 项", alert.required_unlocks.length)
+                  );
+                }
               }
-              if (alert.alert_on_all_failed) {
-                alertParts.push(t("全失败"));
-              }
-              if (alert.max_min_latency_ms) {
-                alertParts.push(t("延迟 > {0}ms", alert.max_min_latency_ms));
-              }
-              if (alert.required_unlocks && alert.required_unlocks.length > 0) {
-                alertParts.push(
-                  t("必解锁 {0} 项", alert.required_unlocks.length)
-                );
-              }
-            }
+              const notifyTargets: string[] = [];
+              if (alert.enabled && alert.notify_telegram) notifyTargets.push("Telegram");
+              if (alert.enabled && alert.notify_webhook) notifyTargets.push("Webhook");
 
-            return (
-              <article
-                key={sc.id}
-                className={`card-surface overflow-hidden rounded-xl ${
-                  tripped ? "border-[var(--bad-line)]" : ""
-                }`}
-              >
-                <div className="space-y-3 p-4 sm:p-5">
-                  {/* Top Row */}
-                  <div className="flex flex-wrap items-start justify-between gap-3">
+              const dotClass = sc.enabled
+                ? "bg-[var(--ok)] text-[var(--ok)] status-pulse"
+                : tripped
+                  ? "bg-[var(--bad)]"
+                  : "bg-[var(--muted)]";
+
+              const lastTone = sc.last_status ? statusTone(sc.last_status) : "neutral";
+              const lastToneTextClass =
+                lastTone === "ok"
+                  ? "text-[var(--ok)]"
+                  : lastTone === "warn"
+                    ? "text-[var(--warn)]"
+                    : lastTone === "bad"
+                      ? "text-[var(--bad)]"
+                      : "text-[var(--ink-2)]";
+
+              return (
+                <div
+                  key={sc.id}
+                  className={`space-y-2.5 px-4 py-3.5 transition-colors hover:bg-[var(--surface-2)]/35 sm:px-5 ${
+                    tripped ? "bg-[var(--bad-soft)]/15" : ""
+                  }`}
+                >
+                  <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="truncate text-sm font-semibold tracking-tight text-[var(--ink)] sm:text-[15px]">
+                      {/* Tier 1: Status dot + Name + Subscription Link */}
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span
+                          aria-hidden="true"
+                          title={
+                            sc.enabled
+                              ? t("运行中")
+                              : tripped
+                                ? t("熔断暂停")
+                                : t("已暂停")
+                          }
+                          className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`}
+                        />
+                        <h3 className="truncate text-sm font-semibold tracking-tight text-[var(--ink)]">
                           {sc.name}
                         </h3>
-                        {sc.enabled ? (
-                          <Badge tone="ok" dot pulse>
-                            {t("运行中")}
-                          </Badge>
-                        ) : tripped ? (
-                          <Badge tone="bad" dot>
-                            {t("熔断暂停")}
-                          </Badge>
-                        ) : (
-                          <Badge tone="neutral">{t("已暂停")}</Badge>
+                        {tripped && (
+                          <Badge tone="bad">{t("熔断暂停")}</Badge>
                         )}
                         {!sc.can_edit && (
-                          <Badge tone="info">
+                          <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--muted)]">
                             <Lock className="h-2.5 w-2.5" />
                             {t("只读")}
-                          </Badge>
+                          </span>
                         )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--muted)]">
+                        <span aria-hidden="true" className="text-xs text-[var(--muted)] opacity-45">
+                          ·
+                        </span>
                         <button
                           type="button"
                           onClick={() =>
@@ -944,39 +999,98 @@ export function SchedulesPage({
                               `subscriptions/${encodeURIComponent(sc.subscription_id)}`
                             )
                           }
-                          className="inline-flex items-center gap-1 font-medium text-[var(--brand-ink)] hover:underline"
+                          className="truncate text-xs font-medium text-[var(--brand-ink)] hover:underline"
                         >
-                          <Layers className="h-3.5 w-3.5" />
-                          <span>{sc.subscription_name || sc.subscription_id}</span>
+                          {sc.subscription_name || sc.subscription_id}
                         </button>
-                        <span className="inline-flex items-center gap-1 rounded-md border border-[var(--line)] bg-[var(--surface-2)]/70 px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--ink-2)]">
-                          <Clock className="h-3 w-3 text-[var(--muted)]" />
+                      </div>
+
+                      {/* Tier 2: Flat inline cron · next run · last result · alert metadata */}
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-[var(--muted)] tabular-nums">
+                        <code className="font-mono text-[11px] font-medium text-[var(--ink-2)]">
                           {sc.cron_expr}
+                        </code>
+                        <span aria-hidden="true" className="opacity-45">
+                          ·
                         </span>
-                        {sc.backends && sc.backends.length > 0 && (
-                          <span>
-                            {t("后端")}：
-                            {sc.backends
-                              .map((id) => backendNameById.get(id) || id)
-                              .join(" + ")}
+                        <span>
+                          {t("下次计划执行")}{" "}
+                          <span className="font-mono text-[11px] text-[var(--ink-2)]">
+                            {sc.enabled && sc.next_run_at
+                              ? formatDateTime(sc.next_run_at)
+                              : t("已停用")}
                           </span>
+                        </span>
+                        <span aria-hidden="true" className="opacity-45">
+                          ·
+                        </span>
+                        {sc.last_run_at ? (
+                          <span className="inline-flex flex-wrap items-center gap-1">
+                            <span>
+                              {t("最近一次巡检")}{" "}
+                              {formatRelativeTime(sc.last_run_at)}
+                            </span>
+                            {sc.last_status && (
+                              <span className={`font-medium ${lastToneTextClass}`}>
+                                {statusLabel(sc.last_status)}
+                              </span>
+                            )}
+                            {sc.last_task_id && (
+                              <a
+                                href={`#task/${encodeURIComponent(sc.last_task_id)}`}
+                                className="inline-flex items-center gap-0.5 font-medium text-[var(--brand-ink)] hover:underline"
+                              >
+                                {t("查看报告")}
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                            )}
+                          </span>
+                        ) : (
+                          <span>{t("尚未执行")}</span>
+                        )}
+                        {alert.enabled && (alertParts.length > 0 || notifyTargets.length > 0) && (
+                          <>
+                            <span aria-hidden="true" className="opacity-45">
+                              ·
+                            </span>
+                            <span className="text-[var(--ink-2)]">
+                              {[...alertParts, ...notifyTargets].join(" · ")}
+                            </span>
+                          </>
+                        )}
+                        {sc.backends && sc.backends.length > 0 && (
+                          <>
+                            <span aria-hidden="true" className="opacity-45">
+                              ·
+                            </span>
+                            <span>
+                              {sc.backends
+                                .map((id) => backendNameById.get(id) || id)
+                                .join(" + ")}
+                            </span>
+                          </>
                         )}
                         {sc.rule_id && (
-                          <span>
-                            {t("预设")}：{ruleNameById.get(sc.rule_id) || sc.rule_id}
-                          </span>
+                          <>
+                            <span aria-hidden="true" className="opacity-45">
+                              ·
+                            </span>
+                            <span>
+                              {ruleNameById.get(sc.rule_id) || sc.rule_id}
+                            </span>
+                          </>
                         )}
                       </div>
                     </div>
 
-                    {/* Controls */}
-                    {sc.can_edit && (
-                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    {/* Primary Action + Overflow Menu */}
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {sc.can_edit && (
                         <button
                           type="button"
                           disabled={Boolean(runningId) || !spaceSchedulingAllowed}
                           onClick={() => void handleRunNow(sc)}
-                          className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                          className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
                         >
                           {isRunning ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -985,52 +1099,19 @@ export function SchedulesPage({
                           )}
                           <span>{t("立即执行")}</span>
                         </button>
-                        <button
-                          type="button"
-                          disabled={
-                            Boolean(togglingId) ||
-                            (!sc.enabled && !spaceSchedulingAllowed)
-                          }
-                          onClick={() => void handleToggle(sc, !sc.enabled)}
-                          className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                        >
-                          {isToggling ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : sc.enabled ? (
-                            <Pause className="h-3.5 w-3.5 text-[var(--warn)]" />
-                          ) : (
-                            <Play className="h-3.5 w-3.5 text-[var(--ok)]" />
-                          )}
-                          <span>{sc.enabled ? t("暂停") : t("启用")}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(sc)}
-                          title={t("编辑计划")}
-                          aria-label={t("编辑计划")}
-                          className="btn-ghost inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--ink)]"
-                        >
-                          <Edit3 className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isDeleting}
-                          onClick={() => void handleDelete(sc)}
-                          title={t("删除计划")}
-                          aria-label={t("删除计划")}
-                          className="btn-ghost inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--bad)]"
-                        >
-                          {isDeleting ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Trash2 className="h-3.5 w-3.5" />
-                          )}
-                        </button>
-                      </div>
-                    )}
+                      )}
+                      <DropdownMenu
+                        ariaLabel={t("更多操作")}
+                        align="right"
+                        minWidth={164}
+                        items={buildScheduleMenuItems(sc)}
+                        triggerClassName="btn-ghost inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--ink)]"
+                        trigger={<MoreHorizontal className="h-4 w-4" />}
+                      />
+                    </div>
                   </div>
 
-                  {/* Circuit Breaker Alert Banner */}
+                  {/* Circuit Breaker Alert Banner (only when tripped) */}
                   {tripped && (
                     <AlertBanner
                       tone="bad"
@@ -1059,95 +1140,14 @@ export function SchedulesPage({
                       {sc.paused_reason}
                     </AlertBanner>
                   )}
-
-                  {/* Schedule Status & Alert Metadata Grid */}
-                  <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/30 p-3 text-xs sm:grid-cols-3">
-                    <div>
-                      <div className="text-[11px] text-[var(--muted)]">
-                        {t("下次计划执行")}
-                      </div>
-                      <div className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-[var(--ink)]">
-                        {sc.enabled && sc.next_run_at
-                          ? formatDateTime(sc.next_run_at)
-                          : t("已停用")}
-                      </div>
-                    </div>
-
-                    <div>
-                      <div className="text-[11px] text-[var(--muted)]">
-                        {t("最近一次巡检")}
-                      </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 tabular-nums">
-                        {sc.last_run_at ? (
-                          <>
-                            <span className="font-medium text-[var(--ink)]">
-                              {formatRelativeTime(sc.last_run_at)}
-                            </span>
-                            {sc.last_status && (
-                              <Badge tone={statusTone(sc.last_status)}>
-                                {statusLabel(sc.last_status)}
-                              </Badge>
-                            )}
-                            {sc.last_task_id && (
-                              <a
-                                href={`#task/${encodeURIComponent(sc.last_task_id)}`}
-                                className="inline-flex items-center gap-0.5 font-medium text-[var(--brand-ink)] hover:underline"
-                              >
-                                {t("报告")}
-                                <ExternalLink className="h-3 w-3" />
-                              </a>
-                            )}
-                          </>
-                        ) : (
-                          <span className="text-[var(--muted)]">
-                            {t("尚未执行")}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div>
-                      <div className="text-[11px] text-[var(--muted)]">
-                        {t("异常告警规则")}
-                      </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                        {alert.enabled ? (
-                          <>
-                            <span className="text-xs font-medium text-[var(--ink-2)]">
-                              {alertParts.length > 0
-                                ? alertParts.join(" · ")
-                                : t("已开启告警")}
-                            </span>
-                            {alert.notify_telegram && (
-                              <Badge tone="info">
-                                <Send className="h-2.5 w-2.5" />
-                                Telegram
-                              </Badge>
-                            )}
-                            {alert.notify_webhook && (
-                              <Badge tone="brand">
-                                <Webhook className="h-2.5 w-2.5" />
-                                Webhook
-                              </Badge>
-                            )}
-                          </>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-[var(--muted)]">
-                            <BellOff className="h-3 w-3" />
-                            {t("仅记录趋势，不发告警")}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
                 </div>
-              </article>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        </Card>
       )}
 
-      {/* Create / Edit Schedule Modal */}
+      {/* Create / Edit Schedule Modal (Clean Hairline-Divided Sections) */}
       <Modal
         open={editorOpen}
         onClose={() => !saving && setEditorOpen(false)}
@@ -1181,12 +1181,12 @@ export function SchedulesPage({
         <form
           id="schedule-editor-form"
           onSubmit={(e) => void handleSaveSchedule(e)}
-          className="space-y-4"
+          className="space-y-5"
         >
           {formError && <AlertBanner tone="bad" title={formError} />}
 
           {/* Section 1: Basic & Subscription */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
               <span>{t("关联订阅源")} *</span>
               <Select
@@ -1223,7 +1223,7 @@ export function SchedulesPage({
           </div>
 
           {/* Section 2: Cron Schedule & Live 5-Run Preview */}
-          <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/30 p-3.5 sm:p-4">
+          <div className="space-y-3 border-t border-[var(--line)] pt-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
                 <Clock className="h-3.5 w-3.5 text-[var(--brand)]" />
@@ -1250,7 +1250,7 @@ export function SchedulesPage({
                         ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
                         : blockedByMin
                           ? "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)] opacity-50"
-                          : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)]"
+                          : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)]"
                     }`}
                   >
                     {t(preset.label)}
@@ -1259,7 +1259,7 @@ export function SchedulesPage({
               })}
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,220px)_1fr] sm:items-start">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,220px)_1fr] sm:items-start">
               <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                 <span>{t("5 字段 Cron（分 时 日 月 周）")}</span>
                 <input
@@ -1272,10 +1272,10 @@ export function SchedulesPage({
                 />
               </label>
 
-              {/* Live Next 5 Runs Preview */}
-              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface)] p-3 text-xs">
+              {/* Flat Live Next 5 Runs Preview */}
+              <div className="rounded-lg bg-[var(--surface-2)]/45 px-3.5 py-2.5 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-[var(--ink)]">
+                  <span className="font-medium text-[var(--ink-2)]">
                     {t("未来 5 次触发预览")}
                   </span>
                   {cronPreviewLoading ? (
@@ -1284,19 +1284,21 @@ export function SchedulesPage({
                       {t("校验中…")}
                     </span>
                   ) : cronPreview ? (
-                    <div className="flex items-center gap-1.5">
-                      <Badge tone={cronPreview.valid ? "ok" : "bad"}>
-                        {cronPreview.valid ? (
-                          <>
-                            <CheckCircle2 className="h-3 w-3" />
-                            {t("有效")}
-                          </>
-                        ) : (
-                          t("无效")
+                    <div className="flex items-center gap-2 text-[11px]">
+                      <span
+                        className={`inline-flex items-center gap-1 font-medium ${
+                          cronPreview.valid
+                            ? "text-[var(--ok)]"
+                            : "text-[var(--bad)]"
+                        }`}
+                      >
+                        {cronPreview.valid && (
+                          <CheckCircle2 className="h-3 w-3" />
                         )}
-                      </Badge>
+                        {cronPreview.valid ? t("有效") : t("无效")}
+                      </span>
                       {cronPreview.timezone && (
-                        <span className="font-mono text-[11px] text-[var(--muted)]">
+                        <span className="font-mono text-[var(--muted)]">
                           {cronPreview.timezone}
                         </span>
                       )}
@@ -1317,8 +1319,8 @@ export function SchedulesPage({
                         key={iso}
                         className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums text-[var(--ink-2)]"
                       >
-                        <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded bg-[var(--surface-2)] text-[10px] font-semibold text-[var(--muted)]">
-                          {idx + 1}
+                        <span className="text-[10px] text-[var(--muted)]">
+                          {idx + 1}.
                         </span>
                         <span>{formatDateTime(iso)}</span>
                       </li>
@@ -1338,7 +1340,7 @@ export function SchedulesPage({
 
           {/* Section 3: Backends, Rule & Filter */}
           {catalog && (
-            <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/30 p-3.5 sm:p-4">
+            <div className="space-y-3 border-t border-[var(--line)] pt-4">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
                 <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--brand)]" />
                 <span>{t("测速配置（留空自动继承订阅或空间默认）")}</span>
@@ -1428,7 +1430,7 @@ export function SchedulesPage({
                           className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                             active
                               ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                              : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)]"
+                              : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)]"
                           }`}
                         >
                           {active && <Check className="h-3 w-3" />}
@@ -1466,7 +1468,7 @@ export function SchedulesPage({
           )}
 
           {/* Section 4: Anomaly Alert Rules & Channels */}
-          <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/30 p-3.5 sm:p-4">
+          <div className="space-y-3 border-t border-[var(--line)] pt-4">
             <Toggle
               checked={formAlertEnabled}
               onChange={setFormAlertEnabled}
@@ -1476,8 +1478,28 @@ export function SchedulesPage({
               )}
             />
 
+            {noNotifyChannels && (
+              <p className="text-xs leading-relaxed text-[var(--muted)]">
+                {t(
+                  "未配置 Telegram 或 Webhook 时，定时巡检仍会照常执行并记录健康趋势，仅不发送外部告警推送。"
+                )}
+                {account?.role === "admin" && !activeGroup && (
+                  <>
+                    {" "}
+                    <a
+                      href="#admin/integrations"
+                      onClick={() => setEditorOpen(false)}
+                      className="font-medium text-[var(--brand-ink)] hover:underline"
+                    >
+                      {t("配置通知通道")} →
+                    </a>
+                  </>
+                )}
+              </p>
+            )}
+
             {formAlertEnabled && (
-              <div className="space-y-3 border-t border-[var(--line)] pt-3">
+              <div className="space-y-3.5 pt-1">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                     <span>{t("可用率低于 (%) 触发告警")}</span>
@@ -1517,7 +1539,7 @@ export function SchedulesPage({
                     <span className="block text-xs font-medium text-[var(--ink-2)]">
                       {t("必解锁关键服务（任一项全节点未命中则告警）")}
                     </span>
-                    <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto rounded-lg border border-[var(--line)] bg-[var(--surface)] p-2">
+                    <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto py-1">
                       {serviceItems.map((it) => {
                         const active = formRequiredUnlocks.includes(it.id);
                         return (
@@ -1535,7 +1557,7 @@ export function SchedulesPage({
                             className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium transition-colors ${
                               active
                                 ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                                : "border-[var(--line)] bg-[var(--surface-2)]/50 text-[var(--ink-2)] hover:border-[var(--line-strong)]"
+                                : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)]"
                             }`}
                           >
                             {active && <Check className="h-3 w-3" />}
@@ -1547,17 +1569,23 @@ export function SchedulesPage({
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 gap-3 border-t border-[var(--line)] pt-3 sm:grid-cols-2">
-                  <div className="space-y-2 rounded-lg border border-[var(--line)] bg-[var(--surface)] p-3">
+                <div className="grid grid-cols-1 gap-4 border-t border-[var(--line)] pt-3.5 sm:grid-cols-2">
+                  <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <Toggle
                         checked={formNotifyTelegram}
                         onChange={setFormNotifyTelegram}
                         label="Telegram"
                       />
-                      <Badge tone={meta.telegramConfigured ? "ok" : "neutral"}>
+                      <span
+                        className={`text-[11px] font-medium ${
+                          meta.telegramConfigured
+                            ? "text-[var(--ok)]"
+                            : "text-[var(--muted)]"
+                        }`}
+                      >
                         {meta.telegramConfigured ? t("已就绪") : t("未配置")}
-                      </Badge>
+                      </span>
                     </div>
                     {formNotifyTelegram && (
                       <label className="block space-y-1 text-[11px] text-[var(--muted)]">
@@ -1573,16 +1601,22 @@ export function SchedulesPage({
                     )}
                   </div>
 
-                  <div className="space-y-2 rounded-lg border border-[var(--line)] bg-[var(--surface)] p-3">
+                  <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <Toggle
                         checked={formNotifyWebhook}
                         onChange={setFormNotifyWebhook}
                         label="Webhook"
                       />
-                      <Badge tone={meta.webhookConfigured ? "ok" : "neutral"}>
+                      <span
+                        className={`text-[11px] font-medium ${
+                          meta.webhookConfigured
+                            ? "text-[var(--ok)]"
+                            : "text-[var(--muted)]"
+                        }`}
+                      >
                         {meta.webhookConfigured ? t("已就绪") : t("未配置")}
-                      </Badge>
+                      </span>
                     </div>
                     <p className="text-[11px] leading-relaxed text-[var(--muted)]">
                       {t("使用管理后台「集成与接入」中配置的 Webhook 回调地址与签名密钥推送 JSON 告警。")}
@@ -1593,12 +1627,14 @@ export function SchedulesPage({
             )}
           </div>
 
-          <Toggle
-            checked={formEnabled}
-            onChange={setFormEnabled}
-            label={t("保存后立即启用调度")}
-            description={t("启用后将清除历史熔断状态，并按当前时间向前对齐至下一次触发。")}
-          />
+          <div className="border-t border-[var(--line)] pt-4">
+            <Toggle
+              checked={formEnabled}
+              onChange={setFormEnabled}
+              label={t("保存后立即启用调度")}
+              description={t("启用后将清除历史熔断状态，并按当前时间向前对齐至下一次触发。")}
+            />
+          </div>
         </form>
       </Modal>
     </div>

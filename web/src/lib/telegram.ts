@@ -92,8 +92,8 @@ export function paintThemeSurface(theme: "light" | "dark"): void {
           window.__applyTelegramTheme(false),
         null);
   const dark = theme === "dark";
-  const bg = native?.bg || (dark ? "#090b0f" : "#f6f7f9");
-  const header = native?.header || (dark ? "#10131a" : "#ffffff");
+  const bg = native?.bg || (dark ? "#0b0d11" : "#f8f9fb");
+  const header = native?.header || (dark ? "#11141b" : "#ffffff");
   const bottom = native?.bottom || header;
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute("content", bg);

@@ -50,7 +50,7 @@ export function BackendPicker({
   onToggle,
   onChangeSelected,
   alwaysShowToolbar = false,
-  compactThreshold = 8,
+  compactThreshold = 7,
   pageSize = 48,
   columns = 2,
   maxHeightClass = "max-h-64",
@@ -79,6 +79,7 @@ export function BackendPicker({
   );
   const hasOffline = onlineCount < items.length && onlineCount > 0;
   const scalable = alwaysShowToolbar || items.length >= compactThreshold;
+  const isCompactChips = !scalable && items.length <= 6;
 
   const effectiveFilter: BackendPickerFilter =
     filter === "selected" && selectedIds.length === 0
@@ -127,8 +128,8 @@ export function BackendPicker({
 
   const gridClass =
     columns === 3
-      ? "grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3"
-      : "grid grid-cols-1 gap-2 sm:grid-cols-2";
+      ? "grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3"
+      : "grid grid-cols-1 gap-1.5 sm:grid-cols-2";
 
   const renderDot = (item: BackendPickerItem) => {
     if (!item.state) return null;
@@ -138,7 +139,7 @@ export function BackendPicker({
       <span
         aria-hidden="true"
         title={offline ? t("离线") : degraded ? t("波动") : t("在线")}
-        className={`h-2 w-2 shrink-0 rounded-full ${
+        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
           offline
             ? "bg-[var(--muted)]"
             : degraded
@@ -153,6 +154,7 @@ export function BackendPicker({
     const checked = selectedSet.has(item.id);
     const blocked = Boolean(item.disabled);
     const offline = item.state === "offline";
+    const degraded = item.state === "degraded";
     const a11yProps =
       itemRole === "checkbox"
         ? { role: "checkbox" as const, "aria-checked": checked }
@@ -170,14 +172,14 @@ export function BackendPicker({
           item.title ||
           (item.name !== item.id ? `${item.name} (${item.id})` : item.name)
         }
-        className={`flex min-w-0 items-center justify-between gap-2.5 rounded-lg border px-3 py-2 text-left text-xs transition-all ${
+        className={`flex min-w-0 items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
           blocked
-            ? "cursor-not-allowed border-[var(--line)] bg-[var(--surface-2)]/60 text-[var(--muted)] opacity-55"
+            ? "cursor-not-allowed border-transparent bg-[var(--surface-2)]/50 text-[var(--muted)] opacity-55"
             : checked
-              ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)] shadow-[var(--shadow-xs)]"
+              ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
               : highlightUnselected
-                ? "border-[var(--brand-line)] bg-[var(--surface)] text-[var(--ink)] shadow-[var(--shadow-xs)] hover:border-[var(--brand)] hover:bg-[var(--brand-soft)]/45 active:bg-[var(--brand-soft)]/70"
-                : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--ink)] active:bg-[var(--surface-2)]"
+                ? "border-[var(--brand-line)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--brand)] hover:bg-[var(--brand-soft)]/45"
+                : "border-[var(--line)] bg-[var(--surface-2)]/40 text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:bg-[var(--surface)] hover:text-[var(--ink)]"
         }`}
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -194,7 +196,7 @@ export function BackendPicker({
               {!offline && item.pinned && (
                 <Pin
                   aria-label={t("空间默认后端")}
-                  className="h-3 w-3 shrink-0 opacity-75"
+                  className="h-3 w-3 shrink-0 opacity-65"
                 />
               )}
             </div>
@@ -207,25 +209,27 @@ export function BackendPicker({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          {offline && (
-            <span className="rounded-md bg-[var(--surface-3)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--muted)]">
+          {offline ? (
+            <span className="text-[11px] font-medium text-[var(--muted)]">
               {t("离线")}
             </span>
+          ) : degraded ? (
+            <span className="text-[11px] font-medium text-[var(--warn)]">
+              {t("波动")}
+            </span>
+          ) : null}
+          {item.hidden && (
+            <span className="text-[11px] text-[var(--muted)]">{t("隐藏")}</span>
           )}
-          {item.hidden && <Badge tone="neutral">{t("隐藏")}</Badge>}
           {item.badge && (
             <Badge tone={item.badgeTone || "warn"}>{item.badge}</Badge>
           )}
-          <span
-            aria-hidden="true"
-            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors ${
-              checked
-                ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
-                : "border-[var(--line-strong)] bg-transparent"
-            }`}
-          >
-            {checked && <Check className="h-2.5 w-2.5 stroke-[3]" />}
-          </span>
+          {checked && (
+            <Check
+              aria-hidden="true"
+              className="h-3.5 w-3.5 shrink-0 text-[var(--brand)]"
+            />
+          )}
         </div>
       </button>
     );
@@ -237,7 +241,70 @@ export function BackendPicker({
         {leadingSlot && (
           <div className="flex flex-wrap items-center gap-2">{leadingSlot}</div>
         )}
-        <div className={gridClass}>{items.map(renderOptionCard)}</div>
+        <div className={isCompactChips && !showSecondaryId ? "flex flex-wrap gap-1.5" : gridClass}>
+          {items.map((item) =>
+            isCompactChips && !showSecondaryId ? (
+              <button
+                key={item.id}
+                type="button"
+                disabled={Boolean(item.disabled)}
+                data-backend-id={item.id}
+                {...(itemRole === "checkbox"
+                  ? { role: "checkbox" as const, "aria-checked": selectedSet.has(item.id) }
+                  : { "aria-pressed": selectedSet.has(item.id) })}
+                onClick={() => !item.disabled && onToggle(item.id)}
+                title={
+                  item.title ||
+                  (item.name !== item.id ? `${item.name} (${item.id})` : item.name)
+                }
+                className={`inline-flex max-w-full items-center gap-2 rounded-lg border px-3 py-1.5 text-xs transition-colors ${
+                  item.disabled
+                    ? "cursor-not-allowed border-transparent bg-[var(--surface-2)]/50 text-[var(--muted)] opacity-55"
+                    : selectedSet.has(item.id)
+                      ? "border-[var(--brand)] bg-[var(--brand-soft)] font-semibold text-[var(--brand-ink)]"
+                      : highlightUnselected
+                        ? "border-[var(--brand-line)] bg-[var(--surface)] font-medium text-[var(--ink)] hover:border-[var(--brand)] hover:bg-[var(--brand-soft)]/45"
+                        : "border-[var(--line)] bg-[var(--surface-2)]/45 font-medium text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:bg-[var(--surface)] hover:text-[var(--ink)]"
+                }`}
+              >
+                {renderDot(item)}
+                <span className="truncate">{item.name}</span>
+                {item.state !== "offline" && item.pinned && (
+                  <Pin
+                    aria-label={t("空间默认后端")}
+                    className="h-3 w-3 shrink-0 opacity-65"
+                  />
+                )}
+                {item.state === "offline" && (
+                  <span className="text-[11px] font-normal text-[var(--muted)]">
+                    {t("离线")}
+                  </span>
+                )}
+                {item.state === "degraded" && (
+                  <span className="text-[11px] font-normal text-[var(--warn)]">
+                    {t("波动")}
+                  </span>
+                )}
+                {item.hidden && (
+                  <span className="text-[11px] font-normal text-[var(--muted)]">
+                    {t("隐藏")}
+                  </span>
+                )}
+                {item.badge && (
+                  <Badge tone={item.badgeTone || "warn"}>{item.badge}</Badge>
+                )}
+                {selectedSet.has(item.id) && (
+                  <Check
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--brand)]"
+                  />
+                )}
+              </button>
+            ) : (
+              renderOptionCard(item)
+            )
+          )}
+        </div>
       </div>
     );
   }
@@ -246,7 +313,7 @@ export function BackendPicker({
   const hiddenSummaryCount = Math.max(0, selectedIds.length - visibleSummaryIds.length);
 
   return (
-    <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35">
+    <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/25">
       {/* Search, filter & batch toolbar */}
       <div className="flex flex-col gap-2.5 border-b border-[var(--line)] p-3">
         {leadingSlot && (
@@ -376,14 +443,14 @@ export function BackendPicker({
               return (
                 <span
                   key={id}
-                  className="inline-flex max-w-[168px] items-center gap-1 rounded-md border border-[var(--brand-line)] bg-[var(--brand-soft)] px-2 py-0.5 text-xs font-medium text-[var(--brand-ink)]"
+                  className="inline-flex max-w-[168px] items-center gap-1 rounded-md bg-[var(--brand-soft)] px-2 py-0.5 text-xs font-medium text-[var(--brand-ink)]"
                 >
                   <span className="truncate">{label}</span>
                   <button
                     type="button"
                     aria-label={t("移除 {0}", label)}
                     onClick={() => onToggle(id)}
-                    className="shrink-0 rounded p-0.5 hover:bg-[var(--brand-soft)]"
+                    className="shrink-0 rounded p-0.5 hover:bg-black/5 dark:hover:bg-white/10"
                   >
                     <X className="h-2.5 w-2.5" />
                   </button>
@@ -397,7 +464,7 @@ export function BackendPicker({
                   setFilter("selected");
                   setPage(0);
                 }}
-                className="rounded-md border border-[var(--line-strong)] bg-[var(--surface)] px-2 py-0.5 text-xs font-medium tabular-nums text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:text-[var(--brand-ink)]"
+                className="rounded-md bg-[var(--surface-2)] px-2 py-0.5 text-xs font-medium tabular-nums text-[var(--ink-2)] hover:text-[var(--brand-ink)]"
               >
                 +{hiddenSummaryCount}
               </button>
@@ -428,7 +495,7 @@ export function BackendPicker({
 
       {/* Pagination Footer (when filtered results exceed pageSize) */}
       {paged.totalPages > 1 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] bg-[var(--surface-2)]/45 px-3 py-2 text-xs tabular-nums">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] bg-[var(--surface-2)]/35 px-3 py-2 text-xs tabular-nums">
           <span className="text-[var(--muted)]">
             {t(
               "显示 {0}–{1} / 共 {2} 个",

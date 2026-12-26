@@ -86,7 +86,7 @@ function MatrixCell({
       return (
         <span
           title={`${serviceLabel} · ${queued ? t("排队中") : t("检测中")}`}
-          className="inline-flex h-6 min-w-[44px] items-center justify-center rounded-md border border-[var(--info-line)] bg-[var(--info-soft)] px-1.5 text-[10.5px] text-[var(--info)]"
+          className="inline-flex h-6 min-w-[44px] items-center justify-center rounded px-1.5 text-[10.5px] text-[var(--info)]"
         >
           {inProgress ? (
             <Loader2 className="h-3 w-3 animate-spin" />
@@ -112,7 +112,6 @@ function MatrixCell({
 
   if (measurement.status === "success") {
     const bg = isDns ? chrome.dnsBg : chrome.okBg;
-    const border = isDns ? chrome.dnsBorder : chrome.okBorder;
     const fg = isDns ? chrome.dnsFg : chrome.okFg;
     const title = [
       serviceLabel,
@@ -126,8 +125,8 @@ function MatrixCell({
     return (
       <span
         title={title}
-        className="inline-flex h-6 min-w-[52px] max-w-[96px] items-center justify-center gap-1 rounded-md border px-1.5 text-[11px] font-semibold leading-none tabular-nums"
-        style={{ backgroundColor: bg, borderColor: border, color: fg }}
+        className="inline-flex h-6 min-w-[48px] max-w-[96px] items-center justify-center gap-1 rounded px-1.5 text-[11px] font-semibold leading-none tabular-nums"
+        style={{ backgroundColor: bg, color: fg }}
       >
         {flagCode ? (
           <FlagSprite code={flagCode} size="xs" />
@@ -136,7 +135,7 @@ function MatrixCell({
         )}
         {region && <span className="truncate">{region}</span>}
         {isDns && (
-          <span className="rounded bg-black/10 px-1 py-px font-mono text-[9px] font-bold leading-none dark:bg-white/10">
+          <span className="font-mono text-[9px] font-bold leading-none opacity-80">
             DNS
           </span>
         )}
@@ -150,10 +149,9 @@ function MatrixCell({
     return (
       <span
         title={title}
-        className="inline-flex h-6 min-w-[52px] max-w-[96px] items-center justify-center gap-1 rounded-md border px-1.5 text-[10.5px] font-semibold leading-none"
+        className="inline-flex h-6 min-w-[48px] max-w-[96px] items-center justify-center gap-1 rounded px-1.5 text-[10.5px] font-semibold leading-none"
         style={{
           backgroundColor: chrome.warnBg,
-          borderColor: chrome.warnBorder,
           color: chrome.warnFg,
         }}
       >
@@ -169,14 +167,13 @@ function MatrixCell({
     return (
       <span
         title={title}
-        className="inline-flex h-6 min-w-[52px] items-center justify-center rounded-md border px-1.5 text-[10.5px] font-medium leading-none"
+        className="inline-flex h-6 min-w-[44px] items-center justify-center rounded px-1.5 text-[10.5px] font-medium leading-none"
         style={{
           backgroundColor: chrome.restrictedBg,
-          borderColor: chrome.restrictedBorder,
           color: chrome.restrictedFg,
         }}
       >
-        {t("受限")}
+        ✕
       </span>
     );
   }
@@ -187,10 +184,9 @@ function MatrixCell({
     return (
       <span
         title={title}
-        className="inline-flex h-6 min-w-[52px] items-center justify-center rounded-md border px-1.5 text-[10.5px] font-medium leading-none"
+        className="inline-flex h-6 min-w-[44px] items-center justify-center rounded px-1.5 text-[10.5px] font-medium leading-none"
         style={{
           backgroundColor: chrome.badBg,
-          borderColor: chrome.badBorder,
           color: chrome.badFg,
         }}
       >
@@ -205,7 +201,7 @@ function MatrixCell({
     return (
       <span
         title={title}
-        className="inline-flex h-6 min-w-[52px] items-center justify-center rounded-md border border-[var(--line-strong)] bg-[var(--surface-2)] px-1.5 text-[10.5px] font-medium leading-none text-[var(--ink-2)]"
+        className="inline-flex h-6 min-w-[44px] items-center justify-center rounded bg-[var(--surface-2)]/70 px-1.5 text-[10.5px] font-medium leading-none text-[var(--muted)]"
       >
         {label}
       </span>
@@ -215,7 +211,7 @@ function MatrixCell({
   return (
     <span
       title={[serviceLabel, reason].filter(Boolean).join(" · ") || undefined}
-      className="inline-flex h-6 min-w-[44px] items-center justify-center rounded-md border border-[var(--line)] bg-[var(--surface-2)]/60 px-1.5 text-[10.5px] text-[var(--muted)]"
+      className="inline-flex h-6 min-w-[44px] items-center justify-center text-[10.5px] text-[var(--muted)]"
     >
       —
     </span>

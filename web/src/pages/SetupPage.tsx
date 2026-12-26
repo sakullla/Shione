@@ -176,7 +176,7 @@ export function SetupPage({ info }: { info: SetupStatus }) {
     );
   }
 
-  async function completeSetup(skipIntegrations = false) {
+  async function completeSetup() {
     if (submitting) return;
     setError("");
     setAccountTouched(true);
@@ -197,17 +197,15 @@ export function SetupPage({ info }: { info: SetupStatus }) {
         probe_preset_ids: selectedProbePacks,
         retention_days: retentionDays,
       };
-      if (!skipIntegrations) {
-        if (tgToken.trim()) {
-          payload.telegram = { token: tgToken.trim() };
-        }
-        if (substoreUrl.trim()) {
-          payload.substore = {
-            base_url: substoreUrl.trim(),
-            target: "ClashMeta",
-            timeout_seconds: 30,
-          };
-        }
+      if (tgToken.trim()) {
+        payload.telegram = { token: tgToken.trim() };
+      }
+      if (substoreUrl.trim()) {
+        payload.substore = {
+          base_url: substoreUrl.trim(),
+          target: "ClashMeta",
+          timeout_seconds: 30,
+        };
       }
       await apiPost("/v1/setup/complete", payload);
       await enterWorkspace();
@@ -226,7 +224,7 @@ export function SetupPage({ info }: { info: SetupStatus }) {
       handleNext();
       return;
     }
-    await completeSetup(false);
+    await completeSetup();
   }
 
   const selectedPresetNames = (info.target_presets || [])
@@ -237,20 +235,12 @@ export function SetupPage({ info }: { info: SetupStatus }) {
     .map((p) => p.name);
 
   return (
-    <div className="relative min-h-[100dvh] overflow-hidden bg-[var(--bg)] px-4 py-8 sm:py-12">
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-56 opacity-35"
-        style={{
-          background:
-            "radial-gradient(60% 100% at 50% 0%, var(--brand-soft), transparent 72%)",
-        }}
-      />
-      <div className="relative z-10 mx-auto max-w-[760px]">
+    <div className="min-h-[100dvh] bg-[var(--bg)] px-4 py-8 sm:py-12">
+      <div className="mx-auto max-w-[740px]">
         {/* Top brand & utility header */}
         <div className="mb-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--line-strong)] bg-[var(--surface)] shadow-[var(--shadow-xs)]">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--line)] bg-[var(--surface)] shadow-[var(--shadow-xs)]">
               <img
                 src="/assets/mark.svg"
                 alt=""
@@ -291,10 +281,10 @@ export function SetupPage({ info }: { info: SetupStatus }) {
           </div>
         </div>
 
-        {/* Modern Stepper Indicator */}
+        {/* Minimal Stepper */}
         <nav
           aria-label={t("初始化步骤")}
-          className="card-surface mb-5 rounded-xl p-1.5"
+          className="mb-5 rounded-xl bg-[var(--surface-2)]/70 p-1"
         >
           <ol className="grid grid-cols-2 gap-1 sm:flex sm:items-center">
             {steps.map((st, idx) => {
@@ -309,14 +299,14 @@ export function SetupPage({ info }: { info: SetupStatus }) {
                     onClick={() => goToStep(idx)}
                     className={`inline-flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
                       active
-                        ? "bg-[var(--surface-2)] font-semibold text-[var(--ink)]"
+                        ? "bg-[var(--surface)] font-semibold text-[var(--ink)] shadow-[var(--shadow-xs)]"
                         : blocked
-                          ? "text-[var(--muted)] opacity-55 hover:opacity-80"
-                          : "text-[var(--muted)] hover:bg-[var(--surface-2)]/60 hover:text-[var(--ink)]"
+                          ? "text-[var(--muted)] opacity-50 hover:opacity-75"
+                          : "text-[var(--muted)] hover:text-[var(--ink)]"
                     }`}
                   >
                     <span
-                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums ${
+                      className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums ${
                         passed
                           ? "bg-[var(--ok)] text-white"
                           : active
@@ -332,32 +322,19 @@ export function SetupPage({ info }: { info: SetupStatus }) {
               );
             })}
           </ol>
-          <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
-            <div
-              className="tide-progress-bar h-full rounded-full"
-              style={{
-                width: `${Math.round(((stepIdx + 1) / steps.length) * 100)}%`,
-              }}
-            />
-          </div>
         </nav>
 
         <form onSubmit={onSubmit} noValidate className="space-y-4">
           {/* Step 1: Admin Account with Inline Real-time Validation */}
           {currentStep.id === "account" && (
-            <section className="card-surface rounded-xl p-5">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h2 className="text-base font-semibold tracking-tight text-[var(--ink)]">
-                    {t("创建管理员账号")}
-                  </h2>
-                  <p className="mt-1 text-xs text-[var(--muted)]">
-                    {t("用于登录管理后台、配置测速后端与分配成员配额。")}
-                  </p>
-                </div>
-                <Badge tone={accountReady ? "ok" : "neutral"}>
-                  {t("步骤 {0}/{1}", stepIdx + 1, steps.length)}
-                </Badge>
+            <section className="card-surface rounded-xl p-5 sm:p-6">
+              <div>
+                <h2 className="text-base font-semibold tracking-tight text-[var(--ink)]">
+                  {t("创建管理员账号")}
+                </h2>
+                <p className="mt-1 text-xs text-[var(--muted)]">
+                  {t("用于登录管理后台、配置测速后端与分配成员配额。")}
+                </p>
               </div>
 
               <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -524,22 +501,17 @@ export function SetupPage({ info }: { info: SetupStatus }) {
 
           {/* Step 2: Recommended Targets & Regional Probe Packs */}
           {currentStep.id === "presets" && (
-            <section className="card-surface space-y-5 rounded-xl p-5">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h2 className="inline-flex items-center gap-1.5 text-base font-semibold tracking-tight text-[var(--ink)]">
-                    <Sparkles className="h-4 w-4 text-[var(--brand)]" />
-                    {t("检测目标与区域预设")}
-                  </h2>
-                  <p className="mt-1 text-xs text-[var(--muted)]">
-                    {t(
-                      "下方透明列示每组预设包含的具体外部探测地址，仅在您明确勾选后才会启用。"
-                    )}
-                  </p>
-                </div>
-                <Badge tone="neutral">
-                  {t("步骤 {0}/{1}", stepIdx + 1, steps.length)}
-                </Badge>
+            <section className="card-surface space-y-5 rounded-xl p-5 sm:p-6">
+              <div>
+                <h2 className="inline-flex items-center gap-1.5 text-base font-semibold tracking-tight text-[var(--ink)]">
+                  <Sparkles className="h-4 w-4 text-[var(--brand)]" />
+                  {t("检测目标与区域预设")}
+                </h2>
+                <p className="mt-1 text-xs text-[var(--muted)]">
+                  {t(
+                    "下方透明列示每组预设包含的具体外部探测地址，仅在您明确勾选后才会启用。"
+                  )}
+                </p>
               </div>
 
               {hasTargets && (
@@ -689,7 +661,7 @@ export function SetupPage({ info }: { info: SetupStatus }) {
                           className={`rounded-xl border p-3.5 transition-all ${
                             active
                               ? "border-[var(--brand)] bg-[var(--brand-soft)]/70"
-                              : "border-[var(--line-strong)] bg-[var(--surface)] hover:border-[var(--brand-line)]"
+                              : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)]"
                           }`}
                         >
                           <button
@@ -756,7 +728,7 @@ export function SetupPage({ info }: { info: SetupStatus }) {
                             className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
                               active
                                 ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                                : "border-[var(--line-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:bg-[var(--surface-2)]"
+                                : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:bg-[var(--surface-2)]"
                             }`}
                           >
                             {active && <Check className="h-3 w-3" />}
@@ -774,20 +746,15 @@ export function SetupPage({ info }: { info: SetupStatus }) {
 
           {/* Step 3: Retention Policy */}
           {currentStep.id === "retention" && (
-            <section className="card-surface space-y-4 rounded-xl p-5">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h2 className="inline-flex items-center gap-1.5 text-base font-semibold tracking-tight text-[var(--ink)]">
-                    <Shield className="h-4 w-4 text-[var(--brand)]" />
-                    {t("测试记录留存策略")}
-                  </h2>
-                  <p className="mt-1 text-xs text-[var(--muted)]">
-                    {t("控制检测报告在数据库中的保留周期，初始化后可随时调整。")}
-                  </p>
-                </div>
-                <Badge tone="neutral">
-                  {t("步骤 {0}/{1}", stepIdx + 1, steps.length)}
-                </Badge>
+            <section className="card-surface space-y-4 rounded-xl p-5 sm:p-6">
+              <div>
+                <h2 className="inline-flex items-center gap-1.5 text-base font-semibold tracking-tight text-[var(--ink)]">
+                  <Shield className="h-4 w-4 text-[var(--brand)]" />
+                  {t("测试记录留存策略")}
+                </h2>
+                <p className="mt-1 text-xs text-[var(--muted)]">
+                  {t("控制检测报告在数据库中的保留周期，初始化后可随时调整。")}
+                </p>
               </div>
 
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -839,19 +806,14 @@ export function SetupPage({ info }: { info: SetupStatus }) {
 
           {/* Step 4: Optional Integrations & Final Review */}
           {currentStep.id === "confirm" && (
-            <section className="card-surface space-y-5 rounded-xl p-5">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h2 className="text-base font-semibold tracking-tight text-[var(--ink)]">
-                    {t("可选集成与完成确认")}
-                  </h2>
-                  <p className="mt-1 text-xs text-[var(--muted)]">
-                    {t("可先跳过集成配置，初始化完成后随时在管理控制台补充。")}
-                  </p>
-                </div>
-                <Badge tone="brand">
-                  {t("步骤 {0}/{1}", stepIdx + 1, steps.length)}
-                </Badge>
+            <section className="card-surface space-y-5 rounded-xl p-5 sm:p-6">
+              <div>
+                <h2 className="text-base font-semibold tracking-tight text-[var(--ink)]">
+                  {t("可选集成与完成确认")}
+                </h2>
+                <p className="mt-1 text-xs text-[var(--muted)]">
+                  {t("可先跳过集成配置，初始化完成后随时在管理控制台补充。")}
+                </p>
               </div>
 
               <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
@@ -972,24 +934,14 @@ export function SetupPage({ info }: { info: SetupStatus }) {
             </button>
 
             {isLastStep ? (
-              <div className="flex flex-wrap items-center justify-end gap-2">
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => void completeSetup(true)}
-                  className="btn-secondary inline-flex items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium"
-                >
-                  {t("跳过可选集成并完成")}
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="btn-primary inline-flex items-center justify-center gap-2 rounded-lg px-5 py-2 text-sm font-semibold"
-                >
-                  {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-                  {t("完成初始化并进入工作台")}
-                </button>
-              </div>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="btn-primary inline-flex items-center justify-center gap-2 rounded-lg px-5 py-2 text-sm font-semibold"
+              >
+                {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                {t("完成初始化并进入工作台")}
+              </button>
             ) : (
               <button
                 type="submit"

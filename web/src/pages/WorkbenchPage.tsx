@@ -21,20 +21,13 @@ import {
   ChevronDown,
   ChevronUp,
   Eye,
-  Gauge,
-  Globe,
-  Layers,
   Loader2,
   Pin,
   Play,
   Radio,
-  Save,
   Server,
-  Shield,
   SlidersHorizontal,
-  Sparkles,
   X,
-  Zap,
 } from "lucide-react";
 import { getLang, t } from "@/i18n";
 import { notifyActiveTasksChanged, useApp } from "@/context/AppContext";
@@ -128,24 +121,6 @@ function validateRegex(pattern: string): string {
     return "";
   } catch (e) {
     return e instanceof Error ? e.message : t("正则表达式语法无效");
-  }
-}
-
-function scenarioPresetIcon(id: string): React.ReactNode {
-  switch (id) {
-    case "fast":
-      return <Zap className="h-3.5 w-3.5" />;
-    case "unlock":
-      return <Sparkles className="h-3.5 w-3.5" />;
-    case "speed":
-    case "uspeed":
-      return <Gauge className="h-3.5 w-3.5" />;
-    case "topology":
-      return <Globe className="h-3.5 w-3.5" />;
-    case "full":
-      return <Layers className="h-3.5 w-3.5" />;
-    default:
-      return <Sparkles className="h-3.5 w-3.5" />;
   }
 }
 
@@ -397,7 +372,22 @@ export function WorkbenchPage({
   const previewRequest = useRef(0);
   const previewLock = useRef(false);
   const launchLock = useRef(false);
+  const shortcutHandlerRef = useRef<() => void>(() => {});
   const [unconfirmed, setUnconfirmed] = useState(false);
+
+  // Global Cmd/Ctrl+Enter shortcut to launch test from anywhere on Workbench
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.key !== "Enter") return;
+      if (e.defaultPrevented) return;
+      if (document.querySelector('[role="dialog"], [aria-modal="true"]')) {
+        return;
+      }
+      shortcutHandlerRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const applySubscriptionDefaults = useCallback(
     (sub: Subscription, cat: CatalogView | null) => {
@@ -2092,9 +2082,6 @@ export function WorkbenchPage({
     : null;
   const needsBackendPick =
     onlineBackends.length > 0 && selectedBackends.length === 0;
-  const selectedBackendNames = selectedBackends
-    .map((id) => (catalog?.backends || []).find((b) => b.id === id)?.name || id)
-    .filter(Boolean);
   const hasDiagnosticCapability = Boolean(
     diagnostic ||
       diagnosticHosts.some((b) => b.diagnostics) ||
@@ -2178,6 +2165,59 @@ export function WorkbenchPage({
             ? `~${inputSummary.approxCount} ${t("节点")}`
             : inputSummary.kindLabel || "";
 
+  const canLaunchNow = Boolean(
+    !loading &&
+      !loadError &&
+      !loadedDraft &&
+      !noBackendNotice &&
+      !saveSubModalOpen &&
+      !saveModalOpen &&
+      !spaceDefaultModalOpen &&
+      !submitting &&
+      !inputTooLarge &&
+      !needsBackendPick &&
+      !(diagnostic && previewing) &&
+      (protectedSubscription || inputText.trim().length > 0)
+  );
+
+  shortcutHandlerRef.current = () => {
+    if (!canLaunchNow) return;
+    void startTest();
+  };
+
+  function openSaveRuleModal() {
+    if (editingRule) {
+      setSaveMode("update");
+      setRuleName(editingRule.name);
+      setRuleDesc(editingRule.description || "");
+      setRuleDefault(Boolean(editingRule.is_default));
+    } else {
+      setSaveMode("create");
+      setRuleName("");
+      setRuleDesc("");
+      setRuleDefault(false);
+    }
+    setSaveModalOpen(true);
+  }
+
+  const inputPreviewStats =
+    preview && !previewStale
+      ? {
+          valid: preview.valid,
+          filtered:
+            activeCandidateNodes.length > 0
+              ? activeCandidateNodes.length
+              : preview.filtered,
+          selected: isSubsetSelected ? effectiveSelectedIds.length : undefined,
+        }
+      : activeCandidateNodes.length > 0
+        ? {
+            valid: activeCandidateNodes.length,
+            filtered: activeCandidateNodes.length,
+            selected: isSubsetSelected ? effectiveSelectedIds.length : undefined,
+          }
+        : null;
+
   function togglePreviewNode(id: string) {
     setLaunchError("");
     setSelectedNodeIds((prev) => {
@@ -2229,689 +2269,584 @@ export function WorkbenchPage({
           />
         </div>
       ) : (
-        <div className="space-y-4">
-          {/* Top Scenario Quick-Select Strip (R4) */}
-          {((catalog?.quick_presets || []).length > 0 || hasDiagnosticCapability) && (
-            <div className="card-surface flex flex-wrap items-center gap-2 rounded-xl px-3.5 py-2.5 sm:px-4">
-              <span className="mr-0.5 inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold text-[var(--muted)]">
-                <Sparkles className="h-3.5 w-3.5 text-[var(--brand)]" />
-                {t("场景快选")}
-              </span>
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                {(catalog?.quick_presets || []).map((preset) => {
-                  const active =
-                    !showDiagnosticPane &&
-                    !editingRuleId &&
-                    (activePresetId === preset.id ||
-                      (!activePresetId &&
-                        selectedItems.length === (preset.items || []).length &&
-                        (preset.items || []).every((id) =>
-                          selectedItems.includes(id)
-                        )));
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      aria-pressed={active}
-                      title={preset.description}
-                      onClick={() => {
-                        setDiagnostic("");
-                        setDiagnosticOpen(false);
-                        setDiagnosticConflictNotice("");
-                        selectPreset(preset.id);
-                      }}
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                        active
-                          ? "border-[var(--brand)] bg-[var(--brand-soft)] font-semibold text-[var(--brand-ink)]"
-                          : "border-[var(--line)] bg-[var(--surface-2)]/50 text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:bg-[var(--surface)] hover:text-[var(--ink)]"
-                      }`}
-                    >
-                      <span
-                        className={
-                          active ? "text-[var(--brand)]" : "text-[var(--muted)]"
-                        }
-                      >
-                        {scenarioPresetIcon(preset.id)}
-                      </span>
-                      <span>{preset.name}</span>
-                    </button>
-                  );
-                })}
-                {hasDiagnosticCapability && !protectedSubscription && (
-                  <button
-                    type="button"
-                    aria-pressed={showDiagnosticPane}
-                    onClick={() => {
-                      setDiagnosticOpen(true);
-                      setLaunchError("");
-                      window.setTimeout(() => {
-                        document
-                          .getElementById("wb-step-items")
-                          ?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-                      }, 50);
-                    }}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                      showDiagnosticPane
-                        ? "border-[var(--brand)] bg-[var(--brand-soft)] font-semibold text-[var(--brand-ink)]"
-                        : "border-[var(--line)] bg-[var(--surface-2)]/50 text-[var(--ink-2)] hover:border-[var(--brand-line)] hover:bg-[var(--surface)] hover:text-[var(--ink)]"
-                    }`}
-                  >
-                    <Radio
-                      className={`h-3.5 w-3.5 ${
-                        showDiagnosticPane
-                          ? "text-[var(--brand)]"
-                          : "text-[var(--muted)]"
-                      }`}
-                    />
-                    <span>{t("高级网络诊断")}</span>
-                  </button>
-                )}
-              </div>
-              <a
-                href="#subscriptions"
-                className="btn-ghost ml-auto hidden shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--brand-ink)] sm:inline-flex"
-              >
-                <Layers className="h-3.5 w-3.5" />
-                <span>{t("订阅库")}</span>
-              </a>
-            </div>
-          )}
-
-          {/* Desktop Two-Column Sticky Layout / Mobile Natural Single-Column Flow */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_356px] lg:items-start lg:gap-5 xl:grid-cols-[minmax(0,1fr)_376px]">
-            {/* Left Primary Configuration Flow */}
-            <div className="min-w-0 space-y-4">
-              {/* Card 1: Proxy Node Source Input + Direct Subscription Picker + Inline Subscription Overview */}
-              <section
-                id="wb-step-source"
-                className="card-surface overflow-hidden rounded-xl"
-              >
-                <InputCanvas
-                  inputText={inputText}
-                  onInputTextChange={(val) => {
-                    subLoadRequest.current++;
-                    setLoadingSubId(null);
-                    setInputText(val);
-                    if (fileName) setFileName("");
-                    if (linkedSubscription && val !== linkedSourceText) {
-                      setLinkedSubscription(null);
-                      setLinkedSourceText("");
-                      setProtectedSubscription(false);
-                    }
-                    if (subInfo) {
-                      setSubInfo(null);
-                      setSubInfoSource("");
-                    }
-                    setLaunchError("");
-                  }}
-                  fileName={fileName}
-                  onFileSelected={(file) => {
-                    subLoadRequest.current++;
-                    setLoadingSubId(null);
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_308px] lg:items-start lg:gap-5 xl:grid-cols-[minmax(0,1fr)_324px]">
+          {/* Left Unified Composer Surface (hairline-divided, zero nested card stacks) */}
+          <div className="card-surface min-w-0 divide-y divide-[var(--line)] overflow-hidden rounded-xl">
+            {/* Section 1: Proxy Node Source Input + Direct Subscription Picker + Inline Traffic Strip */}
+            <section id="wb-step-source">
+              <InputCanvas
+                inputText={inputText}
+                onInputTextChange={(val) => {
+                  subLoadRequest.current++;
+                  setLoadingSubId(null);
+                  setInputText(val);
+                  if (fileName) setFileName("");
+                  if (linkedSubscription && val !== linkedSourceText) {
                     setLinkedSubscription(null);
                     setLinkedSourceText("");
                     setProtectedSubscription(false);
-                    handleFile(file);
-                  }}
-                  onPasteClipboard={() => {
-                    subLoadRequest.current++;
-                    setLoadingSubId(null);
-                    setLinkedSubscription(null);
-                    setLinkedSourceText("");
-                    setProtectedSubscription(false);
-                    void pasteFromClipboard();
-                  }}
-                  onQuickLaunch={() => {
-                    if (!submitting && !inputTooLarge && !needsBackendPick) {
-                      void startTest();
-                    }
-                  }}
-                  onFetchSubInfo={() => {
-                    void fetchSubInfo();
-                  }}
-                  subInfoLoading={subInfoLoading}
-                  onClear={() => {
-                    subLoadRequest.current++;
-                    setLoadingSubId(null);
-                    setInputText("");
-                    setFileName("");
-                    setHttpKind("auto");
-                    setLinkedSubscription(null);
-                    setLinkedSourceText("");
+                  }
+                  if (subInfo) {
+                    setSubInfo(null);
+                    setSubInfoSource("");
+                  }
+                  setLaunchError("");
+                }}
+                fileName={fileName}
+                onFileSelected={(file) => {
+                  subLoadRequest.current++;
+                  setLoadingSubId(null);
+                  setLinkedSubscription(null);
+                  setLinkedSourceText("");
+                  setProtectedSubscription(false);
+                  handleFile(file);
+                }}
+                onPasteClipboard={() => {
+                  subLoadRequest.current++;
+                  setLoadingSubId(null);
+                  setLinkedSubscription(null);
+                  setLinkedSourceText("");
+                  setProtectedSubscription(false);
+                  void pasteFromClipboard();
+                }}
+                onFetchSubInfo={() => {
+                  void fetchSubInfo();
+                }}
+                subInfoLoading={subInfoLoading}
+                onClear={() => {
+                  subLoadRequest.current++;
+                  setLoadingSubId(null);
+                  setInputText("");
+                  setFileName("");
+                  setHttpKind("auto");
+                  setLinkedSubscription(null);
+                  setLinkedSourceText("");
+                  setProtectedSubscription(false);
+                  setSubInfo(null);
+                  setSubInfoSource("");
+                  clearPreview();
+                  setDiagnostics(null);
+                }}
+                httpKind={httpKind}
+                onHttpKindChange={setHttpKind}
+                inputSummary={inputSummary}
+                inputByteSize={inputByteSize}
+                inputTooLarge={inputTooLarge}
+                previewStats={inputPreviewStats}
+                hasActiveFilters={hasActiveFilters}
+                subscriptions={subscriptions}
+                selectedSubscription={linkedSubscription}
+                protectedSubscription={protectedSubscription}
+                loadingSubscriptionId={loadingSubId}
+                onSelectSubscription={(sub) => {
+                  void loadSubscriptionIntoWorkbench(sub);
+                }}
+                onClearSubscription={() => {
+                  subLoadRequest.current++;
+                  setLoadingSubId(null);
+                  setLinkedSubscription(null);
+                  setLinkedSourceText("");
+                  if (protectedSubscription) {
                     setProtectedSubscription(false);
                     setSubInfo(null);
                     setSubInfoSource("");
-                    clearPreview();
-                    setDiagnostics(null);
-                  }}
-                  httpKind={httpKind}
-                  onHttpKindChange={setHttpKind}
-                  inputSummary={inputSummary}
-                  inputByteSize={inputByteSize}
-                  inputTooLarge={inputTooLarge}
-                  subscriptions={subscriptions}
-                  selectedSubscription={linkedSubscription}
-                  protectedSubscription={protectedSubscription}
-                  loadingSubscriptionId={loadingSubId}
-                  onSelectSubscription={(sub) => {
-                    void loadSubscriptionIntoWorkbench(sub);
-                  }}
-                  onClearSubscription={() => {
-                    subLoadRequest.current++;
-                    setLoadingSubId(null);
-                    setLinkedSubscription(null);
-                    setLinkedSourceText("");
-                    if (protectedSubscription) {
-                      setProtectedSubscription(false);
+                  }
+                }}
+                canSaveToLibrary={canManageSubs}
+                onSaveToLibrary={() => {
+                  setSaveSubName(guessSubscriptionName(inputText, fileName));
+                  setSaveSubTags("");
+                  setSaveSubNote("");
+                  setSaveSubError("");
+                  setSaveSubModalOpen(true);
+                }}
+              />
+
+              {subInfo && (
+                <div className="border-t border-[var(--line)] bg-[var(--surface-2)]/25 px-5 py-2.5 sm:px-6">
+                  <SubscriptionInfoCard
+                    info={subInfo}
+                    source={subInfoSource}
+                    onDismiss={() => {
                       setSubInfo(null);
                       setSubInfoSource("");
-                    }
-                  }}
-                  canSaveToLibrary={canManageSubs}
-                  onSaveToLibrary={() => {
-                    setSaveSubName(guessSubscriptionName(inputText, fileName));
-                    setSaveSubTags("");
-                    setSaveSubNote("");
-                    setSaveSubError("");
-                    setSaveSubModalOpen(true);
-                  }}
-                />
+                    }}
+                  />
+                </div>
+              )}
+            </section>
 
-                {subInfo && (
-                  <div className="border-t border-[var(--line)] px-4 py-3 sm:px-5">
-                    <SubscriptionInfoCard
-                      info={subInfo}
-                      source={subInfoSource}
-                      onDismiss={() => {
-                        setSubInfo(null);
-                        setSubInfoSource("");
-                      }}
-                    />
-                  </div>
-                )}
-              </section>
-
-              {/* Dedicated Spacious Node Preview & Subset Selector (R4: Moved out of narrow sidebar) */}
-              {(preview || activeCandidateNodes.length > 0) &&
-                (() => {
-                  const previewRestrictions = preview?.restrictions || [];
-                  const previewFailures = preview?.failures || [];
-                  const totalParsedValid =
-                    preview?.valid ?? activeCandidateNodes.length;
-                  const totalFiltered =
-                    activeCandidateNodes.length > 0
-                      ? activeCandidateNodes.length
-                      : preview?.filtered ?? 0;
-                  const previewZeroNodes = totalFiltered <= 0;
-                  const overDiagLimit = Boolean(
-                    diagnostic &&
-                      diagnosticMaxNodes &&
-                      effectiveSelectedIds.length > diagnosticMaxNodes
-                  );
-                  const previewIsError =
+            {/* Optional Inline Node Preview & Subset Selector */}
+            {(preview || activeCandidateNodes.length > 0) &&
+              (() => {
+                const previewRestrictions = preview?.restrictions || [];
+                const previewFailures = preview?.failures || [];
+                const totalParsedValid =
+                  preview?.valid ?? activeCandidateNodes.length;
+                const totalFiltered =
+                  activeCandidateNodes.length > 0
+                    ? activeCandidateNodes.length
+                    : preview?.filtered ?? 0;
+                const previewZeroNodes = totalFiltered <= 0;
+                const overDiagLimit = Boolean(
+                  diagnostic &&
+                    diagnosticMaxNodes &&
+                    effectiveSelectedIds.length > diagnosticMaxNodes
+                );
+                const previewIsError =
+                  Boolean(
+                    !previewStale &&
+                      preview &&
+                      (previewRestrictions.length > 0 ||
+                        (previewZeroNodes && totalParsedValid <= 0) ||
+                        (previewFailures.length > 0 && previewZeroNodes))
+                  ) || overDiagLimit;
+                const previewIsWarn =
+                  !previewIsError &&
+                  (Boolean(candidateNotice) ||
+                    (activeCandidateNodes.length > 0 &&
+                      effectiveSelectedIds.length === 0) ||
                     Boolean(
                       !previewStale &&
                         preview &&
-                        (previewRestrictions.length > 0 ||
-                          (previewZeroNodes && totalParsedValid <= 0) ||
-                          (previewFailures.length > 0 && previewZeroNodes))
-                    ) || overDiagLimit;
-                  const previewIsWarn =
-                    !previewIsError &&
-                    (Boolean(candidateNotice) ||
-                      (activeCandidateNodes.length > 0 &&
-                        effectiveSelectedIds.length === 0) ||
-                      Boolean(
-                        !previewStale &&
-                          preview &&
-                          (previewZeroNodes ||
-                            previewFailures.length > 0 ||
-                            (preview.warnings || []).length > 0)
-                      ));
-                  const selectedSet = new Set(effectiveSelectedIds);
-                  const q = previewSearch.trim().toLowerCase();
-                  const matchedNodes = previewNodesSource.filter((n) => {
-                    if (
-                      previewProtoFilter &&
-                      (n.protocol || "unknown").toLowerCase() !==
-                        previewProtoFilter
-                    ) {
-                      return false;
-                    }
-                    if (!q) return true;
-                    return (
-                      n.name.toLowerCase().includes(q) ||
-                      n.protocol.toLowerCase().includes(q)
-                    );
-                  });
-                  const collapsedLimit = diagnostic ? 24 : 18;
-                  const visibleNodes = previewExpanded
-                    ? matchedNodes
-                    : matchedNodes.slice(0, collapsedLimit);
-                  const hiddenCount = matchedNodes.length - visibleNodes.length;
-                  const matchedIds = matchedNodes.map((n) => n.instance_id);
-                  const canSelectAllMatched =
-                    matchedNodes.length > 0 &&
-                    (!diagnostic ||
-                      !diagnosticMaxNodes ||
-                      matchedNodes.length <= diagnosticMaxNodes);
-
+                        (previewZeroNodes ||
+                          previewFailures.length > 0 ||
+                          (preview.warnings || []).length > 0)
+                    ));
+                const selectedSet = new Set(effectiveSelectedIds);
+                const q = previewSearch.trim().toLowerCase();
+                const matchedNodes = previewNodesSource.filter((n) => {
+                  if (
+                    previewProtoFilter &&
+                    (n.protocol || "unknown").toLowerCase() !==
+                      previewProtoFilter
+                  ) {
+                    return false;
+                  }
+                  if (!q) return true;
                   return (
-                    <section
-                      id="workbench-preview-panel"
-                      className={`card-surface scroll-mt-20 overflow-hidden rounded-xl ${
-                        previewIsError
-                          ? "border-[var(--bad-line)]"
-                          : previewIsWarn
-                            ? "border-[var(--warn-line)]"
-                            : ""
-                      }`}
-                    >
-                      <div className="p-4 sm:p-5">
-                        <div className="flex flex-wrap items-start justify-between gap-2.5">
-                          <div className="min-w-0 flex-1 space-y-1.5">
-                            <div className="flex flex-wrap items-center gap-2">
-                              {previewIsError ? (
-                                <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--bad)]" />
-                              ) : previewIsWarn ? (
-                                <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--warn)]" />
-                              ) : (
-                                <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--ok)]" />
-                              )}
-                              <h2 className="text-sm font-semibold tracking-tight text-[var(--ink)] sm:text-[15px] tabular-nums">
-                                {t("节点预检与子集勾选")}：{totalFiltered} /{" "}
-                                {totalParsedValid}
-                              </h2>
-                            </div>
+                    n.name.toLowerCase().includes(q) ||
+                    n.protocol.toLowerCase().includes(q)
+                  );
+                });
+                const collapsedLimit = diagnostic ? 24 : 18;
+                const visibleNodes = previewExpanded
+                  ? matchedNodes
+                  : matchedNodes.slice(0, collapsedLimit);
+                const hiddenCount = matchedNodes.length - visibleNodes.length;
+                const matchedIds = matchedNodes.map((n) => n.instance_id);
+                const canSelectAllMatched =
+                  matchedNodes.length > 0 &&
+                  (!diagnostic ||
+                    !diagnosticMaxNodes ||
+                    matchedNodes.length <= diagnosticMaxNodes);
 
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {activeCandidateNodes.length > 0 && (
-                                <Badge
-                                  tone={
-                                    overDiagLimit ||
-                                    effectiveSelectedIds.length === 0
-                                      ? "bad"
-                                      : isSubsetSelected
-                                        ? "brand"
-                                        : "ok"
-                                  }
-                                  className="tabular-nums"
-                                >
-                                  {diagnostic && diagnosticMaxNodes
-                                    ? t(
-                                        "已勾选 {0} / 上限 {1}",
-                                        effectiveSelectedIds.length,
-                                        diagnosticMaxNodes
-                                      )
-                                    : t(
-                                        "已勾选 {0} / {1}",
-                                        effectiveSelectedIds.length,
-                                        activeCandidateNodes.length
-                                      )}
-                                </Badge>
-                              )}
-                              {previewStale && preview && (
-                                <Badge tone="info">
-                                  {t("配置已变更 · 开测将按最新配置执行")}
-                                </Badge>
-                              )}
-                              {totalParsedValid > totalFiltered && (
-                                <Badge tone="neutral" className="tabular-nums">
-                                  {t("已排除 {0}", totalParsedValid - totalFiltered)}
-                                </Badge>
-                              )}
-                              {preview &&
-                                preview.estimate?.download_bytes > 0 && (
-                                  <Badge tone="info" className="tabular-nums">
-                                    {t("预估下载")}{" "}
-                                    {formatBytes(
-                                      preview.estimate.download_bytes
-                                    )}
-                                  </Badge>
-                                )}
-                              {preview &&
-                                preview.estimate?.upload_bytes > 0 && (
-                                  <Badge tone="neutral" className="tabular-nums">
-                                    {t("预估上传")}{" "}
-                                    {formatBytes(preview.estimate.upload_bytes)}
-                                  </Badge>
-                                )}
-                            </div>
-                          </div>
+                const previewMetaParts: string[] = [];
+                if (activeCandidateNodes.length > 0) {
+                  previewMetaParts.push(
+                    diagnostic && diagnosticMaxNodes
+                      ? t(
+                          "已勾选 {0} / 上限 {1}",
+                          effectiveSelectedIds.length,
+                          diagnosticMaxNodes
+                        )
+                      : t(
+                          "已勾选 {0} / {1}",
+                          effectiveSelectedIds.length,
+                          activeCandidateNodes.length
+                        )
+                  );
+                }
+                if (totalParsedValid > totalFiltered) {
+                  previewMetaParts.push(
+                    t("已排除 {0}", totalParsedValid - totalFiltered)
+                  );
+                }
+                if (preview && preview.estimate?.download_bytes > 0) {
+                  previewMetaParts.push(
+                    `${t("预估下载")} ${formatBytes(
+                      preview.estimate.download_bytes
+                    )}`
+                  );
+                }
+                if (preview && preview.estimate?.upload_bytes > 0) {
+                  previewMetaParts.push(
+                    `${t("预估上传")} ${formatBytes(
+                      preview.estimate.upload_bytes
+                    )}`
+                  );
+                }
+                if (previewStale && preview) {
+                  previewMetaParts.push(
+                    t("配置已变更 · 开测将按最新配置执行")
+                  );
+                }
 
-                          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                            {(previewStale ||
-                              (Boolean(preview) &&
-                                !previewMatchesSelectedNodes)) && (
-                              <button
-                                type="button"
-                                onClick={runPreview}
-                                className="btn-secondary rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                              >
-                                {t("刷新预览")}
-                              </button>
-                            )}
-                            {previewZeroNodes &&
-                              totalParsedValid > 0 &&
-                              hasActiveFilters && (
-                                <button
-                                  type="button"
-                                  onClick={resetAllFilters}
-                                  className="btn-secondary rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                                >
-                                  {t("清空筛选")}
-                                </button>
-                              )}
-                            <button
-                              type="button"
-                              onClick={clearPreview}
-                              aria-label={t("清除预览")}
-                              title={t("清除预览")}
-                              className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
-                            >
-                              <X className="h-3.5 w-3.5" />
-                              <span>{t("清除预览")}</span>
-                            </button>
-                          </div>
+                return (
+                  <section
+                    id="workbench-preview-panel"
+                    className={`scroll-mt-20 p-5 sm:p-6 ${
+                      previewIsError
+                        ? "bg-[var(--bad-soft)]/20"
+                        : previewIsWarn
+                          ? "bg-[var(--warn-soft)]/15"
+                          : "bg-[var(--surface-2)]/20"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2.5">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {previewIsError ? (
+                            <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--bad)]" />
+                          ) : previewIsWarn ? (
+                            <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--warn)]" />
+                          ) : (
+                            <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--ok)]" />
+                          )}
+                          <h2 className="text-sm font-semibold tracking-tight text-[var(--ink)] tabular-nums">
+                            {t("节点预检与子集勾选")}：{totalFiltered} /{" "}
+                            {totalParsedValid}
+                          </h2>
                         </div>
-
-                        {candidateNotice && (
-                          <div className="mt-3 rounded-lg border border-[var(--warn-line)] bg-[var(--warn-soft)]/55 px-3 py-2 text-xs text-[var(--ink)]">
-                            {candidateNotice}
-                          </div>
-                        )}
-
-                        {overDiagLimit && diagnosticMaxNodes && (
+                        {previewMetaParts.length > 0 && (
                           <div
-                            role="alert"
-                            className="mt-3 text-xs font-medium text-[var(--bad)]"
+                            className={`text-xs tabular-nums ${
+                              overDiagLimit ||
+                              (activeCandidateNodes.length > 0 &&
+                                effectiveSelectedIds.length === 0)
+                                ? "font-medium text-[var(--bad)]"
+                                : "text-[var(--muted)]"
+                            }`}
                           >
-                            {t(
-                              "当前勾选了 {0} 个节点，超出该诊断模式 {1} 个节点上限，请取消部分节点后再启动。",
-                              effectiveSelectedIds.length,
-                              diagnosticMaxNodes
-                            )}
-                          </div>
-                        )}
-
-                        {preview &&
-                          previewRestrictions.length > 0 &&
-                          !previewStale && (
-                            <div className="mt-3 space-y-1 text-xs font-medium text-[var(--bad)]">
-                              {previewRestrictions.map((r, i) => (
-                                <div key={i}>• {r}</div>
-                              ))}
-                            </div>
-                          )}
-
-                        {preview &&
-                          previewFailures.length > 0 &&
-                          !previewStale && (
-                            <div className="mt-3 space-y-1 text-xs text-[var(--bad)]">
-                              {previewFailures.map((f, i) => (
-                                <div key={i}>
-                                  •{" "}
-                                  {f.message ||
-                                    f.detail ||
-                                    f.code ||
-                                    t("节点解析失败")}
-                                </div>
-                              ))}
-                            </div>
-                          )}
-
-                        {preview &&
-                          previewZeroNodes &&
-                          previewRestrictions.length === 0 &&
-                          !previewStale && (
-                            <div className="mt-3 text-xs text-[var(--ink-2)]">
-                              {preview.valid > 0
-                                ? t(
-                                    "当前筛选条件排除了全部 {0} 个节点，请清空筛选或放宽匹配条件。",
-                                    preview.valid
-                                  )
-                                : t(
-                                    "未从当前输入中解析出有效代理节点，请检查订阅链接或节点格式。"
-                                  )}
-                            </div>
-                          )}
-
-                        {preview && (preview.warnings || []).length > 0 && (
-                          <div className="mt-3 text-xs text-[var(--warn)]">
-                            {preview.warnings!.join(" · ")}
-                          </div>
-                        )}
-
-                        {previewNodesSource.length > 0 && (
-                          <div className="mt-3.5 space-y-3 border-t border-[var(--line)] pt-3.5">
-                            {/* Search + Protocol Filter Row */}
-                            <div className="flex flex-wrap items-center justify-between gap-2.5">
-                              {previewNodesSource.length > 4 && (
-                                <SearchInput
-                                  size="sm"
-                                  value={previewSearch}
-                                  onChange={setPreviewSearch}
-                                  placeholder={t("搜索预览节点、地区或协议…")}
-                                  aria-label={t("搜索预览节点或协议…")}
-                                  containerClassName="w-full sm:w-72"
-                                />
-                              )}
-
-                              {previewProtocols.length > 1 && (
-                                <div className="flex flex-wrap items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => setPreviewProtoFilter("")}
-                                    className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                                      !previewProtoFilter
-                                        ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                                        : "border-[var(--line)] bg-[var(--surface-2)]/60 text-[var(--muted)] hover:text-[var(--ink)]"
-                                    }`}
-                                  >
-                                    {t("全部")} ({previewNodesSource.length})
-                                  </button>
-                                  {previewProtocols.map(([proto, count]) => (
-                                    <button
-                                      key={proto}
-                                      type="button"
-                                      onClick={() =>
-                                        setPreviewProtoFilter((prev) =>
-                                          prev === proto ? "" : proto
-                                        )
-                                      }
-                                      className={`rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium uppercase transition-colors tabular-nums ${
-                                        previewProtoFilter === proto
-                                          ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                                          : "border-[var(--line)] bg-[var(--surface-2)]/60 text-[var(--muted)] hover:text-[var(--ink)]"
-                                      }`}
-                                    >
-                                      {proto} {count}
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-
-                            {/* Interactive Node Subset Selection Toolbar */}
-                            {activeCandidateNodes.length > 0 && (
-                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/40 px-3 py-2 text-xs">
-                                <span className="text-[var(--muted)]">
-                                  {t("点击节点勾选或取消，仅对已勾选节点提交")}
-                                </span>
-                                <div className="flex flex-wrap items-center gap-3">
-                                  {canSelectAllMatched ? (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setLaunchError("");
-                                        setSelectedNodeIds(
-                                          reconcileSelectedNodeIds(
-                                            activeCandidateNodes,
-                                            [
-                                              ...effectiveSelectedIds,
-                                              ...matchedIds,
-                                            ]
-                                          )
-                                        );
-                                      }}
-                                      className="font-semibold text-[var(--brand-ink)] hover:underline"
-                                    >
-                                      {t("全选当前")}
-                                    </button>
-                                  ) : (
-                                    diagnostic &&
-                                    diagnosticMaxNodes &&
-                                    matchedNodes.length > 0 && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setLaunchError("");
-                                          setSelectedNodeIds(
-                                            matchedIds.slice(
-                                              0,
-                                              diagnosticMaxNodes
-                                            )
-                                          );
-                                        }}
-                                        className="font-semibold text-[var(--brand-ink)] hover:underline"
-                                      >
-                                        {t("选前 {0} 个", diagnosticMaxNodes)}
-                                      </button>
-                                    )
-                                  )}
-                                  {matchedIds.length > 0 && (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setLaunchError("");
-                                        const matchedSet = new Set(matchedIds);
-                                        const toggled = activeCandidateNodes
-                                          .map((n) => n.instance_id)
-                                          .filter((id) =>
-                                            matchedSet.has(id)
-                                              ? !selectedSet.has(id)
-                                              : selectedSet.has(id)
-                                          );
-                                        setSelectedNodeIds(toggled);
-                                      }}
-                                      className="font-medium text-[var(--ink-2)] hover:text-[var(--brand-ink)]"
-                                    >
-                                      {t("反选当前")}
-                                    </button>
-                                  )}
-                                  {effectiveSelectedIds.length > 0 && (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setLaunchError("");
-                                        setSelectedNodeIds([]);
-                                      }}
-                                      className="font-medium text-[var(--muted)] hover:text-[var(--bad)]"
-                                    >
-                                      {t("清空勾选")}
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                            )}
-
-                            {/* Spacious Multi-Column Node Grid */}
-                            {matchedNodes.length === 0 ? (
-                              <div className="py-3 text-center text-xs text-[var(--muted)]">
-                                {t("没有匹配的预览节点")}
-                              </div>
-                            ) : (
-                              <>
-                                <div
-                                  role="group"
-                                  aria-label={t("勾选要测试的节点")}
-                                  className={`grid grid-cols-1 gap-1.5 sm:grid-cols-2 xl:grid-cols-3 ${
-                                    previewExpanded
-                                      ? "max-h-80 overflow-y-auto pr-1"
-                                      : ""
-                                  }`}
-                                >
-                                  {visibleNodes.map((n) => {
-                                    const checked = selectedSet.has(
-                                      n.instance_id
-                                    );
-                                    return (
-                                      <button
-                                        key={n.instance_id}
-                                        type="button"
-                                        role="checkbox"
-                                        aria-checked={checked}
-                                        data-preview-node-id={n.instance_id}
-                                        title={n.name}
-                                        onClick={() =>
-                                          togglePreviewNode(n.instance_id)
-                                        }
-                                        className={`flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition-colors ${
-                                          checked
-                                            ? "border-[var(--brand)] bg-[var(--brand-soft)]/65 text-[var(--ink)]"
-                                            : "border-[var(--line)] bg-[var(--surface-2)]/40 text-[var(--muted)] hover:border-[var(--line-strong)] hover:bg-[var(--surface)] hover:text-[var(--ink)]"
-                                        }`}
-                                      >
-                                        <span
-                                          aria-hidden="true"
-                                          className={`inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
-                                            checked
-                                              ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
-                                              : "border-[var(--line-strong)] bg-[var(--surface)]"
-                                          }`}
-                                        >
-                                          {checked && (
-                                            <Check className="h-2.5 w-2.5" />
-                                          )}
-                                        </span>
-                                        <span className="min-w-0 flex-1 truncate font-medium">
-                                          <FlagText text={n.name} size="xs" />
-                                        </span>
-                                        <span className="shrink-0 rounded bg-[var(--surface)]/80 px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--muted)]">
-                                          {n.protocol}
-                                        </span>
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-
-                                {(hiddenCount > 0 ||
-                                  (previewExpanded &&
-                                    matchedNodes.length > collapsedLimit)) && (
-                                  <div className="flex justify-center pt-1">
-                                    {hiddenCount > 0 ? (
-                                      <button
-                                        type="button"
-                                        onClick={() => setPreviewExpanded(true)}
-                                        className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium text-[var(--brand-ink)]"
-                                      >
-                                        +{hiddenCount} {t("展开全部节点")}
-                                      </button>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        onClick={() => setPreviewExpanded(false)}
-                                        className="btn-ghost rounded-lg px-3 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
-                                      >
-                                        {t("收起节点列表")}
-                                      </button>
-                                    )}
-                                  </div>
-                                )}
-                              </>
-                            )}
+                            {previewMetaParts.join(" · ")}
                           </div>
                         )}
                       </div>
-                    </section>
-                  );
-                })()}
 
-            {/* Card 2: Test Backend Selector */}
-            <section
-              id="wb-step-backend"
-              className="card-surface overflow-hidden rounded-xl"
-            >
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        {(previewStale ||
+                          (Boolean(preview) &&
+                            !previewMatchesSelectedNodes)) && (
+                          <button
+                            type="button"
+                            onClick={runPreview}
+                            className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
+                          >
+                            {t("刷新预览")}
+                          </button>
+                        )}
+                        {previewZeroNodes &&
+                          totalParsedValid > 0 &&
+                          hasActiveFilters && (
+                            <button
+                              type="button"
+                              onClick={resetAllFilters}
+                              className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
+                            >
+                              {t("清空筛选")}
+                            </button>
+                          )}
+                        <button
+                          type="button"
+                          onClick={clearPreview}
+                          aria-label={t("清除预览")}
+                          title={t("清除预览")}
+                          className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                          <span>{t("清除预览")}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {candidateNotice && (
+                      <div className="mt-3 rounded-lg bg-[var(--warn-soft)]/55 px-3 py-2 text-xs text-[var(--ink)]">
+                        {candidateNotice}
+                      </div>
+                    )}
+
+                    {overDiagLimit && diagnosticMaxNodes && (
+                      <div
+                        role="alert"
+                        className="mt-3 text-xs font-medium text-[var(--bad)]"
+                      >
+                        {t(
+                          "当前勾选了 {0} 个节点，超出该诊断模式 {1} 个节点上限，请取消部分节点后再启动。",
+                          effectiveSelectedIds.length,
+                          diagnosticMaxNodes
+                        )}
+                      </div>
+                    )}
+
+                    {preview &&
+                      previewRestrictions.length > 0 &&
+                      !previewStale && (
+                        <div className="mt-3 space-y-1 text-xs font-medium text-[var(--bad)]">
+                          {previewRestrictions.map((r, i) => (
+                            <div key={i}>• {r}</div>
+                          ))}
+                        </div>
+                      )}
+
+                    {preview &&
+                      previewFailures.length > 0 &&
+                      !previewStale && (
+                        <div className="mt-3 space-y-1 text-xs text-[var(--bad)]">
+                          {previewFailures.map((f, i) => (
+                            <div key={i}>
+                              •{" "}
+                              {f.message ||
+                                f.detail ||
+                                f.code ||
+                                t("节点解析失败")}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                    {preview &&
+                      previewZeroNodes &&
+                      previewRestrictions.length === 0 &&
+                      !previewStale && (
+                        <div className="mt-3 text-xs text-[var(--ink-2)]">
+                          {preview.valid > 0
+                            ? t(
+                                "当前筛选条件排除了全部 {0} 个节点，请清空筛选或放宽匹配条件。",
+                                preview.valid
+                              )
+                            : t(
+                                "未从当前输入中解析出有效代理节点，请检查订阅链接或节点格式。"
+                              )}
+                        </div>
+                      )}
+
+                    {preview && (preview.warnings || []).length > 0 && (
+                      <div className="mt-3 text-xs text-[var(--warn)]">
+                        {preview.warnings!.join(" · ")}
+                      </div>
+                    )}
+
+                    {previewNodesSource.length > 0 && (
+                      <div className="mt-3.5 space-y-3 border-t border-[var(--line)] pt-3.5">
+                        {/* Search + Protocol Filter Row */}
+                        <div className="flex flex-wrap items-center justify-between gap-2.5">
+                          {previewNodesSource.length > 4 && (
+                            <SearchInput
+                              size="sm"
+                              value={previewSearch}
+                              onChange={setPreviewSearch}
+                              placeholder={t("搜索预览节点、地区或协议…")}
+                              aria-label={t("搜索预览节点或协议…")}
+                              containerClassName="w-full sm:w-72"
+                            />
+                          )}
+
+                          {previewProtocols.length > 1 && (
+                            <div className="flex flex-wrap items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => setPreviewProtoFilter("")}
+                                className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                                  !previewProtoFilter
+                                    ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                                    : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--ink)]"
+                                }`}
+                              >
+                                {t("全部")} ({previewNodesSource.length})
+                              </button>
+                              {previewProtocols.map(([proto, count]) => (
+                                <button
+                                  key={proto}
+                                  type="button"
+                                  onClick={() =>
+                                    setPreviewProtoFilter((prev) =>
+                                      prev === proto ? "" : proto
+                                    )
+                                  }
+                                  className={`rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium uppercase transition-colors tabular-nums ${
+                                    previewProtoFilter === proto
+                                      ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                                      : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--ink)]"
+                                  }`}
+                                >
+                                  {proto} {count}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Interactive Node Subset Selection Toolbar */}
+                        {activeCandidateNodes.length > 0 && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="text-[var(--muted)]">
+                              {t("点击节点勾选或取消，仅对已勾选节点提交")}
+                            </span>
+                            <div className="flex flex-wrap items-center gap-3">
+                              {canSelectAllMatched ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setLaunchError("");
+                                    setSelectedNodeIds(
+                                      reconcileSelectedNodeIds(
+                                        activeCandidateNodes,
+                                        [
+                                          ...effectiveSelectedIds,
+                                          ...matchedIds,
+                                        ]
+                                      )
+                                    );
+                                  }}
+                                  className="font-semibold text-[var(--brand-ink)] hover:underline"
+                                >
+                                  {t("全选当前")}
+                                </button>
+                              ) : (
+                                diagnostic &&
+                                diagnosticMaxNodes &&
+                                matchedNodes.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setLaunchError("");
+                                      setSelectedNodeIds(
+                                        matchedIds.slice(0, diagnosticMaxNodes)
+                                      );
+                                    }}
+                                    className="font-semibold text-[var(--brand-ink)] hover:underline"
+                                  >
+                                    {t("选前 {0} 个", diagnosticMaxNodes)}
+                                  </button>
+                                )
+                              )}
+                              {matchedIds.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setLaunchError("");
+                                    const matchedSet = new Set(matchedIds);
+                                    const toggled = activeCandidateNodes
+                                      .map((n) => n.instance_id)
+                                      .filter((id) =>
+                                        matchedSet.has(id)
+                                          ? !selectedSet.has(id)
+                                          : selectedSet.has(id)
+                                      );
+                                    setSelectedNodeIds(toggled);
+                                  }}
+                                  className="font-medium text-[var(--ink-2)] hover:text-[var(--brand-ink)]"
+                                >
+                                  {t("反选当前")}
+                                </button>
+                              )}
+                              {effectiveSelectedIds.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setLaunchError("");
+                                    setSelectedNodeIds([]);
+                                  }}
+                                  className="font-medium text-[var(--muted)] hover:text-[var(--bad)]"
+                                >
+                                  {t("清空勾选")}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Spacious Multi-Column Node Grid */}
+                        {matchedNodes.length === 0 ? (
+                          <div className="py-3 text-center text-xs text-[var(--muted)]">
+                            {t("没有匹配的预览节点")}
+                          </div>
+                        ) : (
+                          <>
+                            <div
+                              role="group"
+                              aria-label={t("勾选要测试的节点")}
+                              className={`grid grid-cols-1 gap-1.5 sm:grid-cols-2 xl:grid-cols-3 ${
+                                previewExpanded
+                                  ? "max-h-80 overflow-y-auto pr-1"
+                                  : ""
+                              }`}
+                            >
+                              {visibleNodes.map((n) => {
+                                const checked = selectedSet.has(n.instance_id);
+                                return (
+                                  <button
+                                    key={n.instance_id}
+                                    type="button"
+                                    role="checkbox"
+                                    aria-checked={checked}
+                                    data-preview-node-id={n.instance_id}
+                                    title={n.name}
+                                    onClick={() =>
+                                      togglePreviewNode(n.instance_id)
+                                    }
+                                    className={`flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors ${
+                                      checked
+                                        ? "border-[var(--brand)] bg-[var(--brand-soft)]/60 text-[var(--ink)]"
+                                        : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
+                                    }`}
+                                  >
+                                    <span
+                                      aria-hidden="true"
+                                      className={`inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
+                                        checked
+                                          ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
+                                          : "border-[var(--line-strong)] bg-[var(--surface)]"
+                                      }`}
+                                    >
+                                      {checked && (
+                                        <Check className="h-2.5 w-2.5" />
+                                      )}
+                                    </span>
+                                    <span className="min-w-0 flex-1 truncate font-medium">
+                                      <FlagText text={n.name} size="xs" />
+                                    </span>
+                                    <span className="shrink-0 font-mono text-[10px] uppercase text-[var(--muted)]">
+                                      {n.protocol}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {(hiddenCount > 0 ||
+                              (previewExpanded &&
+                                matchedNodes.length > collapsedLimit)) && (
+                              <div className="flex justify-center pt-1">
+                                {hiddenCount > 0 ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewExpanded(true)}
+                                    className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium text-[var(--brand-ink)]"
+                                  >
+                                    +{hiddenCount} {t("展开全部节点")}
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewExpanded(false)}
+                                    className="btn-ghost rounded-lg px-3 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                                  >
+                                    {t("收起节点列表")}
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </section>
+                );
+              })()}
+
+            {/* Section 2: Test Backend Selector */}
+            <section id="wb-step-backend">
               <BackendSelectorBar
                 backends={catalog?.backends || []}
                 selectedBackends={selectedBackends}
@@ -2924,10 +2859,10 @@ export function WorkbenchPage({
               />
             </section>
 
-            {/* Card 3: Test Mode / Items / Diagnostic Picker + In-Place Advanced Drawer */}
-            <section className="card-surface overflow-hidden rounded-xl">
+            {/* Section 3: Test Mode / Items / Diagnostic Picker */}
+            <section id="wb-step-items">
               {hasDiagnosticCapability && !protectedSubscription && (
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--surface-2)]/25 px-4 py-2.5 sm:px-5">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-4 sm:px-6 sm:pt-5">
                   <SegmentedControl<"standard" | "diagnostic">
                     size="sm"
                     ariaLabel={t("测试类型")}
@@ -2958,123 +2893,144 @@ export function WorkbenchPage({
                   />
 
                   {diagnostic && (
-                    <Badge tone="brand">{t(diagnosticLabels[diagnostic])}</Badge>
+                    <span className="text-xs font-medium text-[var(--brand-ink)]">
+                      {t(diagnosticLabels[diagnostic])}
+                    </span>
                   )}
                 </div>
               )}
 
-              <div id="wb-step-items">
-                {showDiagnosticPane ? (
-                  <div className="p-4 sm:p-5">
-                    <DiagnosticPicker
-                      hideResetButton
-                      loadedDirectionControls={loadedDirectionControls}
-                      backends={diagnosticHosts}
-                      items={selectedItems}
-                      mode={diagnostic}
-                      disabled={submitting}
-                      configChangedNotice={diagnosticConflictNotice}
-                      params={(!previewStale && preview?.params) || currentParams}
-                      count={effectiveNodeCount}
-                      onChange={(nextMode) => {
-                        setDiagnostic(nextMode);
-                        setDiagnosticConflictNotice("");
-                        setCandidateNotice("");
-                        setLaunchError("");
-                        if (nextMode) {
-                          setDiagnosticOpen(true);
-                        }
-                        if (preview && preview.params?.diagnostic !== nextMode) {
-                          setPreview(null);
-                          setPreviewConfigKey("");
-                        }
-                      }}
-                    />
-                  </div>
-                ) : (
-                  <TestItemsBar
-                    groupId={activeGroup}
-                    quickPresets={catalog?.quick_presets || []}
-                    rules={catalog?.rules || []}
-                    items={catalog?.items || []}
-                    itemsById={itemsById}
-                    selectedItems={selectedItems}
-                    activePresetId={activePresetId}
-                    editingRuleId={editingRuleId}
-                    ruleModified={ruleModified}
-                    defaultItemsSource={defaultItemsSource}
-                    unavailableSelected={unavailableSelected}
-                    availabilityOf={availabilityOf}
-                    onSelectPreset={selectPreset}
-                    onSelectRule={(rule) => applyRuleToState(rule, catalog)}
-                    onToggleItem={onItemClick}
-                    onSelectCategoryAll={handleSelectCategoryAll}
-                    onClearCategory={handleClearCategory}
-                    onRemoveUnavailable={removeUnavailableItems}
-                    canSaveSpaceDefault={canSaveRule}
-                    savingSpaceDefault={savingSpaceDefault}
-                    onOpenSaveSpaceDefault={() => {
-                      const hasPinned =
-                        (catalog?.default_backends_pinned || []).length > 0;
-                      setPinDefaultBackends(
-                        hasPinned && selectedBackends.length > 0
-                      );
-                      setSpaceDefaultModalOpen(true);
+              {showDiagnosticPane ? (
+                <div className="p-5 sm:p-6">
+                  <DiagnosticPicker
+                    hideResetButton
+                    loadedDirectionControls={loadedDirectionControls}
+                    backends={diagnosticHosts}
+                    items={selectedItems}
+                    mode={diagnostic}
+                    disabled={submitting}
+                    configChangedNotice={diagnosticConflictNotice}
+                    params={(!previewStale && preview?.params) || currentParams}
+                    count={effectiveNodeCount}
+                    onChange={(nextMode) => {
+                      setDiagnostic(nextMode);
+                      setDiagnosticConflictNotice("");
+                      setCandidateNotice("");
+                      setLaunchError("");
+                      if (nextMode) {
+                        setDiagnosticOpen(true);
+                      }
+                      if (preview && preview.params?.diagnostic !== nextMode) {
+                        setPreview(null);
+                        setPreviewConfigKey("");
+                      }
                     }}
                   />
-                )}
+                </div>
+              ) : (
+                <TestItemsBar
+                  groupId={activeGroup}
+                  quickPresets={catalog?.quick_presets || []}
+                  rules={catalog?.rules || []}
+                  items={catalog?.items || []}
+                  itemsById={itemsById}
+                  selectedItems={selectedItems}
+                  activePresetId={activePresetId}
+                  editingRuleId={editingRuleId}
+                  ruleModified={ruleModified}
+                  defaultItemsSource={defaultItemsSource}
+                  unavailableSelected={unavailableSelected}
+                  availabilityOf={availabilityOf}
+                  onSelectPreset={selectPreset}
+                  onSelectRule={(rule) => applyRuleToState(rule, catalog)}
+                  onToggleItem={onItemClick}
+                  onSelectCategoryAll={handleSelectCategoryAll}
+                  onClearCategory={handleClearCategory}
+                  onRemoveUnavailable={removeUnavailableItems}
+                  canSaveSpaceDefault={canSaveRule}
+                  savingSpaceDefault={savingSpaceDefault}
+                  onOpenSaveSpaceDefault={() => {
+                    const hasPinned =
+                      (catalog?.default_backends_pinned || []).length > 0;
+                    setPinDefaultBackends(
+                      hasPinned && selectedBackends.length > 0
+                    );
+                    setSpaceDefaultModalOpen(true);
+                  }}
+                  onOpenSaveRule={canSaveRule ? openSaveRuleModal : undefined}
+                />
+              )}
+            </section>
+
+            {/* Section 4: Progressive Disclosure Bar & Flattened AdvancedDrawer */}
+            <section
+              id="workbench-advanced"
+              className="px-5 py-3.5 sm:px-6"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  aria-expanded={advancedOpen}
+                  onClick={() => setAdvancedOpen((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium transition-colors ${
+                    advancedOpen || advancedOverrideCount > 0
+                      ? "bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                      : "btn-ghost -ml-2 text-[var(--ink-2)] hover:text-[var(--ink)]"
+                  }`}
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  <span>{t("筛选与高级参数")}</span>
+                  {advancedOverrideCount > 0 && (
+                    <span className="font-mono text-[11px] font-semibold tabular-nums">
+                      ({advancedOverrideCount})
+                    </span>
+                  )}
+                  {advancedOpen ? (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+                  )}
+                </button>
+
+                {!hasDiagnosticCapability &&
+                  account?.role === "admin" &&
+                  !activeGroup && (
+                    <a
+                      href="#admin/backends"
+                      className="btn-ghost inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-[var(--muted)] hover:text-[var(--brand-ink)]"
+                    >
+                      <Radio className="h-3.5 w-3.5" />
+                      <span>
+                        {t("高级网络诊断")} · {t("前往测速后端开启")}
+                      </span>
+                    </a>
+                  )}
               </div>
 
-              {/* In-Place Progressive Disclosure Bar & Immediate AdvancedDrawer */}
-              <div
-                id="workbench-advanced"
-                className="border-t border-[var(--line)] bg-[var(--surface-2)]/20 px-4 py-3 sm:px-5"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    aria-expanded={advancedOpen}
-                    onClick={() => setAdvancedOpen((v) => !v)}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                      advancedOpen || advancedOverrideCount > 0
-                        ? "border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                        : "btn-ghost text-[var(--ink-2)] hover:text-[var(--ink)]"
-                    }`}
-                  >
-                    <SlidersHorizontal className="h-3.5 w-3.5" />
-                    <span>{t("筛选与高级参数")}</span>
-                    {advancedOverrideCount > 0 && (
-                      <span className="rounded-md bg-[var(--brand)] px-1.5 py-px text-[11px] font-semibold text-[var(--brand-on)] tabular-nums">
-                        {advancedOverrideCount}
-                      </span>
-                    )}
-                    {advancedOpen ? (
-                      <ChevronUp className="h-3.5 w-3.5" />
-                    ) : (
-                      <ChevronDown className="h-3.5 w-3.5 opacity-70" />
-                    )}
-                  </button>
+              {!showDiagnosticPane && workbenchDiagnosticBlocked && (
+                <AlertBanner
+                  tone="bad"
+                  className="mt-3"
+                  title={workbenchDiagnosticBlocked}
+                  actions={
+                    <button
+                      type="button"
+                      onClick={() => setDiagnosticOpen(true)}
+                      className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
+                    >
+                      {t("展开高级诊断")}
+                    </button>
+                  }
+                />
+              )}
 
-                  {!hasDiagnosticCapability &&
-                    account?.role === "admin" &&
-                    !activeGroup && (
-                      <a
-                        href="#admin/backends"
-                        className="btn-ghost inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--brand-ink)]"
-                      >
-                        <Radio className="h-3.5 w-3.5" />
-                        <span>
-                          {t("高级网络诊断")} · {t("前往测速后端开启")}
-                        </span>
-                      </a>
-                    )}
-                </div>
-
-                {!showDiagnosticPane && workbenchDiagnosticBlocked && (
+              {!showDiagnosticPane &&
+                !workbenchDiagnosticBlocked &&
+                diagnosticConflictNotice && (
                   <AlertBanner
-                    tone="bad"
+                    tone="warn"
                     className="mt-3"
-                    title={workbenchDiagnosticBlocked}
+                    title={t("诊断配置已更新，请核对最新条件后重新确认")}
                     actions={
                       <button
                         type="button"
@@ -3084,276 +3040,132 @@ export function WorkbenchPage({
                         {t("展开高级诊断")}
                       </button>
                     }
+                  >
+                    <p className="break-words text-xs text-[var(--ink-2)]">
+                      {diagnosticConflictNotice}
+                    </p>
+                  </AlertBanner>
+                )}
+
+              {advancedOpen && (
+                <div className="mt-3.5">
+                  <AdvancedDrawer
+                    activeTab={advancedTab}
+                    onTabChange={setAdvancedTab}
+                    onClose={() => setAdvancedOpen(false)}
+                    hasActiveFilters={hasActiveFilters}
+                    includeText={includeText}
+                    onChangeIncludeText={(v) => {
+                      setIncludeText(v);
+                      if (editingRuleId) setRuleModified(true);
+                    }}
+                    excludeText={excludeText}
+                    onChangeExcludeText={(v) => {
+                      setExcludeText(v);
+                      if (editingRuleId) setRuleModified(true);
+                    }}
+                    includeRegex={includeRegex}
+                    onChangeIncludeRegex={(v) => {
+                      setIncludeRegex(v);
+                      if (editingRuleId) setRuleModified(true);
+                    }}
+                    includeRegexErr={includeRegexErr}
+                    excludeRegex={excludeRegex}
+                    onChangeExcludeRegex={(v) => {
+                      setExcludeRegex(v);
+                      if (editingRuleId) setRuleModified(true);
+                    }}
+                    excludeRegexErr={excludeRegexErr}
+                    selectedProtocols={selectedProtocols}
+                    onToggleProtocol={(proto) => {
+                      if (editingRuleId) setRuleModified(true);
+                      setSelectedProtocols((prev) =>
+                        prev.includes(proto)
+                          ? prev.filter((x) => x !== proto)
+                          : [...prev, proto]
+                      );
+                    }}
+                    onResetFilters={resetAllFilters}
+                    selectedBackendsCount={selectedBackends.length}
+                    hasDownloadItem={hasDownloadItem}
+                    hasUploadItem={hasUploadItem}
+                    effectiveSpeed={effectiveSpeed}
+                    downloadSec={downloadSec}
+                    onChangeDownloadSec={(v) => {
+                      setDownloadSec(v);
+                      if (editingRuleId) setRuleModified(true);
+                    }}
+                    uploadSec={uploadSec}
+                    onChangeUploadSec={(v) => {
+                      setUploadSec(v);
+                      if (editingRuleId) setRuleModified(true);
+                    }}
+                    downloadThreads={downloadThreads}
+                    onChangeDownloadThreads={(v) => {
+                      setDownloadThreads(v);
+                      if (editingRuleId) setRuleModified(true);
+                    }}
+                    uploadThreads={uploadThreads}
+                    onChangeUploadThreads={(v) => {
+                      setUploadThreads(v);
+                      if (editingRuleId) setRuleModified(true);
+                    }}
+                    perNodeDlMiB={perNodeDlMiB}
+                    onChangePerNodeDlMiB={(v) => {
+                      setPerNodeDlMiB(v);
+                      if (editingRuleId) setRuleModified(true);
+                    }}
+                    perNodeUlMiB={perNodeUlMiB}
+                    onChangePerNodeUlMiB={(v) => {
+                      setPerNodeUlMiB(v);
+                      if (editingRuleId) setRuleModified(true);
+                    }}
+                    concurrency={concurrency}
+                    onChangeConcurrency={(v) => {
+                      setConcurrency(v);
+                      if (editingRuleId) setRuleModified(true);
+                    }}
+                    singleTimeout={singleTimeout}
+                    onChangeSingleTimeout={(v) => {
+                      setSingleTimeout(v);
+                      if (editingRuleId) setRuleModified(true);
+                    }}
+                    defaultSingleTimeout={
+                      catalog?.default_params?.single_timeout_seconds || 10
+                    }
+                    scriptTimeout={scriptTimeout}
+                    onChangeScriptTimeout={(v) => {
+                      setScriptTimeout(v);
+                      if (editingRuleId) setRuleModified(true);
+                    }}
+                    defaultScriptTimeout={
+                      catalog?.default_params?.script_timeout_seconds || 20
+                    }
+                    sortBy={sortBy}
+                    onChangeSortBy={(v) => {
+                      setSortBy(v);
+                      if (editingRuleId) setRuleModified(true);
+                    }}
+                    backendMode={backendMode}
+                    onChangeBackendMode={(v) => {
+                      setBackendMode(v);
+                      if (editingRuleId) setRuleModified(true);
+                    }}
+                    ephemeral={ephemeral}
+                    onChangeEphemeral={setEphemeral}
                   />
-                )}
-
-                {!showDiagnosticPane &&
-                  !workbenchDiagnosticBlocked &&
-                  diagnosticConflictNotice && (
-                    <AlertBanner
-                      tone="warn"
-                      className="mt-3"
-                      title={t("诊断配置已更新，请核对最新条件后重新确认")}
-                      actions={
-                        <button
-                          type="button"
-                          onClick={() => setDiagnosticOpen(true)}
-                          className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
-                        >
-                          {t("展开高级诊断")}
-                        </button>
-                      }
-                    >
-                      <p className="break-words text-xs text-[var(--ink-2)]">
-                        {diagnosticConflictNotice}
-                      </p>
-                    </AlertBanner>
-                  )}
-
-                {advancedOpen && (
-                  <div className="mt-3">
-                    <AdvancedDrawer
-                      activeTab={advancedTab}
-                      onTabChange={setAdvancedTab}
-                      onClose={() => setAdvancedOpen(false)}
-                      hasActiveFilters={hasActiveFilters}
-                      includeText={includeText}
-                      onChangeIncludeText={(v) => {
-                        setIncludeText(v);
-                        if (editingRuleId) setRuleModified(true);
-                      }}
-                      excludeText={excludeText}
-                      onChangeExcludeText={(v) => {
-                        setExcludeText(v);
-                        if (editingRuleId) setRuleModified(true);
-                      }}
-                      includeRegex={includeRegex}
-                      onChangeIncludeRegex={(v) => {
-                        setIncludeRegex(v);
-                        if (editingRuleId) setRuleModified(true);
-                      }}
-                      includeRegexErr={includeRegexErr}
-                      excludeRegex={excludeRegex}
-                      onChangeExcludeRegex={(v) => {
-                        setExcludeRegex(v);
-                        if (editingRuleId) setRuleModified(true);
-                      }}
-                      excludeRegexErr={excludeRegexErr}
-                      selectedProtocols={selectedProtocols}
-                      onToggleProtocol={(proto) => {
-                        if (editingRuleId) setRuleModified(true);
-                        setSelectedProtocols((prev) =>
-                          prev.includes(proto)
-                            ? prev.filter((x) => x !== proto)
-                            : [...prev, proto]
-                        );
-                      }}
-                      onResetFilters={resetAllFilters}
-                      selectedBackendsCount={selectedBackends.length}
-                      hasDownloadItem={hasDownloadItem}
-                      hasUploadItem={hasUploadItem}
-                      effectiveSpeed={effectiveSpeed}
-                      downloadSec={downloadSec}
-                      onChangeDownloadSec={(v) => {
-                        setDownloadSec(v);
-                        if (editingRuleId) setRuleModified(true);
-                      }}
-                      uploadSec={uploadSec}
-                      onChangeUploadSec={(v) => {
-                        setUploadSec(v);
-                        if (editingRuleId) setRuleModified(true);
-                      }}
-                      downloadThreads={downloadThreads}
-                      onChangeDownloadThreads={(v) => {
-                        setDownloadThreads(v);
-                        if (editingRuleId) setRuleModified(true);
-                      }}
-                      uploadThreads={uploadThreads}
-                      onChangeUploadThreads={(v) => {
-                        setUploadThreads(v);
-                        if (editingRuleId) setRuleModified(true);
-                      }}
-                      perNodeDlMiB={perNodeDlMiB}
-                      onChangePerNodeDlMiB={(v) => {
-                        setPerNodeDlMiB(v);
-                        if (editingRuleId) setRuleModified(true);
-                      }}
-                      perNodeUlMiB={perNodeUlMiB}
-                      onChangePerNodeUlMiB={(v) => {
-                        setPerNodeUlMiB(v);
-                        if (editingRuleId) setRuleModified(true);
-                      }}
-                      concurrency={concurrency}
-                      onChangeConcurrency={(v) => {
-                        setConcurrency(v);
-                        if (editingRuleId) setRuleModified(true);
-                      }}
-                      singleTimeout={singleTimeout}
-                      onChangeSingleTimeout={(v) => {
-                        setSingleTimeout(v);
-                        if (editingRuleId) setRuleModified(true);
-                      }}
-                      defaultSingleTimeout={
-                        catalog?.default_params?.single_timeout_seconds || 10
-                      }
-                      scriptTimeout={scriptTimeout}
-                      onChangeScriptTimeout={(v) => {
-                        setScriptTimeout(v);
-                        if (editingRuleId) setRuleModified(true);
-                      }}
-                      defaultScriptTimeout={
-                        catalog?.default_params?.script_timeout_seconds || 20
-                      }
-                      sortBy={sortBy}
-                      onChangeSortBy={(v) => {
-                        setSortBy(v);
-                        if (editingRuleId) setRuleModified(true);
-                      }}
-                      backendMode={backendMode}
-                      onChangeBackendMode={(v) => {
-                        setBackendMode(v);
-                        if (editingRuleId) setRuleModified(true);
-                      }}
-                      ephemeral={ephemeral}
-                      onChangeEphemeral={setEphemeral}
-                    />
-                  </div>
-                )}
-              </div>
+                </div>
+              )}
             </section>
           </div>
 
-          {/* Right Sticky Execution Summary, Feedback, Interactive Preview & Recent Tasks */}
-          <aside className="min-w-0 space-y-4 lg:sticky lg:top-[68px]">
-            {/* Execution Summary & Primary Launch Card */}
-            <section
-              className={
-                canSaveRule || unconfirmed
-                  ? "card-surface rounded-xl"
-                  : "md:rounded-xl md:border md:border-[var(--line)] md:bg-[var(--surface)] md:shadow-[var(--shadow-xs)]"
-              }
-            >
-              {/* Desktop / Tablet Structured Config Summary */}
-              <div className="hidden p-4 md:block sm:p-5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="truncate text-sm font-semibold tracking-tight text-[var(--ink)]">
-                    {activeSpaceName}
-                  </span>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge tone={diagnostic ? "brand" : "neutral"}>
-                      {diagnostic ? t("高级诊断") : t("常规测速")}
-                    </Badge>
-                    {ephemeral && (
-                      <Badge tone="warn">
-                        <Shield className="h-3 w-3" />
-                        {t("零存留")}
-                      </Badge>
-                    )}
-                  </div>
-                </div>
-
-                <dl className="mt-3.5 space-y-2 border-t border-[var(--line)] pt-3.5 text-xs">
-                  <div className="flex items-start justify-between gap-3">
-                    <dt className="shrink-0 text-[var(--muted)]">
-                      {t("测速后端")}
-                    </dt>
-                    <dd
-                      className={`min-w-0 truncate text-right font-medium ${
-                        selectedBackendNames.length > 0
-                          ? "text-[var(--ink)]"
-                          : "text-[var(--warn)]"
-                      }`}
-                      title={selectedBackendNames.join(" + ")}
-                    >
-                      {selectedBackendNames.length > 0
-                        ? selectedBackendNames.join(" + ")
-                        : t("未选择")}
-                    </dd>
-                  </div>
-
-                  <div className="flex items-start justify-between gap-3">
-                    <dt className="shrink-0 text-[var(--muted)]">
-                      {t("测试方案")}
-                    </dt>
-                    <dd className="min-w-0 truncate text-right font-medium text-[var(--ink)] tabular-nums">
-                      {summaryPlanLabel}
-                    </dd>
-                  </div>
-
-                  {summaryNodeLabel && (
-                    <div className="flex items-start justify-between gap-3">
-                      <dt className="shrink-0 text-[var(--muted)]">
-                        {t("节点来源")}
-                      </dt>
-                      <dd className="min-w-0 truncate text-right font-medium text-[var(--ink)] tabular-nums">
-                        {summaryNodeLabel}
-                      </dd>
-                    </div>
-                  )}
-
-                  {preview &&
-                    !previewStale &&
-                    (preview.estimate?.download_bytes > 0 ||
-                      preview.estimate?.upload_bytes > 0) && (
-                      <div className="flex items-start justify-between gap-3">
-                        <dt className="shrink-0 text-[var(--muted)]">
-                          {t("预估消耗")}
-                        </dt>
-                        <dd className="min-w-0 truncate text-right font-medium text-[var(--brand-ink)] tabular-nums">
-                          {preview.estimate.download_bytes > 0 &&
-                            `↓ ${formatBytes(preview.estimate.download_bytes)}`}
-                          {preview.estimate.download_bytes > 0 &&
-                            preview.estimate.upload_bytes > 0 &&
-                            " · "}
-                          {preview.estimate.upload_bytes > 0 &&
-                            `↑ ${formatBytes(preview.estimate.upload_bytes)}`}
-                        </dd>
-                      </div>
-                    )}
-
-                  {catalog?.usage && catalog.usage.limits.tasks > 0 && (
-                    <div className="flex items-start justify-between gap-3">
-                      <dt className="shrink-0 text-[var(--muted)]">
-                        {t("本月剩余次数")}
-                      </dt>
-                      <dd className="min-w-0 truncate text-right font-medium text-[var(--ink-2)] tabular-nums">
-                        {catalog.usage.remaining.tasks} /{" "}
-                        {catalog.usage.limits.tasks}
-                      </dd>
-                    </div>
-                  )}
-
-                  {advancedOverrideCount > 0 && (
-                    <div className="flex items-center justify-between gap-3">
-                      <dt className="shrink-0 text-[var(--muted)]">
-                        {t("筛选与高级参数")}
-                      </dt>
-                      <dd>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAdvancedOpen(true);
-                            document
-                              .getElementById("workbench-advanced")
-                              ?.scrollIntoView({
-                                behavior: "smooth",
-                                block: "nearest",
-                              });
-                          }}
-                          className="font-medium text-[var(--brand-ink)] tabular-nums hover:underline"
-                        >
-                          {t("已启用 {0} 项", advancedOverrideCount)}
-                        </button>
-                      </dd>
-                    </div>
-                  )}
-                </dl>
-              </div>
-
+          {/* Right Lightweight Sticky Launch Rail (no redundant config echo, natural in-flow on mobile) */}
+          <aside className="min-w-0 space-y-3.5 lg:sticky lg:top-[68px]">
+            <section className="card-surface rounded-xl p-4 sm:p-5">
               {unconfirmed && (
                 <div
                   role="alert"
-                  className="mx-4 my-3 space-y-1 rounded-xl border border-[var(--warn-line)] bg-[var(--warn-soft)] p-3 text-xs text-[var(--warn)] md:mt-0 sm:mx-5"
+                  className="mb-3 space-y-1 rounded-lg bg-[var(--warn-soft)] p-3 text-xs text-[var(--warn)]"
                 >
                   <p>
                     {t(
@@ -3369,55 +3181,8 @@ export function WorkbenchPage({
                 </div>
               )}
 
-              {/* Unified Launch Controls (mobile fixed via .launch-actions, desktop inside sticky card) */}
-              <div className="launch-actions md:flex md:items-center md:justify-end md:gap-2 md:border-t md:border-[var(--line)] md:px-4 md:py-3.5 lg:flex-col lg:items-stretch sm:md:px-5">
-                <div className="min-w-0 text-xs md:hidden">
-                  <div className="truncate font-semibold text-[var(--ink)]">
-                    {activeSpaceName}
-                    {selectedBackendNames.length > 0 && (
-                      <span className="font-normal text-[var(--muted)]">
-                        {" "}
-                        · {selectedBackendNames.join(" + ")}
-                      </span>
-                    )}
-                  </div>
-                  <div className="truncate text-[11px] text-[var(--muted)] tabular-nums">
-                    {selectedBackendNames.length === 0 ? (
-                      <span className="font-medium text-[var(--warn)]">
-                        {t("未选择")}
-                      </span>
-                    ) : isSubsetSelected ? (
-                      t(
-                        "已选 {0} / {1} 节点",
-                        effectiveSelectedIds.length,
-                        activeCandidateNodes.length
-                      )
-                    ) : (
-                      summaryPlanLabel
-                    )}
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={
-                    previewing ||
-                    submitting ||
-                    needsBackendPick ||
-                    protectedSubscription
-                  }
-                  onClick={runPreview}
-                  className="btn-secondary inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium md:px-3.5 lg:order-2 lg:w-full"
-                >
-                  {previewing ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Eye className="h-3.5 w-3.5" />
-                  )}
-                  <span className="md:hidden">{t("预览")}</span>
-                  <span className="hidden md:inline">{t("预览节点")}</span>
-                </button>
-
+              {/* Primary Launch CTA + Secondary Preview (natural flow on mobile — no fixed bar over bottom nav dock) */}
+              <div className="flex items-center gap-2 lg:flex-col lg:items-stretch">
                 <button
                   type="button"
                   data-main="true"
@@ -3428,14 +3193,14 @@ export function WorkbenchPage({
                     Boolean(diagnostic && previewing)
                   }
                   onClick={startTest}
-                  className="btn-primary inline-flex shrink-0 items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold md:px-5 lg:order-1 lg:w-full"
+                  className="btn-primary inline-flex min-h-10 flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold lg:w-full"
                 >
                   {submitting ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
                   ) : (
                     <Play className="h-4 w-4 fill-current" />
                   )}
-                  <span>
+                  <span className="truncate">
                     {submitting
                       ? t("正在提交…")
                       : needsBackendPick
@@ -3455,150 +3220,200 @@ export function WorkbenchPage({
                   {!needsBackendPick && !submitting && (
                     <kbd
                       aria-hidden="true"
-                      className="hidden rounded-md bg-black/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--brand-on)]/90 sm:inline-block"
+                      className="hidden rounded bg-black/15 px-1.5 py-0.5 font-mono text-[11px] font-medium text-[var(--brand-on)]/90 sm:inline-block"
                     >
                       {isMac ? "⌘↵" : "Ctrl↵"}
                     </kbd>
                   )}
                 </button>
+
+                <button
+                  type="button"
+                  disabled={
+                    previewing ||
+                    submitting ||
+                    needsBackendPick ||
+                    protectedSubscription
+                  }
+                  onClick={runPreview}
+                  className="btn-secondary inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium lg:w-full"
+                >
+                  {previewing ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Eye className="h-3.5 w-3.5" />
+                  )}
+                  <span className="lg:hidden">{t("预览")}</span>
+                  <span className="hidden lg:inline">{t("预览节点")}</span>
+                </button>
               </div>
 
-              {canSaveRule && (
-                <div className="flex items-center justify-between gap-2 px-4 py-2.5 md:border-t md:border-[var(--line)] sm:px-5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (editingRule) {
-                        setSaveMode("update");
-                        setRuleName(editingRule.name);
-                        setRuleDesc(editingRule.description || "");
-                        setRuleDefault(Boolean(editingRule.is_default));
-                      } else {
-                        setSaveMode("create");
-                        setRuleName("");
-                        setRuleDesc("");
-                        setRuleDefault(false);
-                      }
-                      setSaveModalOpen(true);
-                    }}
-                    className="btn-ghost inline-flex w-full items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--brand-ink)]"
-                  >
-                    <Save className="h-3.5 w-3.5" />
-                    <span>
-                      {editingRule
-                        ? t("保存 / 更新预设")
-                        : t("保存为常用预设")}
+              {/* Single Compact Readiness Summary Line */}
+              <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs tabular-nums text-[var(--muted)]">
+                {needsBackendPick ? (
+                  <span className="font-medium text-[var(--warn)]">
+                    {t("请先选择测速后端")}
+                  </span>
+                ) : (
+                  <>
+                    <span className="truncate text-[var(--ink-2)]">
+                      {summaryNodeLabel
+                        ? `${summaryNodeLabel} · ${summaryPlanLabel}`
+                        : summaryPlanLabel}
                     </span>
-                  </button>
-                </div>
-              )}
+                    {preview &&
+                      !previewStale &&
+                      (preview.estimate?.download_bytes > 0 ||
+                        preview.estimate?.upload_bytes > 0) && (
+                        <span>
+                          ·{" "}
+                          {preview.estimate.download_bytes > 0 &&
+                            `↓ ${formatBytes(preview.estimate.download_bytes)}`}
+                          {preview.estimate.download_bytes > 0 &&
+                            preview.estimate.upload_bytes > 0 &&
+                            " "}
+                          {preview.estimate.upload_bytes > 0 &&
+                            `↑ ${formatBytes(preview.estimate.upload_bytes)}`}
+                        </span>
+                      )}
+                    {catalog?.usage && catalog.usage.limits.tasks > 0 && (
+                      <span>
+                        · {t("剩余")} {catalog.usage.remaining.tasks}/
+                        {catalog.usage.limits.tasks}
+                      </span>
+                    )}
+                    {ephemeral && (
+                      <span className="text-[var(--warn)]">
+                        · {t("零存留")}
+                      </span>
+                    )}
+                    {advancedOverrideCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAdvancedOpen(true);
+                          document
+                            .getElementById("workbench-advanced")
+                            ?.scrollIntoView({
+                              behavior: "smooth",
+                              block: "nearest",
+                            });
+                        }}
+                        className="font-medium text-[var(--brand-ink)] hover:underline"
+                      >
+                        · {t("已启用 {0} 项", advancedOverrideCount)}
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
             </section>
 
             {/* Inline Launch Error Diagnostics */}
             {launchError && (
               <div id="workbench-feedback" className="scroll-mt-24 space-y-3">
                 {(() => {
-                    const diagUnavailable = Array.isArray(
-                      diagnostics?.unavailable
-                    )
-                      ? (diagnostics!.unavailable as unknown[])
-                          .map((id) => String(id || "").trim())
-                          .filter(Boolean)
-                      : [];
-                    const removableUnavailable = diagUnavailable.filter((id) =>
-                      selectedItems.includes(id)
-                    );
-                    const showResetFilter =
-                      hasActiveFilters &&
-                      preview &&
-                      preview.filtered <= 0 &&
-                      preview.valid > 0;
-                    return (
-                      <AlertBanner
-                        tone="bad"
-                        title={launchError}
-                        actions={
-                          removableUnavailable.length > 0 || showResetFilter ? (
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {removableUnavailable.length > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const drop = new Set(removableUnavailable);
-                                    setActivePresetId("");
-                                    if (editingRuleId) setRuleModified(true);
-                                    setSelectedItems((prev) =>
-                                      prev.filter((id) => !drop.has(id))
-                                    );
-                                    setLaunchError("");
-                                    setDiagnostics(null);
-                                    toast(
-                                      t(
-                                        "已移除 {0} 个不可用检测项。",
-                                        removableUnavailable.length
-                                      ),
-                                      "ok"
-                                    );
-                                  }}
-                                  className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
-                                >
-                                  {t("移除不可用项")}
-                                </button>
-                              )}
-                              {showResetFilter && (
-                                <button
-                                  type="button"
-                                  onClick={resetAllFilters}
-                                  className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
-                                >
-                                  {t("清空筛选")}
-                                </button>
-                              )}
+                  const diagUnavailable = Array.isArray(
+                    diagnostics?.unavailable
+                  )
+                    ? (diagnostics!.unavailable as unknown[])
+                        .map((id) => String(id || "").trim())
+                        .filter(Boolean)
+                    : [];
+                  const removableUnavailable = diagUnavailable.filter((id) =>
+                    selectedItems.includes(id)
+                  );
+                  const showResetFilter =
+                    hasActiveFilters &&
+                    preview &&
+                    preview.filtered <= 0 &&
+                    preview.valid > 0;
+                  return (
+                    <AlertBanner
+                      tone="bad"
+                      title={launchError}
+                      actions={
+                        removableUnavailable.length > 0 || showResetFilter ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {removableUnavailable.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const drop = new Set(removableUnavailable);
+                                  setActivePresetId("");
+                                  if (editingRuleId) setRuleModified(true);
+                                  setSelectedItems((prev) =>
+                                    prev.filter((id) => !drop.has(id))
+                                  );
+                                  setLaunchError("");
+                                  setDiagnostics(null);
+                                  toast(
+                                    t(
+                                      "已移除 {0} 个不可用检测项。",
+                                      removableUnavailable.length
+                                    ),
+                                    "ok"
+                                  );
+                                }}
+                                className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
+                              >
+                                {t("移除不可用项")}
+                              </button>
+                            )}
+                            {showResetFilter && (
+                              <button
+                                type="button"
+                                onClick={resetAllFilters}
+                                className="btn-secondary rounded-lg px-2.5 py-1 text-xs font-medium"
+                              >
+                                {t("清空筛选")}
+                              </button>
+                            )}
+                          </div>
+                        ) : undefined
+                      }
+                    >
+                      {diagnostics && (
+                        <div className="mt-1.5 space-y-1 text-xs">
+                          {diagUnavailable.length > 0 && (
+                            <div>
+                              • {t("不可用检测项")}：
+                              {diagUnavailable
+                                .map((id) =>
+                                  formatItemLabel(id, itemLabelsById)
+                                )
+                                .join(getLang() === "en" ? ", " : "、")}
                             </div>
-                          ) : undefined
-                        }
-                      >
-                        {diagnostics && (
-                          <div className="mt-1.5 space-y-1 text-xs">
-                            {diagUnavailable.length > 0 && (
+                          )}
+                          {Array.isArray(diagnostics.failures) &&
+                            diagnostics.failures.map((f, i) => (
+                              <div key={i}>
+                                •{" "}
+                                {String(
+                                  (f as { message?: string }).message || ""
+                                )}
+                              </div>
+                            ))}
+                          {Array.isArray(diagnostics.restrictions) &&
+                            diagnostics.restrictions.map((r, i) => (
+                              <div key={i}>• {String(r)}</div>
+                            ))}
+                          {Array.isArray(diagnostics.offline_backends) &&
+                            diagnostics.offline_backends.length > 0 && (
                               <div>
-                                • {t("不可用检测项")}：
-                                {diagUnavailable
-                                  .map((id) =>
-                                    formatItemLabel(id, itemLabelsById)
-                                  )
-                                  .join(getLang() === "en" ? ", " : "、")}
+                                • {t("离线后端")}：
+                                {diagnostics.offline_backends.join(", ")}
                               </div>
                             )}
-                            {Array.isArray(diagnostics.failures) &&
-                              diagnostics.failures.map((f, i) => (
-                                <div key={i}>
-                                  •{" "}
-                                  {String(
-                                    (f as { message?: string }).message || ""
-                                  )}
-                                </div>
-                              ))}
-                            {Array.isArray(diagnostics.restrictions) &&
-                              diagnostics.restrictions.map((r, i) => (
-                                <div key={i}>• {String(r)}</div>
-                              ))}
-                            {Array.isArray(diagnostics.offline_backends) &&
-                              diagnostics.offline_backends.length > 0 && (
-                                <div>
-                                  • {t("离线后端")}：
-                                  {diagnostics.offline_backends.join(", ")}
-                                </div>
-                              )}
-                          </div>
-                        )}
-                      </AlertBanner>
-                    );
-                  })()}
+                        </div>
+                      )}
+                    </AlertBanner>
+                  );
+                })()}
               </div>
             )}
 
-            {/* Live Engine Status & Collapsed-by-Default Recent Tasks */}
+            {/* Quiet Engine Status & Recent Tasks */}
             <RecentTasksBar
               tasks={recentTasks}
               onlineBackendsCount={onlineBackends.length}
@@ -3608,7 +3423,6 @@ export function WorkbenchPage({
               retestingTaskId={retestingTaskId}
             />
           </aside>
-        </div>
         </div>
       )}
 

@@ -1,12 +1,26 @@
 import React, { useMemo, useState } from "react";
-import { Bookmark, Edit3, Eye, Play, Plus, Trash2 } from "lucide-react";
+import {
+  Bookmark,
+  Edit3,
+  Eye,
+  MoreHorizontal,
+  Play,
+  Plus,
+  Trash2,
+} from "lucide-react";
 import { PagedList } from "@/components/PagedList";
 import { t } from "@/i18n";
 import { useToast } from "@/context/ToastContext";
 import { apiDel } from "@/lib/api";
 import { formatBytes, formatDateTime } from "@/lib/format";
 import { navigateTo } from "@/lib/router";
-import { Badge, Card, EmptyState } from "@/components/ui";
+import {
+  Badge,
+  Card,
+  DropdownMenu,
+  EmptyState,
+  type DropdownMenuItem,
+} from "@/components/ui";
 import { AccountPresetModal } from "./AccountPresetModal";
 import {
   backendModeLabel,
@@ -175,78 +189,101 @@ export function AccountPresetsSection({
                   const filterOn = hasRuleFilter(r.filter);
                   const paramsOn = hasRuleParams(r);
 
+                  const metaParts: string[] = [
+                    t("{0} 项检测", ruleItems.length),
+                  ];
+                  if (ruleBackends.length > 0) {
+                    metaParts.push(
+                      ruleBackends
+                        .map((id) => backendsById.get(id)?.name || id)
+                        .join(", ")
+                    );
+                  }
+                  if (filterOn) metaParts.push(t("含节点筛选"));
+                  if (paramsOn) metaParts.push(t("含参数覆盖"));
+                  if (r.updated_at) metaParts.push(formatDateTime(r.updated_at));
+
+                  const previewLabels = ruleItems
+                    .slice(0, 4)
+                    .map((id) => itemsById.get(id)?.label || id)
+                    .join(" · ");
+
+                  const menuItems: DropdownMenuItem[] = [
+                    {
+                      id: "details",
+                      label: expanded ? t("收起") : t("详情"),
+                      icon: <Eye className="h-3.5 w-3.5" />,
+                      onSelect: () => setExpandedRuleId(expanded ? "" : r.id),
+                    },
+                  ];
+                  if (canEditRules) {
+                    menuItems.push(
+                      {
+                        id: "edit",
+                        label: t("编辑"),
+                        icon: <Edit3 className="h-3.5 w-3.5" />,
+                        onSelect: () => openEditPreset(r),
+                      },
+                      {
+                        id: "delete",
+                        label: t("删除"),
+                        icon: <Trash2 className="h-3.5 w-3.5" />,
+                        tone: "danger",
+                        dividerBefore: true,
+                        onSelect: () => void deleteRule(r),
+                      }
+                    );
+                  }
+
                   return (
                     <div
                       key={r.id}
-                      className="px-4 py-4 transition-colors hover:bg-[var(--surface-2)]/30 sm:px-6"
+                      className="px-4 py-3.5 transition-colors hover:bg-[var(--surface-2)]/30 sm:px-6"
                     >
-                      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                        <div className="min-w-0 flex-1 space-y-2">
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                             <span className="break-words text-sm font-semibold text-[var(--ink)]">
                               {r.name}
                             </span>
                             {r.is_default && (
                               <Badge tone="brand">{t("默认")}</Badge>
                             )}
-                            <Badge tone="neutral">
-                              {t("{0} 项检测", ruleItems.length)}
-                            </Badge>
-                            {ruleBackends.length > 0 && (
-                              <Badge tone="info">
-                                {ruleBackends
-                                  .map(
-                                    (id) => backendsById.get(id)?.name || id
-                                  )
-                                  .join(", ")}
-                              </Badge>
-                            )}
-                            {filterOn && (
-                              <Badge tone="neutral">{t("含节点筛选")}</Badge>
-                            )}
-                            {paramsOn && (
-                              <Badge tone="neutral">{t("含参数覆盖")}</Badge>
+                            {r.description && (
+                              <span className="truncate text-xs text-[var(--muted)]">
+                                {r.description}
+                              </span>
                             )}
                           </div>
 
-                          {r.description && (
-                            <p className="break-words text-xs leading-relaxed text-[var(--ink-2)]">
-                              {r.description}
-                            </p>
-                          )}
-
-                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--muted)]">
-                            {ruleItems.slice(0, 5).map((id) => (
-                              <span
-                                key={id}
-                                className="rounded-md border border-[var(--line)] bg-[var(--surface-2)]/70 px-2 py-0.5 text-[var(--ink-2)]"
-                              >
-                                {itemsById.get(id)?.label || id}
-                              </span>
+                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-[var(--muted)] tabular-nums">
+                            {metaParts.map((part, idx) => (
+                              <React.Fragment key={idx}>
+                                {idx > 0 && (
+                                  <span aria-hidden="true" className="opacity-45">
+                                    ·
+                                  </span>
+                                )}
+                                <span>{part}</span>
+                              </React.Fragment>
                             ))}
-                            {ruleItems.length > 5 && (
-                              <span className="tabular-nums">
-                                +{ruleItems.length - 5}
-                              </span>
+                            {previewLabels && (
+                              <>
+                                <span aria-hidden="true" className="hidden opacity-45 md:inline">
+                                  ·
+                                </span>
+                                <span className="hidden max-w-[300px] truncate text-[var(--ink-2)] md:inline">
+                                  {previewLabels}
+                                  {ruleItems.length > 4
+                                    ? ` +${ruleItems.length - 4}`
+                                    : ""}
+                                </span>
+                              </>
                             )}
-                            <span className="ml-auto tabular-nums">
-                              {formatDateTime(r.updated_at)}
-                            </span>
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-1.5 sm:shrink-0">
-                          <button
-                            type="button"
-                            aria-expanded={expanded}
-                            onClick={() =>
-                              setExpandedRuleId(expanded ? "" : r.id)
-                            }
-                            className="btn-ghost inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
-                          >
-                            <Eye className="h-3.5 w-3.5" />
-                            {expanded ? t("收起") : t("详情")}
-                          </button>
+                        <div className="flex shrink-0 items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() =>
@@ -257,56 +294,37 @@ export function AccountPresetsSection({
                             <Play className="h-3.5 w-3.5" />
                             {t("使用预设")}
                           </button>
-                          {canEditRules && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => openEditPreset(r)}
-                                className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                              >
-                                <Edit3 className="h-3.5 w-3.5" />
-                                {t("编辑")}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => deleteRule(r)}
-                                className="btn-ghost rounded-lg p-1.5 text-[var(--muted)] hover:text-[var(--bad)]"
-                                aria-label={t("删除")}
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            </>
-                          )}
+                          <DropdownMenu
+                            ariaLabel={t("更多操作")}
+                            align="right"
+                            minWidth={152}
+                            items={menuItems}
+                            triggerClassName="btn-ghost inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--ink)]"
+                            trigger={<MoreHorizontal className="h-4 w-4" />}
+                          />
                         </div>
                       </div>
 
                       {expanded && (
-                        <div className="mt-3.5 grid grid-cols-1 gap-3.5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-4 text-xs sm:grid-cols-2 lg:grid-cols-3">
-                          <div className="space-y-1.5">
-                            <div className="text-[11px] font-semibold text-[var(--muted)]">
+                        <div className="mt-3 grid grid-cols-1 gap-3.5 border-t border-[var(--line)] pt-3 text-xs sm:grid-cols-2 lg:grid-cols-3">
+                          <div className="space-y-1">
+                            <div className="text-[11px] font-medium text-[var(--muted)]">
                               {t("全部检测项")} ({ruleItems.length})
                             </div>
-                            <div className="flex flex-wrap gap-1">
-                              {ruleItems.length > 0 ? (
-                                ruleItems.map((id) => (
-                                  <span
-                                    key={id}
-                                    className="rounded-md border border-[var(--line)] bg-[var(--surface)] px-2 py-0.5 text-[11px] text-[var(--ink-2)]"
-                                  >
-                                    {itemsById.get(id)?.label || id}
-                                  </span>
-                                ))
-                              ) : (
-                                <span className="text-[var(--muted)]">—</span>
-                              )}
+                            <div className="leading-relaxed text-[var(--ink-2)]">
+                              {ruleItems.length > 0
+                                ? ruleItems
+                                    .map((id) => itemsById.get(id)?.label || id)
+                                    .join(" · ")
+                                : "—"}
                             </div>
                           </div>
 
-                          <div className="space-y-1.5">
-                            <div className="text-[11px] font-semibold text-[var(--muted)]">
+                          <div className="space-y-1">
+                            <div className="text-[11px] font-medium text-[var(--muted)]">
                               {t("测速后端与排序")}
                             </div>
-                            <div className="space-y-1 text-[var(--ink-2)]">
+                            <div className="space-y-0.5 text-[var(--ink-2)]">
                               <div>
                                 {t("后端")}：
                                 {ruleBackends.length > 0
@@ -325,11 +343,11 @@ export function AccountPresetsSection({
                             </div>
                           </div>
 
-                          <div className="space-y-1.5">
-                            <div className="text-[11px] font-semibold text-[var(--muted)]">
+                          <div className="space-y-1">
+                            <div className="text-[11px] font-medium text-[var(--muted)]">
                               {t("筛选与执行参数")}
                             </div>
-                            <div className="space-y-1 text-[var(--ink-2)] tabular-nums">
+                            <div className="space-y-0.5 text-[var(--ink-2)] tabular-nums">
                               {filterOn ? (
                                 <>
                                   {r.filter?.include?.length ? (

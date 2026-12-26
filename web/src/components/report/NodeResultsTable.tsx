@@ -6,25 +6,29 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
   Award,
+  Check,
   CheckSquare,
   ChevronDown,
   ChevronRight,
-  Columns3,
   Copy,
+  EyeOff,
   Globe,
   LayoutGrid,
   Link2,
   List,
   Loader2,
+  Lock,
   MoreHorizontal,
   PackageOpen,
   QrCode,
   RotateCcw,
+  SlidersHorizontal,
   Sparkles,
   Square,
   X,
@@ -45,6 +49,7 @@ import {
   Badge,
   Card,
   DropdownMenu,
+  FloatingActionBar,
   SearchInput,
   SegmentedControl,
   Select,
@@ -107,6 +112,17 @@ const PREF_HIDDEN_COLS = "shione-report-hidden-cols";
 const PREF_VIEW_STYLE = "shione-report-view-style";
 const PREF_DENSITY = "shione-report-table-density";
 const PREF_GROUP_BY = "shione-report-group-by";
+const PREF_SPEED_UNIT = "shione-speed-unit";
+
+function isNumericMetricItem(itemId: string): boolean {
+  return (
+    itemId.startsWith("latency.") ||
+    itemId === "connectivity.http" ||
+    itemId.includes("latency") ||
+    itemId.includes("loss") ||
+    isBandwidthItemId(itemId)
+  );
+}
 
 function readStringPref<T extends string>(
   key: string,
@@ -445,6 +461,8 @@ export interface NodeResultsTableProps {
   onSpeedUnitChange?: (unit: SpeedUnit) => void;
   colorScales?: ResolvedColorScales;
   lang?: string;
+  /** Whether the task is actively streaming live results (locks row order to avoid jumps). */
+  isActive?: boolean;
   /** Optional insight facet badge & clear callback */
   activeFacetLabel?: string;
   onClearFacet?: () => void;
@@ -454,6 +472,7 @@ export interface NodeResultsTableProps {
   onToggleSelectNode?: (nodeId: string) => void;
   onToggleSelectAll?: (nodeIds: string[], select: boolean) => void;
   onClearSelection?: () => void;
+  onCopySelectedLinks?: (nodeIds: string[]) => void | Promise<void>;
   onExportSelected?: (nodeIds: string[]) => void;
   onRetestSelected?: (nodeIds: string[]) => void;
   onCopyNodeLink?: (nodeId: string) => void;
@@ -488,6 +507,7 @@ export function NodeResultsTable({
   onSpeedUnitChange,
   colorScales,
   lang = "zh",
+  isActive = false,
   activeFacetLabel,
   onClearFacet,
   selectable = false,
@@ -495,6 +515,7 @@ export function NodeResultsTable({
   onToggleSelectNode,
   onToggleSelectAll,
   onClearSelection,
+  onCopySelectedLinks,
   onExportSelected,
   onRetestSelected,
   onCopyNodeLink,
@@ -512,20 +533,86 @@ export function NodeResultsTable({
   const isCompare = mode === "compare";
   const canMultiSelect = Boolean(selectable && !isCompare && selectedNodeIds);
 
+  // Live streaming order lock: freeze row re-sorting while `isActive` so rows
+  // populate in place without jumping under the user's cursor.
+  const [liveSortUnlocked, setLiveSortUnlocked] = useState(false);
+  const liveOrderRef = useRef<Map<string, number>>(new Map());
+  const prevTaskIdRef = useRef(result.task_id);
+
+  useEffect(() => {
+    if (prevTaskIdRef.current !== result.task_id) {
+      prevTaskIdRef.current = result.task_id;
+      liveOrderRef.current = new Map();
+      setLiveSortUnlocked(false);
+    }
+  }, [result.task_id]);
+
+  useEffect(() => {
+    if (!isActive) {
+      setLiveSortUnlocked(false);
+      liveOrderRef.current = new Map();
+    }
+  }, [isActive]);
+
+  const effectiveRows = useMemo(() => {
+    if (!isActive || liveSortUnlocked || isCompare) return rows;
+    const orderMap = liveOrderRef.current;
+    // Register any new rows in their stable original index order
+    const unseen = rows.filter((r) => !orderMap.has(r.nodeId));
+    if (unseen.length > 0) {
+      unseen
+        .slice()
+        .sort((a, b) => a.idx - b.idx)
+        .forEach((r) => {
+          orderMap.set(r.nodeId, orderMap.size);
+        });
+    }
+    return rows
+      .slice()
+      .sort(
+        (a, b) =>
+          (orderMap.get(a.nodeId) ?? a.idx) - (orderMap.get(b.nodeId) ?? b.idx)
+      );
+  }, [rows, isActive, liveSortUnlocked, isCompare]);
+
+  const liveSortLocked = Boolean(
+    isActive && !liveSortUnlocked && !isCompare && sortCol !== "original"
+  );
+
+  // Keyboard navigation refs & active row highlight state
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const tableContainerRef = useRef<HTMLDivElement | null>(null);
+  const [activeRowIndex, setActiveRowIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    setActiveRowIndex((prev) => {
+      if (prev === null) return null;
+      if (effectiveRows.length === 0) return null;
+      return Math.min(prev, effectiveRows.length - 1);
+    });
+  }, [effectiveRows.length]);
+
+  useEffect(() => {
+    setActiveRowIndex(null);
+  }, [listKey]);
+
   // A live sort can move the opener to another page while the drawer is open.
   const [opener, setOpener] = useState<{
     node: string;
     backend?: string;
   } | null>(null);
-  function openDetails(node: string, backend?: string) {
-    setOpener({ node, backend });
-    if (backend && onSelectCompareCell) onSelectCompareCell(node, backend);
-    else onSelectNode(node);
-  }
+  const openDetails = useCallback(
+    (node: string, backend?: string) => {
+      setOpener({ node, backend });
+      if (backend && onSelectCompareCell) onSelectCompareCell(node, backend);
+      else onSelectNode(node);
+    },
+    [onSelectCompareCell, onSelectNode]
+  );
 
   const revealIndex =
     !drawerOpen && opener
-      ? (isCompare ? compareRows : rows).findIndex(
+      ? (isCompare ? compareRows : effectiveRows).findIndex(
           (row) => row.nodeId === opener.node
         )
       : -1;
@@ -566,6 +653,108 @@ export function NodeResultsTable({
     Record<string, boolean>
   >({});
 
+  // Consolidated Display Popover state & positioning
+  const [displayOpen, setDisplayOpen] = useState(false);
+  const displayTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const displayPanelRef = useRef<HTMLDivElement | null>(null);
+  const [displayPos, setDisplayPos] = useState<{
+    left: number;
+    top?: number;
+    bottom?: number;
+    width: number;
+    maxHeight: number;
+  } | null>(null);
+
+  const updateDisplayPos = useCallback(() => {
+    const btn = displayTriggerRef.current;
+    if (!btn) return;
+    const rect = btn.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (
+      (rect.width === 0 && rect.height === 0) ||
+      rect.bottom < 0 ||
+      rect.top > vh
+    ) {
+      setDisplayOpen(false);
+      return;
+    }
+    const gap = 6;
+    const edgePad = 10;
+    const width = Math.min(288, Math.max(240, vw - edgePad * 2));
+    const left = Math.max(edgePad, Math.min(rect.right - width, vw - width - edgePad));
+    const spaceBelow = Math.max(0, vh - rect.bottom - gap - edgePad);
+    const spaceAbove = Math.max(0, rect.top - gap - edgePad);
+    if (spaceBelow < 240 && spaceAbove > spaceBelow) {
+      setDisplayPos({
+        left,
+        bottom: Math.max(edgePad, vh - rect.top + gap),
+        width,
+        maxHeight: Math.min(480, Math.max(180, spaceAbove)),
+      });
+    } else {
+      setDisplayPos({
+        left,
+        top: Math.max(edgePad, rect.bottom + gap),
+        width,
+        maxHeight: Math.min(480, Math.max(180, spaceBelow)),
+      });
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!displayOpen) {
+      setDisplayPos(null);
+      return;
+    }
+    updateDisplayPos();
+    const raf = window.requestAnimationFrame(updateDisplayPos);
+    return () => window.cancelAnimationFrame(raf);
+  }, [displayOpen, updateDisplayPos]);
+
+  useEffect(() => {
+    if (!displayOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (displayTriggerRef.current?.contains(target)) return;
+      if (displayPanelRef.current?.contains(target)) return;
+      setDisplayOpen(false);
+    };
+    const onResize = () => updateDisplayPos();
+    const onScroll = (e: Event) => {
+      const target = e.target as Node | null;
+      if (target && displayPanelRef.current?.contains(target)) return;
+      updateDisplayPos();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setDisplayOpen(false);
+        displayTriggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [displayOpen, updateDisplayPos]);
+
+  const handleSpeedUnitSelect = useCallback(
+    (next: SpeedUnit) => {
+      writeStringPref(PREF_SPEED_UNIT, next);
+      onSpeedUnitChange?.(next);
+    },
+    [onSpeedUnitChange]
+  );
+
   useEffect(() => {
     writeHiddenColsPref(hiddenCols);
   }, [hiddenCols]);
@@ -581,6 +770,118 @@ export function NodeResultsTable({
   useEffect(() => {
     writeStringPref(PREF_GROUP_BY, groupBy);
   }, [groupBy]);
+
+  // Keyboard ergonomics: `/` search, `J`/`K` (or `↓`/`↑` when focused) move row, `Enter` inspect, `Esc` clear
+  useEffect(() => {
+    if (drawerOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const inEditable = Boolean(
+        target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable)
+      );
+
+      if (e.key === "/" && !inEditable) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+
+      if (inEditable) {
+        if (e.key === "Escape" && target === searchInputRef.current && !search) {
+          searchInputRef.current?.blur();
+        }
+        return;
+      }
+
+      if (isCompare || effectiveRows.length === 0) return;
+
+      const tableFocused = Boolean(
+        target && tableContainerRef.current?.contains(target)
+      );
+      const isDown = e.key === "j" || e.key === "J" || (e.key === "ArrowDown" && tableFocused);
+      const isUp = e.key === "k" || e.key === "K" || (e.key === "ArrowUp" && tableFocused);
+
+      if (isDown) {
+        e.preventDefault();
+        setActiveRowIndex((prev) => {
+          const next = prev === null ? 0 : Math.min(effectiveRows.length - 1, prev + 1);
+          const nodeId = effectiveRows[next]?.nodeId;
+          if (nodeId) {
+            requestAnimationFrame(() => {
+              document
+                .querySelector(`[data-report-row="${CSS.escape(nodeId)}"]`)
+                ?.scrollIntoView({ block: "nearest" });
+            });
+          }
+          return next;
+        });
+        return;
+      }
+
+      if (isUp) {
+        e.preventDefault();
+        setActiveRowIndex((prev) => {
+          const next = prev === null ? effectiveRows.length - 1 : Math.max(0, prev - 1);
+          const nodeId = effectiveRows[next]?.nodeId;
+          if (nodeId) {
+            requestAnimationFrame(() => {
+              document
+                .querySelector(`[data-report-row="${CSS.escape(nodeId)}"]`)
+                ?.scrollIntoView({ block: "nearest" });
+            });
+          }
+          return next;
+        });
+        return;
+      }
+
+      if (
+        e.key === "Enter" &&
+        activeRowIndex !== null &&
+        target &&
+        target.tagName !== "BUTTON" &&
+        target.tagName !== "A"
+      ) {
+        const chosen = effectiveRows[activeRowIndex];
+        if (chosen) {
+          e.preventDefault();
+          openDetails(chosen.nodeId);
+        }
+        return;
+      }
+
+      if (e.key === "Escape") {
+        if (activeRowIndex !== null) {
+          e.preventDefault();
+          setActiveRowIndex(null);
+        } else if (selectedNodeIds && selectedNodeIds.size > 0 && onClearSelection) {
+          e.preventDefault();
+          onClearSelection();
+        } else if (search) {
+          e.preventDefault();
+          onSearchChange("");
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    drawerOpen,
+    isCompare,
+    effectiveRows,
+    activeRowIndex,
+    openDetails,
+    selectedNodeIds,
+    onClearSelection,
+    search,
+    onSearchChange,
+  ]);
 
   const isCompact = density === "compact";
   const effectiveSortDir: ReportSortDir =
@@ -720,6 +1021,7 @@ export function NodeResultsTable({
   }, [visibleItems, itemLabels, showSpeedMax, showSpeedSeries]);
 
   function handleHeaderSort(targetCol: string) {
+    if (isActive) setLiveSortUnlocked(true);
     if (sortCol === targetCol) {
       const nextDir: ReportSortDir = effectiveSortDir === "asc" ? "desc" : "asc";
       if (onSortDirChange) {
@@ -746,110 +1048,12 @@ export function NodeResultsTable({
     );
   }
 
-  const columnToggleItems = useMemo<DropdownMenuItem[]>(() => {
-    const showCategorySection =
-      availableCategories.length > 1 && selectedItems.length > 4;
-    const categoryItems: DropdownMenuItem[] = showCategorySection
-      ? (["all", ...availableCategories] as ColumnCategory[]).map((cat) => ({
-          id: `cat-${cat}`,
-          label: t(CATEGORY_FILTER_LABELS[cat]),
-          active: categoryFilter === cat,
-          onSelect: () => setCategoryFilter(cat),
-        }))
-      : [];
-
-    const densityItems: DropdownMenuItem[] = [
-      {
-        id: "density-comfortable",
-        label: t("舒适行距"),
-        active: density === "comfortable",
-        dividerBefore: showCategorySection,
-        onSelect: () => setDensity("comfortable"),
-      },
-      {
-        id: "density-compact",
-        label: t("紧凑行距"),
-        active: density === "compact",
-        onSelect: () => setDensity("compact"),
-      },
-    ];
-
-    const list: DropdownMenuItem[] = [
-      ...categoryItems,
-      ...densityItems,
-      {
-        id: "col-protocol",
-        label: t("协议"),
-        active: showProtocolCol,
-        dividerBefore: true,
-        onSelect: () =>
-          setHiddenCols((prev) =>
-            prev.includes("__protocol__")
-              ? prev.filter((x) => x !== "__protocol__")
-              : [...prev, "__protocol__"]
-          ),
-      },
-      ...(hasBandwidthItems
-        ? [
-            {
-              id: "col-speed-max",
-              label: t("最大速度列"),
-              active: showSpeedMax,
-              onSelect: () =>
-                setHiddenCols((prev) =>
-                  prev.includes("speed_max")
-                    ? prev.filter((x) => x !== "speed_max")
-                    : [...prev, "speed_max"]
-                ),
-            },
-            {
-              id: "col-speed-series",
-              label: t("每秒时序图列"),
-              active: showSpeedSeries,
-              onSelect: () =>
-                setHiddenCols((prev) =>
-                  prev.includes("speed_series")
-                    ? prev.filter((x) => x !== "speed_series")
-                    : [...prev, "speed_series"]
-                ),
-            },
-          ]
-        : []),
-      ...selectedItems.map((id, idx) => ({
-        id: `col-${id}`,
-        label: itemLabels.get(id) || id,
-        active: !hiddenCols.includes(id),
-        dividerBefore: idx === 0,
-        onSelect: () =>
-          setHiddenCols((prev) =>
-            prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-          ),
-      })),
-    ];
-    if (hiddenCols.length > 0 || categoryFilter !== "all") {
-      list.push({
-        id: "col-reset",
-        label: t("恢复显示全部列"),
-        dividerBefore: true,
-        onSelect: () => {
-          setHiddenCols([]);
-          setCategoryFilter("all");
-        },
-      });
-    }
-    return list;
-  }, [
-    availableCategories,
-    categoryFilter,
-    density,
-    selectedItems,
-    itemLabels,
-    hiddenCols,
-    showProtocolCol,
-    hasBandwidthItems,
-    showSpeedMax,
-    showSpeedSeries,
-  ]);
+  const displayCustomizedCount =
+    hiddenCols.length +
+    (categoryFilter !== "all" ? 1 : 0) +
+    (groupBy !== "none" ? 1 : 0) +
+    (density === "compact" ? 1 : 0) +
+    (viewStyle === "cards" ? 1 : 0);
 
   const hasActiveFilterOrSearch = Boolean(
     search.trim() || rowFilter !== "all" || activeFacetLabel
@@ -872,7 +1076,7 @@ export function NodeResultsTable({
       const healthy: NormalizedReportRow<Measurement, NetworkInfo>[] = [];
       const running: NormalizedReportRow<Measurement, NetworkInfo>[] = [];
       const issues: NormalizedReportRow<Measurement, NetworkInfo>[] = [];
-      for (const r of rows) {
+      for (const r of effectiveRows) {
         if (r.queued || (r.inProgress && !r.hasFailure)) running.push(r);
         else if (r.healthy) healthy.push(r);
         else issues.push(r);
@@ -913,7 +1117,7 @@ export function NodeResultsTable({
 
     // groupBy === "region"
     const map = new Map<string, RowGroup>();
-    for (const r of rows) {
+    for (const r of effectiveRows) {
       const reg = getRowExitRegion(r, lang);
       const key = reg?.key || "__unknown__";
       const label = reg?.label || t("未解析地区");
@@ -938,7 +1142,7 @@ export function NodeResultsTable({
         b.rows.length - a.rows.length ||
         a.label.localeCompare(b.label)
     );
-  }, [isCompare, groupBy, rows, lang]);
+  }, [isCompare, groupBy, effectiveRows, lang]);
 
   // Compute live per-column summary stats over the currently filtered rows
   const desktopFooterStats = useMemo(() => {
@@ -1695,56 +1899,76 @@ export function NodeResultsTable({
                   </button>
                 </th>
               )}
-              {desktopColumns.map((col) => (
-                <th
-                  key={col.key}
-                  className={`whitespace-nowrap px-3 py-2.5 ${
-                    col.kind === "bw_series" ? "min-w-[132px]" : ""
-                  }`}
-                >
-                  {col.sortKey ? (
-                    <button
-                      type="button"
-                      onClick={() => handleHeaderSort(col.sortKey!)}
-                      className={`group/th inline-flex items-center gap-1 text-left transition-colors hover:text-[var(--ink)] ${
-                        sortCol === col.sortKey
-                          ? "text-[var(--brand-ink)]"
-                          : ""
-                      }`}
-                    >
+              {desktopColumns.map((col) => {
+                const alignRight =
+                  col.kind === "bw_avg" ||
+                  col.kind === "bw_max" ||
+                  (col.kind === "metric" && isNumericMetricItem(col.itemId));
+                return (
+                  <th
+                    key={col.key}
+                    className={`whitespace-nowrap px-3 py-2.5 ${
+                      col.kind === "bw_series" ? "min-w-[132px]" : ""
+                    } ${alignRight ? "text-right" : ""}`}
+                  >
+                    {col.sortKey ? (
+                      <button
+                        type="button"
+                        onClick={() => handleHeaderSort(col.sortKey!)}
+                        className={`group/th inline-flex items-center gap-1 transition-colors hover:text-[var(--ink)] ${
+                          alignRight ? "justify-end text-right" : "text-left"
+                        } ${
+                          sortCol === col.sortKey
+                            ? "text-[var(--brand-ink)]"
+                            : ""
+                        }`}
+                      >
+                        <span>{col.label}</span>
+                        {renderSortIcon(col.sortKey)}
+                      </button>
+                    ) : (
                       <span>{col.label}</span>
-                      {renderSortIcon(col.sortKey)}
-                    </button>
-                  ) : (
-                    <span>{col.label}</span>
-                  )}
-                </th>
-              ))}
+                    )}
+                  </th>
+                );
+              })}
               <th
                 className="w-10 whitespace-nowrap px-2 py-2.5 text-right"
                 aria-label={t("操作")}
               />
             </tr>
           </thead>
-          <tbody className="divide-y divide-[var(--line)]">
+          <tbody className="divide-y divide-[var(--line)]/70">
             {items.map((row, rowIdx) => {
               const checked = Boolean(
                 canMultiSelect && selectedNodeIds?.has(row.nodeId)
               );
+              const isKbActive =
+                activeRowIndex !== null &&
+                effectiveRows[activeRowIndex]?.nodeId === row.nodeId;
               return (
                 <tr
                   key={row.nodeId}
-                  onClick={() => openDetails(row.nodeId)}
+                  data-report-row={row.nodeId}
+                  onClick={() => {
+                    const idx = effectiveRows.findIndex(
+                      (r) => r.nodeId === row.nodeId
+                    );
+                    if (idx >= 0) setActiveRowIndex(idx);
+                    openDetails(row.nodeId);
+                  }}
                   className={`group cursor-pointer transition-colors ${
-                    checked
-                      ? "bg-[var(--brand-soft)]/35 hover:bg-[var(--brand-soft)]/50"
-                      : "hover:bg-[var(--surface-2)]/65"
+                    isKbActive
+                      ? "bg-[var(--brand-soft)]/35 ring-1 ring-inset ring-[var(--brand-line)]"
+                      : checked
+                        ? "bg-[var(--brand-soft)]/25 hover:bg-[var(--brand-soft)]/40"
+                        : "hover:bg-[var(--surface-2)]/55"
                   }`}
                 >
                   <td
-                    className={`sticky-col-shadow sticky left-0 z-10 max-w-[280px] border-r border-[var(--line)] px-3 ${cellPy} font-medium text-[var(--ink)] transition-colors sm:px-4 ${
-                      checked
-                        ? "bg-[var(--surface)] group-hover:bg-[var(--surface-2)]"
+                    className={`sticky-col-shadow sticky left-0 z-10 max-w-[280px] border-r border-[var(--line)]/60 px-3 ${cellPy} font-medium text-[var(--ink)] transition-colors sm:px-4 ${
+                      isKbActive
+                        ? "bg-[var(--surface)]"
                         : "bg-[var(--surface)] group-hover:bg-[var(--surface-2)]"
                     }`}
                   >
@@ -1775,12 +1999,12 @@ export function NodeResultsTable({
                           openDetails(row.nodeId);
                         }}
                         className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded text-left ${
-                          isCompact ? "min-h-6" : "min-h-8"
+                          isCompact ? "min-h-6" : "min-h-7"
                         }`}
                       >
                         <span className="inline-flex min-w-0 items-center gap-2">
                           <span
-                            className={`h-2 w-2 shrink-0 rounded-full ${rowStatusDotClass(row)}`}
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${rowStatusDotClass(row)}`}
                           />
                           <span className="truncate">
                             <FlagText
@@ -1800,18 +2024,22 @@ export function NodeResultsTable({
                     <td
                       className={`whitespace-nowrap px-3 ${cellPy} font-mono text-[11px] uppercase text-[var(--muted)]`}
                     >
-                      <span className="rounded-md border border-[var(--line)] bg-[var(--surface-2)]/70 px-1.5 py-0.5 text-[10.5px]">
-                        {row.protocol || "—"}
-                      </span>
+                      {row.protocol || "—"}
                     </td>
                   )}
                   {desktopColumns.map((col) => {
                     const meas = row.measurements.get(col.itemId);
+                    const alignRight =
+                      col.kind === "bw_avg" ||
+                      col.kind === "bw_max" ||
+                      (col.kind === "metric" && isNumericMetricItem(col.itemId));
                     if (!meas && (row.queued || row.inProgress)) {
                       return (
                         <td
                           key={col.key}
-                          className={`whitespace-nowrap px-3 ${cellPy} text-[var(--muted)]/80`}
+                          className={`whitespace-nowrap px-3 ${cellPy} text-[var(--muted)]/80 ${
+                            alignRight ? "text-right" : ""
+                          }`}
                         >
                           <span className="inline-flex items-center gap-1 text-xs">
                             {row.inProgress && (
@@ -1837,7 +2065,7 @@ export function NodeResultsTable({
                       return (
                         <td
                           key={col.key}
-                          className={`whitespace-nowrap px-3 ${cellBwPy} tabular-nums`}
+                          className={`whitespace-nowrap px-3 ${cellBwPy} text-right tabular-nums`}
                         >
                           {avgMbps !== null ? (
                             <SpeedHeatBadge
@@ -1845,6 +2073,7 @@ export function NodeResultsTable({
                               speedUnit={speedUnit}
                               isPeak={isPeak}
                               compact={isCompact}
+                              ratio={maxRef > 0 ? avgMbps / maxRef : undefined}
                               colorScales={effectiveColorScales}
                             />
                           ) : (
@@ -1872,7 +2101,7 @@ export function NodeResultsTable({
                       return (
                         <td
                           key={col.key}
-                          className={`whitespace-nowrap px-3 ${cellBwPy} tabular-nums`}
+                          className={`whitespace-nowrap px-3 ${cellBwPy} text-right tabular-nums`}
                         >
                           {peakMbps !== null ? (
                             <SpeedHeatBadge
@@ -1880,6 +2109,7 @@ export function NodeResultsTable({
                               speedUnit={speedUnit}
                               isPeak={isTopPeak}
                               compact={isCompact}
+                              ratio={colTop > 0 ? peakMbps / colTop : undefined}
                               colorScales={effectiveColorScales}
                             />
                           ) : (
@@ -1899,7 +2129,7 @@ export function NodeResultsTable({
                       return (
                         <td
                           key={col.key}
-                          className={`whitespace-nowrap px-3 ${isCompact ? "py-1" : "py-2"} tabular-nums`}
+                          className={`whitespace-nowrap px-3 ${isCompact ? "py-1" : "py-1.5"} tabular-nums`}
                         >
                           <SpeedSparkbar
                             measurement={meas}
@@ -1925,7 +2155,9 @@ export function NodeResultsTable({
                     return (
                       <td
                         key={col.key}
-                        className={`whitespace-nowrap px-3 ${cellPy} tabular-nums`}
+                        className={`whitespace-nowrap px-3 ${cellPy} tabular-nums ${
+                          alignRight ? "text-right" : ""
+                        }`}
                       >
                         <MetricCellView
                           measurement={meas}
@@ -1946,7 +2178,7 @@ export function NodeResultsTable({
                       align="right"
                       minWidth={168}
                       items={buildRowQuickMenu(row)}
-                      triggerClassName="btn-ghost inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--muted)] opacity-60 transition-opacity group-hover:opacity-100 hover:text-[var(--ink)]"
+                      triggerClassName="btn-ghost inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--muted)] opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 hover:text-[var(--ink)]"
                       trigger={<MoreHorizontal className="h-3.5 w-3.5" />}
                     />
                   </td>
@@ -1954,49 +2186,59 @@ export function NodeResultsTable({
               );
             })}
           </tbody>
-          {showFooter && desktopFooterStats.length > 0 && rows.length >= 2 && (
+          {showFooter && desktopFooterStats.length > 0 && effectiveRows.length >= 2 && (
             <tfoot>
-              <tr className="border-t border-[var(--line-strong)] bg-[var(--surface-2)]/55 text-xs font-semibold tabular-nums text-[var(--ink-2)]">
-                <td className="sticky-col-shadow sticky left-0 z-10 border-r border-[var(--line)] bg-[var(--surface-2)] px-4 py-2.5">
+              <tr className="border-t border-[var(--line)] bg-[var(--surface-2)]/40 text-xs font-semibold tabular-nums text-[var(--ink-2)]">
+                <td className="sticky-col-shadow sticky left-0 z-10 border-r border-[var(--line)]/60 bg-[var(--surface-2)] px-4 py-2">
                   <span className="inline-flex items-center gap-1.5">
                     <span className="font-mono text-[11px] text-[var(--muted)]">
                       Σ
                     </span>
                     <span>{t("汇总")}</span>
                     <span className="font-mono text-[11px] font-medium text-[var(--muted)]">
-                      ({rows.length})
+                      ({effectiveRows.length})
                     </span>
                   </span>
                 </td>
-                {showProtocolCol && <td className="px-3 py-2.5" />}
-                {desktopFooterStats.map((stat, idx) => (
-                  <td
-                    key={desktopColumns[idx]?.key || idx}
-                    title={stat.title || undefined}
-                    className="whitespace-nowrap px-3 py-2.5"
-                  >
-                    <span
-                      style={
-                        "color" in stat && stat.color
-                          ? { color: stat.color }
-                          : undefined
-                      }
-                      className={
-                        "color" in stat && stat.color
-                          ? undefined
-                          : "text-[var(--ink-2)]"
-                      }
+                {showProtocolCol && <td className="px-3 py-2" />}
+                {desktopFooterStats.map((stat, idx) => {
+                  const col = desktopColumns[idx];
+                  const alignRight =
+                    col &&
+                    (col.kind === "bw_avg" ||
+                      col.kind === "bw_max" ||
+                      (col.kind === "metric" && isNumericMetricItem(col.itemId)));
+                  return (
+                    <td
+                      key={col?.key || idx}
+                      title={stat.title || undefined}
+                      className={`whitespace-nowrap px-3 py-2 ${
+                        alignRight ? "text-right" : ""
+                      }`}
                     >
-                      {stat.text}
-                    </span>
-                    {"sub" in stat && stat.sub && (
-                      <span className="ml-1.5 text-[10.5px] font-normal text-[var(--muted)]">
-                        {stat.sub}
+                      <span
+                        style={
+                          "color" in stat && stat.color
+                            ? { color: stat.color }
+                            : undefined
+                        }
+                        className={
+                          "color" in stat && stat.color
+                            ? undefined
+                            : "text-[var(--ink-2)]"
+                        }
+                      >
+                        {stat.text}
                       </span>
-                    )}
-                  </td>
-                ))}
-                <td className="px-2 py-2.5" />
+                      {"sub" in stat && stat.sub && (
+                        <span className="ml-1.5 text-[10.5px] font-normal text-[var(--muted)]">
+                          {stat.sub}
+                        </span>
+                      )}
+                    </td>
+                  );
+                })}
+                <td className="px-2 py-2" />
               </tr>
             </tfoot>
           )}
@@ -2005,22 +2247,29 @@ export function NodeResultsTable({
     );
   };
 
+  const showCategorySection =
+    availableCategories.length > 1 && selectedItems.length > 4;
+
   return (
     <Card noPadding>
-      {/* Unified Precision Toolbar */}
+      {/* Calm 4-Control Toolbar: Search, Status (+Hide dead), Sort, Display popover */}
       <div
+        ref={tableContainerRef}
         id="node-results"
         tabIndex={-1}
-        className="flex flex-col gap-2 border-b border-[var(--line)] px-3.5 py-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-2.5 sm:px-4 sm:py-3"
+        className="flex flex-col gap-2 border-b border-[var(--line)] px-3.5 py-2.5 focus:outline-none sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-2.5 sm:px-4"
       >
+        {/* Control 1: Search (with `/` shortcut) + active facet / live-sort-lock pill */}
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
           <SearchInput
+            ref={searchInputRef}
             size="sm"
+            shortcut="/"
             value={search}
             onChange={onSearchChange}
             placeholder={t("搜索代理节点名或协议…")}
             aria-label={t("搜索代理节点名或协议…")}
-            containerClassName="w-full min-w-0 sm:min-w-[180px] sm:flex-1 sm:max-w-xs"
+            containerClassName="w-full min-w-0 sm:min-w-[190px] sm:flex-1 sm:max-w-xs"
           />
 
           {activeFacetLabel && onClearFacet && (
@@ -2033,125 +2282,317 @@ export function NodeResultsTable({
               <X className="h-3 w-3 shrink-0" />
             </button>
           )}
+
+          {liveSortLocked && (
+            <button
+              type="button"
+              onClick={() => setLiveSortUnlocked(true)}
+              title={t("点击立即按所选排序重排")}
+              className="inline-flex items-center gap-1 rounded-md bg-[var(--surface-2)] px-2 py-1 text-[11px] font-medium text-[var(--muted)] transition-colors hover:text-[var(--ink)]"
+            >
+              <Lock className="h-3 w-3 shrink-0" />
+              <span>{t("测试中已锁定排序")}</span>
+            </button>
+          )}
         </div>
 
+        {/* Controls 2, 3, 4: Status (+ Hide dead), Sort, Display popover */}
         <div className="flex flex-wrap items-center justify-between gap-1.5 sm:justify-end sm:gap-2">
-          <SegmentedControl<ReportRowFilter>
-            className="max-w-full overflow-x-auto"
-            size="sm"
-            ariaLabel={t("节点状态筛选")}
-            value={rowFilter}
-            onChange={onRowFilterChange}
-            options={[
-              {
-                value: "all",
-                label: t("全部"),
-                badge: counts ? counts.all : undefined,
-              },
-              {
-                value: "healthy",
-                label: t("仅正常"),
-                badge: counts ? counts.healthy : undefined,
-              },
-              {
-                value: "issues",
-                label: t("仅异常"),
-                badge: counts ? counts.issues : undefined,
-              },
-            ]}
-          />
-
-          {onSpeedUnitChange && hasBandwidthItems && (
-            <SegmentedControl<SpeedUnit>
+          {/* Control 2: Status quick filter + Hide dead quick toggle */}
+          <div className="flex items-center gap-1.5">
+            <SegmentedControl<ReportRowFilter>
+              className="max-w-full overflow-x-auto"
               size="sm"
-              ariaLabel={t("速度单位")}
-              value={speedUnit}
-              onChange={onSpeedUnitChange}
+              ariaLabel={t("节点状态筛选")}
+              value={rowFilter}
+              onChange={onRowFilterChange}
               options={[
-                { value: "MB/s", label: "MB/s" },
-                { value: "Mbps", label: "Mbps" },
+                {
+                  value: "all",
+                  label: t("全部"),
+                  badge: counts ? counts.all : undefined,
+                },
+                {
+                  value: "healthy",
+                  label: t("正常"),
+                  badge: counts ? counts.healthy : undefined,
+                },
+                {
+                  value: "issues",
+                  label: t("异常"),
+                  badge: counts ? counts.issues : undefined,
+                },
               ]}
             />
-          )}
+            {counts && counts.issues > 0 && (
+              <button
+                type="button"
+                aria-pressed={rowFilter === "healthy"}
+                onClick={() =>
+                  onRowFilterChange(rowFilter === "healthy" ? "all" : "healthy")
+                }
+                title={t("隐藏失效节点")}
+                className={`hidden items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors lg:inline-flex ${
+                  rowFilter === "healthy"
+                    ? "border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                    : "border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--ink)]"
+                }`}
+              >
+                <EyeOff className="h-3.5 w-3.5" />
+                <span>{t("隐藏失效")}</span>
+              </button>
+            )}
+          </div>
 
-          {!isCompare && (
-            <Select<TableGroupBy>
-              ariaLabel={t("节点分组方式")}
-              value={groupBy}
-              onChange={setGroupBy}
-              align="right"
-              minMenuWidth={136}
-              className="w-auto min-w-[104px] py-1.5 text-xs"
-              options={[
-                { value: "none", label: t("不分组") },
-                { value: "region", label: t("按出口地区") },
-                { value: "health", label: t("按健康状态") },
-              ]}
-            />
-          )}
-
+          {/* Control 3: Sort */}
           <Select
             ariaLabel={t("排序方式")}
             value={sortCol}
             onChange={(next) => {
+              if (isActive) setLiveSortUnlocked(true);
               onSortColChange(next);
               onSortDirChange?.(defaultSortDirForColumn(next));
             }}
             align="right"
             minMenuWidth={152}
-            className="w-auto min-w-[116px] py-1.5 text-xs"
+            className="w-auto min-w-[112px] py-1.5 text-xs"
             options={sortOptions}
           />
 
+          {/* Control 4: Consolidated Display Popover */}
           {!isCompare && (
-            <div className="hidden md:block">
-              <SegmentedControl<TableViewStyle>
-                size="sm"
-                ariaLabel={t("视图样式")}
-                value={viewStyle}
-                onChange={setViewStyle}
-                options={[
-                  {
-                    value: "table",
-                    label: t("表格"),
-                    icon: <List className="h-3.5 w-3.5" />,
-                  },
-                  {
-                    value: "cards",
-                    label: t("卡片"),
-                    icon: <LayoutGrid className="h-3.5 w-3.5" />,
-                  },
-                ]}
-              />
-            </div>
-          )}
-
-          {!isCompare && selectedItems.length > 0 && (
-            <DropdownMenu
-              ariaLabel={t("列显隐与密度")}
-              align="right"
-              minWidth={208}
-              items={columnToggleItems}
-              triggerClassName="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
-              trigger={
-                <>
-                  <Columns3 className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">
-                    {categoryFilter !== "all"
-                      ? t(CATEGORY_FILTER_LABELS[categoryFilter])
-                      : t("显示列")}
-                  </span>
-                  {hiddenCols.length > 0 && (
-                    <span className="rounded-md bg-[var(--brand-soft)] px-1.5 text-[10px] font-semibold text-[var(--brand-ink)] tabular-nums">
-                      -{hiddenCols.length}
-                    </span>
-                  )}
-                </>
-              }
-            />
+            <button
+              ref={displayTriggerRef}
+              type="button"
+              aria-haspopup="dialog"
+              aria-expanded={displayOpen}
+              onClick={() => setDisplayOpen((v) => !v)}
+              className={`btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium ${
+                displayOpen ? "border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]" : ""
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>{t("显示")}</span>
+              {displayCustomizedCount > 0 && (
+                <span className="rounded bg-[var(--brand-soft)] px-1 text-[10px] font-semibold text-[var(--brand-ink)] tabular-nums">
+                  {displayCustomizedCount}
+                </span>
+              )}
+            </button>
           )}
         </div>
       </div>
+
+      {/* Portaled Display Popover (Density, View, GroupBy, Speed Unit, Columns) */}
+      {displayOpen &&
+        displayPos &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={displayPanelRef}
+            role="dialog"
+            aria-label={t("显示设置")}
+            style={{
+              position: "fixed",
+              left: `${displayPos.left}px`,
+              top: displayPos.top !== undefined ? `${displayPos.top}px` : undefined,
+              bottom:
+                displayPos.bottom !== undefined
+                  ? `${displayPos.bottom}px`
+                  : undefined,
+              width: `${displayPos.width}px`,
+              maxHeight: `${displayPos.maxHeight}px`,
+            }}
+            className="select-menu z-[95] flex flex-col overflow-y-auto p-3 text-xs"
+          >
+            <div className="space-y-3">
+              {/* Density & View Style */}
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-medium text-[var(--muted)]">
+                  {t("行距密度")}
+                </div>
+                <SegmentedControl<TableDensity>
+                  size="sm"
+                  fullWidth
+                  ariaLabel={t("行距密度")}
+                  value={density}
+                  onChange={setDensity}
+                  options={[
+                    { value: "comfortable", label: t("舒适行距") },
+                    { value: "compact", label: t("紧凑行距") },
+                  ]}
+                />
+              </div>
+
+              <div className="hidden space-y-1.5 md:block">
+                <div className="text-[11px] font-medium text-[var(--muted)]">
+                  {t("视图样式")}
+                </div>
+                <SegmentedControl<TableViewStyle>
+                  size="sm"
+                  fullWidth
+                  ariaLabel={t("视图样式")}
+                  value={viewStyle}
+                  onChange={setViewStyle}
+                  options={[
+                    {
+                      value: "table",
+                      label: t("表格"),
+                      icon: <List className="h-3.5 w-3.5" />,
+                    },
+                    {
+                      value: "cards",
+                      label: t("卡片"),
+                      icon: <LayoutGrid className="h-3.5 w-3.5" />,
+                    },
+                  ]}
+                />
+              </div>
+
+              {/* Group By */}
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-medium text-[var(--muted)]">
+                  {t("节点分组方式")}
+                </div>
+                <SegmentedControl<TableGroupBy>
+                  size="sm"
+                  fullWidth
+                  ariaLabel={t("节点分组方式")}
+                  value={groupBy}
+                  onChange={setGroupBy}
+                  options={[
+                    { value: "none", label: t("不分组") },
+                    { value: "region", label: t("按地区") },
+                    { value: "health", label: t("按状态") },
+                  ]}
+                />
+              </div>
+
+              {/* Speed Unit */}
+              {onSpeedUnitChange && hasBandwidthItems && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-medium text-[var(--muted)]">
+                    {t("速度单位")}
+                  </div>
+                  <SegmentedControl<SpeedUnit>
+                    size="sm"
+                    fullWidth
+                    ariaLabel={t("速度单位")}
+                    value={speedUnit}
+                    onChange={handleSpeedUnitSelect}
+                    options={[
+                      { value: "MB/s", label: "MB/s" },
+                      { value: "Mbps", label: "Mbps" },
+                    ]}
+                  />
+                </div>
+              )}
+
+              {/* Column Category Quick Filter */}
+              {showCategorySection && (
+                <div className="space-y-1.5 border-t border-[var(--line)] pt-2.5">
+                  <div className="text-[11px] font-medium text-[var(--muted)]">
+                    {t("列分类")}
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {(["all", ...availableCategories] as ColumnCategory[]).map(
+                      (cat) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setCategoryFilter(cat)}
+                          className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                            categoryFilter === cat
+                              ? "bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                              : "bg-[var(--surface-2)] text-[var(--muted)] hover:text-[var(--ink)]"
+                          }`}
+                        >
+                          {t(CATEGORY_FILTER_LABELS[cat])}
+                        </button>
+                      )
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Column Visibility Toggles */}
+              {selectedItems.length > 0 && (
+                <div className="space-y-1.5 border-t border-[var(--line)] pt-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-[var(--muted)]">
+                      {t("显示列")}
+                    </span>
+                    {(hiddenCols.length > 0 || categoryFilter !== "all") && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHiddenCols([]);
+                          setCategoryFilter("all");
+                        }}
+                        className="text-[11px] font-medium text-[var(--brand-ink)] hover:underline"
+                      >
+                        {t("恢复显示全部列")}
+                      </button>
+                    )}
+                  </div>
+                  <div className="max-h-44 space-y-0.5 overflow-y-auto pr-0.5">
+                    {[
+                      {
+                        id: "__protocol__",
+                        label: t("协议"),
+                        visible: showProtocolCol,
+                      },
+                      ...(hasBandwidthItems
+                        ? [
+                            {
+                              id: "speed_max",
+                              label: t("最大速度列"),
+                              visible: showSpeedMax,
+                            },
+                            {
+                              id: "speed_series",
+                              label: t("每秒时序图列"),
+                              visible: showSpeedSeries,
+                            },
+                          ]
+                        : []),
+                      ...selectedItems.map((id) => ({
+                        id,
+                        label: itemLabels.get(id) || id,
+                        visible: !hiddenCols.includes(id),
+                      })),
+                    ].map((colItem) => (
+                      <button
+                        key={colItem.id}
+                        type="button"
+                        onClick={() =>
+                          setHiddenCols((prev) =>
+                            prev.includes(colItem.id)
+                              ? prev.filter((x) => x !== colItem.id)
+                              : [...prev, colItem.id]
+                          )
+                        }
+                        className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-xs text-[var(--ink-2)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+                      >
+                        <span className="truncate">{colItem.label}</span>
+                        <span
+                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                            colItem.visible
+                              ? "border-[var(--brand)] bg-[var(--brand)] text-[var(--brand-on)]"
+                              : "border-[var(--line-strong)] bg-transparent"
+                          }`}
+                        >
+                          {colItem.visible && <Check className="h-3 w-3" />}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
 
       {/* Compare Dimension Bar */}
       {isCompare && onCompareMetricChange && (
@@ -2168,13 +2609,25 @@ export function NodeResultsTable({
               }))}
             />
           </div>
+          {onSpeedUnitChange && hasBandwidthItems && (
+            <SegmentedControl<SpeedUnit>
+              size="sm"
+              ariaLabel={t("速度单位")}
+              value={speedUnit}
+              onChange={handleSpeedUnitSelect}
+              options={[
+                { value: "MB/s", label: "MB/s" },
+                { value: "Mbps", label: "Mbps" },
+              ]}
+            />
+          )}
         </div>
       )}
 
       {/* Mode 1: Single-backend table / compact card grid / grouped view */}
       {!isCompare && (
         <>
-          {rows.length === 0 ? (
+          {effectiveRows.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-10 text-center text-xs text-[var(--muted)]">
               <span>{t("没有符合当前筛选条件的节点")}</span>
               {hasActiveFilterOrSearch && (
@@ -2285,7 +2738,7 @@ export function NodeResultsTable({
           ) : (
             <PagedList
               key={listKey}
-              items={rows}
+              items={effectiveRows}
               pageSize={100}
               revealIndex={revealIndex}
             >
@@ -2302,64 +2755,71 @@ export function NodeResultsTable({
             </PagedList>
           )}
 
-          {/* Floating Sticky Batch Action Bar when nodes are selected */}
-          {canMultiSelect && selectedIdsList.length > 0 && (
-            <div className="sticky bottom-[calc(4.5rem+max(env(safe-area-inset-bottom,0px),var(--tg-safe-area-inset-bottom,0px)))] z-30 mx-3 mb-3 mt-2 sm:mx-4 md:bottom-3">
-              <div className="floating-action-bar flex flex-wrap items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5 text-xs">
-                <div className="flex items-center gap-2">
-                  <Badge tone="brand" className="tabular-nums">
-                    {t("已选 {0} 个节点", selectedIdsList.length)}
-                  </Badge>
-                  {onClearSelection && (
-                    <button
-                      type="button"
-                      onClick={onClearSelection}
-                      className="btn-ghost inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--muted)] hover:text-[var(--ink)]"
-                    >
-                      <X className="h-3 w-3" />
-                      {t("清空")}
-                    </button>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => void handleCopySelectedNames()}
-                    className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                  >
-                    <Copy className="h-3.5 w-3.5" />
-                    <span>{t("复制节点名")}</span>
-                  </button>
-                  {onRetestSelected && (
-                    <button
-                      type="button"
-                      disabled={retestingBatch}
-                      onClick={() => onRetestSelected(selectedIdsList)}
-                      className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                    >
-                      {retestingBatch ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <RotateCcw className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
-                      )}
-                      <span>{t("复测所选节点")}</span>
-                    </button>
-                  )}
-                  {onExportSelected && (
-                    <button
-                      type="button"
-                      onClick={() => onExportSelected(selectedIdsList)}
-                      className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
-                    >
-                      <PackageOpen className="h-3.5 w-3.5" />
-                      <span>{t("导出所选节点")}</span>
-                    </button>
-                  )}
-                </div>
-              </div>
+          {/* Unified FloatingActionBar when nodes are selected */}
+          <FloatingActionBar open={Boolean(canMultiSelect && selectedIdsList.length > 0)}>
+            <div className="flex items-center gap-2 text-xs">
+              <Badge tone="brand" className="tabular-nums">
+                {t("已选 {0} 个节点", selectedIdsList.length)}
+              </Badge>
+              {onClearSelection && (
+                <button
+                  type="button"
+                  onClick={onClearSelection}
+                  className="btn-ghost inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                >
+                  <X className="h-3 w-3" />
+                  {t("清空")}
+                </button>
+              )}
             </div>
-          )}
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onCopySelectedLinks ? (
+                <button
+                  type="button"
+                  onClick={() => void onCopySelectedLinks(selectedIdsList)}
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                >
+                  <Link2 className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
+                  <span>{t("复制链接")}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleCopySelectedNames()}
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>{t("复制节点名")}</span>
+                </button>
+              )}
+              {onRetestSelected && (
+                <button
+                  type="button"
+                  disabled={retestingBatch}
+                  onClick={() => onRetestSelected(selectedIdsList)}
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                >
+                  {retestingBatch ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RotateCcw className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
+                  )}
+                  <span>{t("复测所选节点")}</span>
+                </button>
+              )}
+              {onExportSelected && (
+                <button
+                  type="button"
+                  onClick={() => onExportSelected(selectedIdsList)}
+                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
+                >
+                  <PackageOpen className="h-3.5 w-3.5" />
+                  <span>{t("导出所选节点")}</span>
+                </button>
+              )}
+            </div>
+          </FloatingActionBar>
         </>
       )}
 

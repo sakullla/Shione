@@ -201,7 +201,7 @@
   var meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
     meta.content =
-      (applied && applied.bg) || (dark ? "#090b0f" : "#f6f7f9");
+      (applied && applied.bg) || (dark ? "#0b0d11" : "#f8f9fb");
   }
 
   var user = tg && tg.initDataUnsafe && tg.initDataUnsafe.user,

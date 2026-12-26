@@ -8,8 +8,8 @@ import {
   Download,
   FileSpreadsheet,
   GitBranch,
+  Globe,
   Image as ImageIcon,
-  Languages,
   Loader2,
   Moon,
   MoreHorizontal,
@@ -151,7 +151,18 @@ export function SharePage({ token }: { token: string }) {
   }, []);
 
   // Global display speed unit (synced across table, KPI, SpeedChart, CSV & PNG Studio)
-  const [speedUnit, setSpeedUnit] = useState<SpeedUnit>(DEFAULT_SPEED_UNIT);
+  const [speedUnit, setSpeedUnit] = useState<SpeedUnit>(() => {
+    try {
+      const stored =
+        typeof window !== "undefined" && window.localStorage
+          ? window.localStorage.getItem("shione-speed-unit")
+          : null;
+      if (stored === "MB/s" || stored === "Mbps") return stored;
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_SPEED_UNIT;
+  });
 
   // PNG Studio state (MaskIP and server watermark protection are strictly enforced for shares)
   const [pngTheme, setPngTheme] = useState<string>(theme);
@@ -271,10 +282,8 @@ export function SharePage({ token }: { token: string }) {
             setPngOverrides((prev) => ({ ...prev, theme: true }));
           }
           setPngStyle(normalizeReportStyle(rp?.style));
-          setSpeedUnit(
-            rp?.speed_unit
-              ? normalizeSpeedUnit(rp.speed_unit)
-              : DEFAULT_SPEED_UNIT
+          setSpeedUnit((prev) =>
+            rp?.speed_unit ? normalizeSpeedUnit(rp.speed_unit) : prev
           );
           setPngSingleNodeView(
             rp?.single_node_view === "card" || rp?.single_node_view === "table"
@@ -351,7 +360,6 @@ export function SharePage({ token }: { token: string }) {
       scaleTiers: false,
     });
     setPngStyle("modern");
-    setSpeedUnit(DEFAULT_SPEED_UNIT);
     setPngSingleNodeView("card");
     setPngColorPreset("default");
     setPngLatencyColor("follow");
@@ -363,6 +371,13 @@ export function SharePage({ token }: { token: string }) {
 
   const handleSpeedUnitChange = useCallback((next: SpeedUnit) => {
     setSpeedUnit(next);
+    try {
+      if (typeof window !== "undefined" && window.localStorage) {
+        window.localStorage.setItem("shione-speed-unit", next);
+      }
+    } catch {
+      // ignore storage errors
+    }
     setPngOverrides((prev) =>
       prev.speedUnit ? prev : { ...prev, speedUnit: true }
     );
@@ -806,10 +821,15 @@ export function SharePage({ token }: { token: string }) {
             <span className="truncate text-sm font-semibold tracking-tight text-[var(--ink)]">
               {t("汐音")}
             </span>
-            <Badge tone="brand">
-              <Shield className="h-3 w-3" />
-              {t("脱敏只读分享")}
-            </Badge>
+            <span
+              title={t(
+                "当前正在查看脱敏只读分享报告：所有 IP 地址、原始节点配置与订阅来源均已自动隐藏。"
+              )}
+              className="inline-flex items-center gap-1 rounded-md bg-[var(--brand-soft)] px-2 py-0.5 text-xs font-medium text-[var(--brand-ink)]"
+            >
+              <Shield className="h-3 w-3 shrink-0" />
+              <span>{t("脱敏只读分享")}</span>
+            </span>
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
@@ -825,8 +845,8 @@ export function SharePage({ token }: { token: string }) {
               aria-label={t("切换语言")}
               className="btn-ghost inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
             >
-              <Languages className="h-3.5 w-3.5" />
-              <span className="uppercase">{lang}</span>
+              <Globe className="h-3.5 w-3.5" />
+              <span>{lang === "en" ? "中文" : "EN"}</span>
             </button>
             <button
               type="button"
@@ -898,28 +918,38 @@ export function SharePage({ token }: { token: string }) {
               {isTerminal && (
                 <div className="flex flex-wrap items-center gap-2">
                   {viewMode !== "png" && (
-                    <a
-                      aria-disabled={pendingPng}
-                      href={pendingPng ? undefined : pngUrl}
-                      download={`shione-share-${cleanToken.slice(0, 8)}.png`}
-                      className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                      {t("下载 PNG")}
-                    </a>
+                    <>
+                      <button
+                        type="button"
+                        disabled={copyingPng || pendingPng}
+                        onClick={() => void copyPngImage()}
+                        className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium"
+                      >
+                        {copyingPng ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        <span>{t("复制 PNG")}</span>
+                      </button>
+                      <a
+                        aria-disabled={pendingPng}
+                        href={pendingPng ? undefined : pngUrl}
+                        download={`shione-share-${cleanToken.slice(0, 8)}.png`}
+                        className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>{t("下载 PNG")}</span>
+                      </a>
+                    </>
                   )}
                   {result && (
                     <DropdownMenu
                       ariaLabel={t("更多操作")}
                       align="right"
                       minWidth={172}
-                      triggerClassName="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium"
-                      trigger={
-                        <>
-                          <MoreHorizontal className="h-4 w-4" />
-                          <span>{t("更多操作")}</span>
-                        </>
-                      }
+                      triggerClassName="btn-secondary inline-flex h-[34px] w-[34px] items-center justify-center rounded-lg text-[var(--ink-2)] hover:text-[var(--ink)]"
+                      trigger={<MoreHorizontal className="h-4 w-4" />}
                       items={[
                         {
                           id: "share-copy-summary",
@@ -957,19 +987,14 @@ export function SharePage({ token }: { token: string }) {
               <LiveProgressBanner status={status} streamMode={streamMode} />
             )}
 
-            <p className="flex items-center gap-1.5 text-xs text-[var(--muted)]">
-              <Shield className="h-3.5 w-3.5 shrink-0 text-[var(--brand-ink)]" />
-              <span>
-                {t(
-                  "当前正在查看脱敏只读分享报告：所有 IP 地址、原始节点配置与订阅来源均已自动隐藏。"
-                )}
-              </span>
-            </p>
-
             {viewMode !== "diagnostic" && (
               <ReportKpiStrip
                 routeOnly={result?.selected_items?.includes("diagnostics.route")}
-                scopeLabel={t("全部节点 · {0}", result?.backend_names?.[activeBackend] || activeBackend || t("测速后端"))}
+                scopeLabel={
+                  hasMultiBackend
+                    ? result?.backend_names?.[activeBackend] || activeBackend
+                    : undefined
+                }
                 onShowIssues={() => {
                   setSearch("");
                   setRowFilter("issues");
@@ -1135,6 +1160,7 @@ export function SharePage({ token }: { token: string }) {
                 onSpeedUnitChange={handleSpeedUnitChange}
                 colorScales={colorScales}
                 lang={lang}
+                isActive={isActive}
                 activeFacetLabel={activeFacet?.label}
                 onClearFacet={
                   activeFacet ? () => setActiveFacet(null) : undefined

@@ -24,12 +24,21 @@ import { formatBytes, GiB, MiB, type Tone } from "@/lib/format";
 import type { GroupLimits } from "@/types/api";
 
 const BADGE_CLASSES: Record<Tone | "brand", string> = {
+  ok: "bg-[var(--ok-soft)] text-[var(--ok)]",
+  warn: "bg-[var(--warn-soft)] text-[var(--warn)]",
+  bad: "bg-[var(--bad-soft)] text-[var(--bad)]",
+  info: "bg-[var(--info-soft)] text-[var(--info)]",
+  brand: "bg-[var(--brand-soft)] text-[var(--brand-ink)]",
+  neutral: "bg-[var(--surface-2)] text-[var(--ink-2)]",
+};
+
+const BADGE_OUTLINE_CLASSES: Record<Tone | "brand", string> = {
   ok: "border border-[var(--ok-line)] bg-[var(--ok-soft)] text-[var(--ok)]",
   warn: "border border-[var(--warn-line)] bg-[var(--warn-soft)] text-[var(--warn)]",
   bad: "border border-[var(--bad-line)] bg-[var(--bad-soft)] text-[var(--bad)]",
   info: "border border-[var(--info-line)] bg-[var(--info-soft)] text-[var(--info)]",
   brand: "border border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-ink)]",
-  neutral: "border border-[var(--line)] bg-[var(--surface-2)] text-[var(--ink-2)]",
+  neutral: "border border-[var(--line)] bg-transparent text-[var(--ink-2)]",
 };
 
 const TONE_DOT_CLASSES: Record<Tone | "brand", string> = {
@@ -46,19 +55,29 @@ export function Badge({
   tone = "neutral",
   dot = false,
   pulse = false,
+  variant = "subtle",
   className = "",
 }: {
   children: React.ReactNode;
   tone?: Tone | "brand";
   dot?: boolean;
   pulse?: boolean;
+  variant?: "subtle" | "outline" | "dot";
   className?: string;
 }) {
+  const showDot = dot || variant === "dot";
+  const toneClass =
+    variant === "dot"
+      ? "bg-transparent px-0 text-[var(--ink-2)]"
+      : variant === "outline"
+        ? `px-2 py-0.5 ${BADGE_OUTLINE_CLASSES[tone]}`
+        : `px-2 py-0.5 ${BADGE_CLASSES[tone]}`;
+
   return (
     <span
-      className={`inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-medium leading-tight ${BADGE_CLASSES[tone]} ${className}`}
+      className={`inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md text-xs font-medium leading-tight ${toneClass} ${className}`}
     >
-      {dot && (
+      {showDot && (
         <span
           aria-hidden="true"
           className={`h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT_CLASSES[tone]} ${
@@ -141,17 +160,17 @@ export function PageHeader({
         {backHref && backLabel && (
           <a
             href={backHref}
-            className="mb-1.5 inline-flex items-center gap-1 text-xs font-medium text-[var(--muted)] transition-colors hover:text-[var(--ink)]"
+            className="mb-1 inline-flex items-center gap-1 text-xs font-medium text-[var(--muted)] transition-colors hover:text-[var(--ink)]"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             {backLabel}
           </a>
         )}
-        <h1 className="break-words text-xl font-semibold tracking-tight text-[var(--ink)] sm:text-2xl">
+        <h1 className="break-words text-lg font-semibold tracking-tight text-[var(--ink)] sm:text-xl">
           {title}
         </h1>
         {subtitle && (
-          <p className="mt-1 break-words text-sm leading-relaxed text-[var(--muted)]">
+          <p className="mt-0.5 break-words text-xs leading-relaxed text-[var(--muted)] sm:text-[13px]">
             {subtitle}
           </p>
         )}
@@ -250,7 +269,7 @@ export function Toggle({
         className={`relative mt-0.5 inline-flex h-5.5 w-10 shrink-0 items-center rounded-full border transition-all duration-200 ${
           checked
             ? "border-transparent bg-[var(--brand)]"
-            : "border-[var(--line-strong)] bg-[var(--surface-3)]"
+            : "border-[var(--line)] bg-[var(--surface-3)]"
         }`}
       >
         <span
@@ -1060,7 +1079,7 @@ export function SegmentedControl<T extends string = string>({
       aria-label={ariaLabel}
       className={`${
         fullWidth ? "flex w-full" : "inline-flex w-max"
-      } items-center gap-0.5 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-0.5 ${className}`}
+      } items-center gap-0.5 rounded-lg bg-[var(--surface-2)] p-0.5 ${className}`}
     >
       {options.map((opt, idx) => {
         const active = opt.value === value;
@@ -1090,8 +1109,8 @@ export function SegmentedControl<T extends string = string>({
               opt.disabled
                 ? "cursor-not-allowed text-[var(--muted)] opacity-45"
                 : active
-                  ? "bg-[var(--surface)] font-semibold text-[var(--ink)] ring-1 ring-inset ring-[var(--line)] shadow-[var(--shadow-xs)]"
-                  : "text-[var(--ink-2)] hover:text-[var(--ink)]"
+                  ? "bg-[var(--surface)] font-semibold text-[var(--ink)] shadow-[var(--shadow-xs)]"
+                  : "text-[var(--muted)] hover:text-[var(--ink)]"
             }`}
           >
             {opt.icon && (
@@ -1266,7 +1285,7 @@ export function MetricStat({
 
   return (
     <div
-      className={`card-surface rounded-xl ${
+      className={`rounded-xl border border-[var(--line)] bg-[var(--surface)] ${
         compact ? "px-3.5 py-2.5" : "px-4 py-3.5"
       } ${className}`}
     >
@@ -1292,15 +1311,15 @@ export function MetricStat({
       </div>
 
       <div
-        className={`mt-1.5 min-w-0 truncate font-semibold tracking-tight tabular-nums leading-none ${
-          compact ? "text-lg" : "text-2xl sm:text-[26px]"
+        className={`mt-1.5 min-w-0 truncate font-semibold tracking-tight tabular-nums leading-tight ${
+          compact ? "text-lg" : "text-xl sm:text-2xl"
         } ${valueColor}`}
       >
         {value}
       </div>
 
       {clampedProgress !== null && (
-        <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
+        <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
           <div
             className={`h-full rounded-full transition-[width] duration-300 ${
               tone === "brand" || tone === "info" ? "" : TONE_DOT_CLASSES[tone]
@@ -1311,7 +1330,7 @@ export function MetricStat({
       )}
 
       {hint && (
-        <div className="mt-1.5 truncate text-xs text-[var(--muted)]">
+        <div className="mt-1 truncate text-xs text-[var(--muted)]">
           {hint}
         </div>
       )}
@@ -1333,7 +1352,7 @@ export function FloatingActionBar({
     <div
       role="region"
       aria-label={t("批量操作栏")}
-      className={`floating-action-bar fixed inset-x-3 bottom-[calc(4.25rem+max(env(safe-area-inset-bottom,0px),var(--tg-safe-area-inset-bottom,0px)))] z-40 mx-auto flex w-auto max-w-3xl flex-wrap items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5 sm:inset-x-6 md:bottom-5 ${className}`}
+      className={`floating-action-bar fixed inset-x-3 bottom-[calc(4.25rem+max(env(safe-area-inset-bottom,0px),var(--tg-safe-area-inset-bottom,0px)))] z-40 mx-auto flex w-auto max-w-3xl flex-wrap items-center justify-between gap-2.5 rounded-xl px-4 py-2.5 sm:inset-x-6 md:bottom-5 ${className}`}
     >
       {children}
     </div>
@@ -1352,9 +1371,9 @@ export function EmptyState({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="card-surface flex flex-col items-center justify-center rounded-xl border-dashed border-[var(--line-strong)] px-6 py-10 text-center shadow-none">
+    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[var(--line)] bg-[var(--surface)]/50 px-6 py-10 text-center">
       {icon && (
-        <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-lg bg-[var(--surface-2)] text-[var(--muted)]">
+        <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-[var(--surface-2)] text-[var(--muted)]">
           {icon}
         </div>
       )}

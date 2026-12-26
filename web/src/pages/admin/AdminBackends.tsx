@@ -8,22 +8,17 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
-  Clock,
   Copy,
-  Cpu,
   Edit3,
   Eye,
   EyeOff,
   Loader2,
   MoreHorizontal,
-  Network,
   Plus,
   Radar,
   RefreshCw,
   Server,
   Trash2,
-  Wifi,
-  WifiOff,
 } from "lucide-react";
 import { t } from "@/i18n";
 import { useToast } from "@/context/ToastContext";
@@ -42,7 +37,6 @@ import {
   DropdownMenu,
   type DropdownMenuItem,
   EmptyState,
-  MetricStat,
   SearchInput,
   Select,
   Toggle,
@@ -873,17 +867,13 @@ export function AdminBackends({
     }
   }
 
-  function kindBadge(b: AdminBackendDetail) {
-    if (b.kind === "agent") return <Badge tone="brand">{t("反向 Agent")}</Badge>;
+  function kindLabel(b: AdminBackendDetail): string {
+    if (b.kind === "agent") return t("反向 Agent");
     if (b.kind === "miaospeed") {
-      return (
-        <Badge tone="info">
-          {b.koipy?.mode === "reverse" ? t("Koipy 反向") : t("Koipy 正向")}
-        </Badge>
-      );
+      return b.koipy?.mode === "reverse" ? t("Koipy 反向") : t("Koipy 正向");
     }
-    if (b.kind === "local") return <Badge tone="neutral">{t("本机执行器")}</Badge>;
-    return <Badge tone="neutral">{t("远端 Worker")}</Badge>;
+    if (b.kind === "local") return t("本机执行器");
+    return t("远端 Worker");
   }
 
   function openAddModal() {
@@ -903,33 +893,56 @@ export function AdminBackends({
   }
 
   return (
-    <div className="space-y-5">
-      {/* Compact Fleet Summary */}
-      <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-4">
-        <MetricStat
-          compact
-          label={t("在线后端")}
-          value={stats.online}
-          tone={stats.online > 0 ? "ok" : "warn"}
-        />
-        <MetricStat
-          compact
-          label={t("离线 / 异常")}
-          value={stats.offline}
-          tone={stats.offline > 0 ? "bad" : "neutral"}
-        />
-        <MetricStat
-          compact
-          label={t("隐藏后端")}
-          value={stats.hidden}
-          tone="neutral"
-        />
-        <MetricStat
-          compact
-          label={t("待接入注册码")}
-          value={enrollments.length}
-          tone={enrollments.length > 0 ? "info" : "neutral"}
-        />
+    <div className="space-y-4">
+      {/* Quiet Inline Fleet Summary */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-0.5 text-xs text-[var(--muted)] tabular-nums">
+        <span className="inline-flex items-center gap-1.5">
+          <span
+            aria-hidden="true"
+            className={`h-2 w-2 rounded-full ${
+              stats.online > 0 ? "bg-[var(--ok)]" : "bg-[var(--warn)]"
+            }`}
+          />
+          <span>{t("在线后端")}</span>
+          <span className="font-semibold text-[var(--ink)]">{stats.online}</span>
+        </span>
+        <span aria-hidden="true" className="text-[var(--line-strong)]">·</span>
+        <span className="inline-flex items-center gap-1.5">
+          {stats.offline > 0 && (
+            <span
+              aria-hidden="true"
+              className="h-2 w-2 rounded-full bg-[var(--bad)]"
+            />
+          )}
+          <span>{t("离线 / 异常")}</span>
+          <span
+            className={`font-semibold ${
+              stats.offline > 0 ? "text-[var(--bad)]" : "text-[var(--ink)]"
+            }`}
+          >
+            {stats.offline}
+          </span>
+        </span>
+        <span aria-hidden="true" className="text-[var(--line-strong)]">·</span>
+        <span className="inline-flex items-center gap-1.5">
+          <span>{t("隐藏后端")}</span>
+          <span className="font-semibold text-[var(--ink)]">{stats.hidden}</span>
+        </span>
+        {enrollments.length > 0 && (
+          <>
+            <span aria-hidden="true" className="text-[var(--line-strong)]">·</span>
+            <span className="inline-flex items-center gap-1.5">
+              <span
+                aria-hidden="true"
+                className="h-2 w-2 rounded-full bg-[var(--info)]"
+              />
+              <span>{t("待接入注册码")}</span>
+              <span className="font-semibold text-[var(--ink)]">
+                {enrollments.length}
+              </span>
+            </span>
+          </>
+        )}
       </div>
 
       {/* Global Execution & Speed Limits */}
@@ -1082,7 +1095,7 @@ export function AdminBackends({
                 </label>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2.5">
+              <div className="border-t border-[var(--line)] pt-3.5">
                 <Toggle
                   checked={serializeBandwidth}
                   onChange={setSerializeBandwidth}
@@ -1093,18 +1106,18 @@ export function AdminBackends({
                 />
               </div>
 
-              <p className="text-[11px] text-[var(--muted)]">
-                {t(
-                  "时长设为 0 表示引擎默认（15 秒）或不设上限；线程设为 0 表示默认 1 线程或不设上限（硬上限 32）。"
-                )}
-              </p>
+              <div className="border-t border-[var(--line)] pt-4">
+                <SpeedLimitsFields
+                  value={speedLimits}
+                  onChange={setSpeedLimits}
+                  title={t("测速参数")}
+                  subtitle={t(
+                    "时长设为 0 表示引擎默认（15 秒）或不设上限；线程设为 0 表示默认 1 线程或不设上限（硬上限 32）。"
+                  )}
+                  showThreadPresets
+                />
+              </div>
             </div>
-
-            <SpeedLimitsFields
-              value={speedLimits}
-              onChange={setSpeedLimits}
-              showThreadPresets
-            />
 
             {limitsSaveError && (
               <AlertBanner tone="bad">{limitsSaveError}</AlertBanner>
@@ -1267,16 +1280,215 @@ export function AdminBackends({
                   : "";
               const failureText = b.failure?.message || b.failure?.detail || "";
 
+              // Cap to <=2 semantic indicators per row: status dot + at most 1 actionable badge
+              type RowSignalKey =
+                | "probe_err"
+                | "failures"
+                | "state"
+                | "wait_reverse"
+                | "targets_missing"
+                | "legacy"
+                | "hidden"
+                | "readonly"
+                | null;
+              let primarySignal: {
+                key: RowSignalKey;
+                tone: "ok" | "warn" | "bad" | "info" | "brand" | "neutral";
+                label: string;
+              } | null = null;
+              if (probe?.error) {
+                primarySignal = { key: "probe_err", tone: "bad", label: t("探活异常") };
+              } else if ((b.consecutive_failures || 0) > 0) {
+                primarySignal = {
+                  key: "failures",
+                  tone: "warn",
+                  label: t("连续失败 {0} 次", b.consecutive_failures || 0),
+                };
+              } else if (b.state !== "online") {
+                primarySignal = {
+                  key: "state",
+                  tone: statusTone(b.state),
+                  label: statusLabel(b.state),
+                };
+              } else if (b.koipy?.mode === "reverse" && !b.koipy.connected) {
+                primarySignal = {
+                  key: "wait_reverse",
+                  tone: "warn",
+                  label: t("等待回连"),
+                };
+              } else if (b.targets_missing) {
+                primarySignal = {
+                  key: "targets_missing",
+                  tone: "warn",
+                  label: t("未配置检测目标"),
+                };
+              } else if (b.legacy_agent) {
+                primarySignal = {
+                  key: "legacy",
+                  tone: "warn",
+                  label: t("建议迁移"),
+                };
+              } else if (b.hidden) {
+                primarySignal = {
+                  key: "hidden",
+                  tone: "neutral",
+                  label: t("已隐藏"),
+                };
+              } else if (b.koipy?.source === "config") {
+                primarySignal = {
+                  key: "readonly",
+                  tone: "warn",
+                  label: t("配置文件只读"),
+                };
+              }
+
+              const latencyMs =
+                probe && !probe.error
+                  ? probe.latency_ms ?? 0
+                  : b.probe_latency_ms && b.probe_latency_ms > 0
+                    ? b.probe_latency_ms
+                    : null;
+              const latencyToneClass =
+                latencyMs === null
+                  ? ""
+                  : latencyMs <= 300
+                    ? "text-[var(--ok)]"
+                    : latencyMs <= 800
+                      ? "text-[var(--warn)]"
+                      : "text-[var(--bad)]";
+
+              const metaParts: React.ReactNode[] = [kindLabel(b)];
+              if (b.hidden && primarySignal?.key !== "hidden") {
+                metaParts.push(t("已隐藏"));
+              }
+              if (b.koipy?.source === "config" && primarySignal?.key !== "readonly") {
+                metaParts.push(t("配置文件只读"));
+              }
+              if (b.targets_missing && primarySignal?.key !== "targets_missing") {
+                metaParts.push(t("未配置检测目标"));
+              }
+              if (b.legacy_agent && primarySignal?.key !== "legacy") {
+                metaParts.push(t("建议迁移"));
+              }
+              if (b.koipy?.mode === "reverse" && b.koipy.connected) {
+                metaParts.push(
+                  t("已回连 · {0} 会话", b.koipy.active_sessions ?? 0)
+                );
+                if (b.koipy.control_connected) {
+                  metaParts.push(t("控制链"));
+                }
+              }
+              if (kernelLabel) {
+                metaParts.push(
+                  <span key="kernel" className="font-mono text-[var(--ink-2)]">
+                    {kernelLabel}
+                  </span>
+                );
+              }
+              if (b.version) {
+                metaParts.push(
+                  b.kind === "miaospeed"
+                    ? `MiaoSpeed ${b.version}`
+                    : `${t("版本")} ${b.version}${b.platform ? ` (${b.platform})` : ""}`
+                );
+              }
+              if (b.agent_build) {
+                metaParts.push(b.agent_build);
+              }
+              if (b.address) {
+                metaParts.push(
+                  <span key="addr" className="break-all font-mono">
+                    {b.address}
+                  </span>
+                );
+              }
+              metaParts.push(`${t("并发上限")} ${b.max_concurrent_nodes || 1}`);
+              if (
+                (b.default_download_threads || 0) > 0 ||
+                (b.max_download_threads || 0) > 0 ||
+                (b.default_upload_threads || 0) > 0 ||
+                (b.max_upload_threads || 0) > 0
+              ) {
+                metaParts.push(
+                  `${t("线程覆盖")} ${t("下")} ${b.default_download_threads || "—"}/${
+                    b.max_download_threads || "∞"
+                  } / ${t("上")} ${b.default_upload_threads || "—"}/${
+                    b.max_upload_threads || "∞"
+                  }`
+                );
+              }
+              if (
+                b.kind !== "miaospeed" &&
+                b.kind !== "remote" &&
+                (b.targets || []).length > 0
+              ) {
+                metaParts.push(`${(b.targets || []).length} ${t("个专属目标")}`);
+              }
+              if (b.koipy) {
+                metaParts.push(`API v${b.koipy.api_version}`);
+                if (b.koipy.mtls) metaParts.push("mTLS");
+                else if (b.koipy.has_ca) metaParts.push("CA");
+                if (
+                  b.koipy.option?.DownloadURL?.toUpperCase() === "DYNAMIC:ALL"
+                ) {
+                  metaParts.push(
+                    <span key="dyn" className="font-mono">
+                      DYNAMIC:ALL
+                    </span>
+                  );
+                }
+                if (b.koipy.has_token && b.koipy.token_hint) {
+                  metaParts.push(`Token ${b.koipy.token_hint}`);
+                }
+                if (b.koipy.invoker) {
+                  metaParts.push(`${t("调用方")} ${b.koipy.invoker}`);
+                }
+                if (b.koipy.has_proxy && b.koipy.proxy_hint) {
+                  metaParts.push(`${t("代理")} ${b.koipy.proxy_hint}`);
+                }
+                if ((b.koipy.speed_files || []).length > 0) {
+                  metaParts.push(
+                    t("测速池 {0}", b.koipy.speed_files!.length)
+                  );
+                }
+                if (b.koipy.option?.STUNURL) {
+                  metaParts.push("STUN");
+                }
+                if (
+                  b.koipy.mode === "reverse" &&
+                  (b.koipy.pool_size || 0) > 0
+                ) {
+                  metaParts.push(t("池 {0}", b.koipy.pool_size!));
+                }
+              }
+              if (b.last_seen) {
+                metaParts.push(`${t("最近活跃")} ${formatDateTime(b.last_seen)}`);
+              }
+              if (b.probe_checked_at) {
+                metaParts.push(
+                  `${t("最近巡检")} ${formatDateTime(b.probe_checked_at)}`
+                );
+              }
+
+              const hasReverseUrl = Boolean(
+                b.koipy?.mode === "reverse" && b.koipy.reverse_url
+              );
+              const hasFailure = Boolean(failureText || probe?.error);
+              const hasSubLines = Boolean(
+                diag?.enabled || hasReverseUrl || hasFailure
+              );
+
               return (
                 <div
                   key={b.id}
-                  className="px-5 py-4 transition-colors hover:bg-[var(--surface-2)]/30 sm:px-6"
+                  className="px-5 py-3.5 transition-colors hover:bg-[var(--surface-2)]/30 sm:px-6"
                 >
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
                     <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                         <span
-                          className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+                          title={statusLabel(b.state)}
+                          className={`h-2 w-2 shrink-0 rounded-full ${
                             b.state === "online"
                               ? "bg-[var(--ok)]"
                               : b.state === "offline"
@@ -1288,249 +1500,116 @@ export function AdminBackends({
                           {b.name}
                         </span>
                         <span className="break-all font-mono text-xs text-[var(--muted)]">
-                          ({b.id})
+                          {b.id}
                         </span>
-                        {kindBadge(b)}
-                        <Badge dot tone={statusTone(b.state)}>
-                          {statusLabel(b.state)}
-                        </Badge>
-                        {b.koipy?.mode === "reverse" && (
+                        {primarySignal && (
                           <Badge
-                            tone={b.koipy.connected ? "ok" : "warn"}
+                            tone={primarySignal.tone}
                             className="tabular-nums"
                           >
-                            {b.koipy.connected ? (
-                              <>
-                                <Wifi className="h-3 w-3" />
-                                {t(
-                                  "已回连 · {0} 会话",
-                                  b.koipy.active_sessions ?? 0
-                                )}
-                              </>
-                            ) : (
-                              <>
-                                <WifiOff className="h-3 w-3" />
-                                {t("等待回连")}
-                              </>
-                            )}
+                            {primarySignal.label}
                           </Badge>
                         )}
-                        {b.koipy?.mode === "reverse" &&
-                          b.koipy.control_connected && (
-                            <Badge tone="brand">{t("控制链")}</Badge>
-                          )}
-                        {b.kind === "miaospeed" && b.version && (
-                          <Badge tone="info" className="font-mono">
-                            MiaoSpeed {b.version}
-                          </Badge>
-                        )}
-                        {b.koipy?.mtls && <Badge tone="brand">mTLS</Badge>}
-                        {b.koipy?.has_ca && !b.koipy.mtls && (
-                          <Badge tone="neutral">CA</Badge>
-                        )}
-                        {b.koipy?.option?.DownloadURL?.toUpperCase() ===
-                          "DYNAMIC:ALL" && (
-                          <Badge tone="info" className="font-mono">
-                            DYNAMIC:ALL
-                          </Badge>
-                        )}
-                        {probe ? (
-                          probe.error ? (
-                            <Badge tone="bad" className="max-w-[220px] truncate">
-                              {t("探活异常")}
-                            </Badge>
-                          ) : (
-                            <Badge tone="ok" className="tabular-nums">
-                              <Activity className="h-3 w-3" />
-                              {probe.latency_ms ?? 0} ms
-                            </Badge>
-                          )
-                        ) : b.probe_latency_ms && b.probe_latency_ms > 0 ? (
-                          <Badge
-                            tone={
-                              b.probe_latency_ms <= 300
-                                ? "ok"
-                                : b.probe_latency_ms <= 800
-                                  ? "warn"
-                                  : "bad"
-                            }
-                            className="tabular-nums"
+                        {latencyMs !== null && (
+                          <span
+                            className={`font-mono text-xs font-medium tabular-nums ${latencyToneClass}`}
                           >
-                            <Activity className="h-3 w-3" />
-                            {b.probe_latency_ms} ms
-                          </Badge>
-                        ) : null}
-                        {(b.consecutive_failures || 0) > 0 && (
-                          <Badge tone="warn" className="tabular-nums">
-                            {t("连续失败 {0} 次", b.consecutive_failures || 0)}
-                          </Badge>
-                        )}
-                        {b.agent_build && (
-                          <Badge tone="neutral">{b.agent_build}</Badge>
-                        )}
-                        {b.hidden && <Badge tone="neutral">{t("已隐藏")}</Badge>}
-                        {b.koipy?.source === "config" && (
-                          <Badge tone="warn">{t("配置文件只读")}</Badge>
-                        )}
-                        {b.targets_missing && (
-                          <Badge tone="warn">{t("未配置检测目标")}</Badge>
-                        )}
-                        {b.legacy_agent && (
-                          <Badge tone="warn">{t("建议迁移")}</Badge>
-                        )}
-                        {diag?.enabled ? (
-                          <Badge tone="brand">
-                            <Radar className="h-3 w-3" />
-                            {t("高级测试已启用")}
-                          </Badge>
-                        ) : (
-                          <Badge tone="neutral">{t("高级测试未启用")}</Badge>
-                        )}
-                      </div>
-
-                      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--muted)]">
-                        {kernelLabel && (
-                          <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[var(--ink-2)]">
-                            <Cpu className="h-3 w-3 text-[var(--muted)]" />
-                            {kernelLabel}
-                          </span>
-                        )}
-                        {b.version && (
-                          <span>
-                            {t("版本")} {b.version}
-                            {b.platform ? ` · ${b.platform}` : ""}
-                          </span>
-                        )}
-                        {b.last_seen && (
-                          <span className="inline-flex items-center gap-1 tabular-nums">
-                            <Clock className="h-3 w-3" />
-                            {t("最近活跃")} {formatDateTime(b.last_seen)}
-                          </span>
-                        )}
-                        {b.probe_checked_at && (
-                          <span className="inline-flex items-center gap-1 tabular-nums">
-                            <Activity className="h-3 w-3" />
-                            {t("最近巡检")} {formatDateTime(b.probe_checked_at)}
-                          </span>
-                        )}
-                        {b.address && (
-                          <span className="break-all font-mono">
-                            {b.address}
-                          </span>
-                        )}
-                        <span>
-                          {t("并发上限")} {b.max_concurrent_nodes || 1}
-                        </span>
-                        {((b.default_download_threads || 0) > 0 ||
-                          (b.max_download_threads || 0) > 0 ||
-                          (b.default_upload_threads || 0) > 0 ||
-                          (b.max_upload_threads || 0) > 0) && (
-                          <span className="tabular-nums">
-                            {t("线程覆盖")}{" "}
-                            {t("下")} {b.default_download_threads || "—"}/
-                            {b.max_download_threads || "∞"} · {t("上")}{" "}
-                            {b.default_upload_threads || "—"}/
-                            {b.max_upload_threads || "∞"}
-                          </span>
-                        )}
-                        {b.kind !== "miaospeed" && b.kind !== "remote" && (
-                          <span>
-                            {(b.targets || []).length} {t("个专属目标")}
-                          </span>
-                        )}
-                        {b.koipy && (
-                          <span>
-                            API v{b.koipy.api_version}
-                            {b.koipy.has_token && b.koipy.token_hint
-                              ? ` · Token ${b.koipy.token_hint}`
-                              : ""}
-                            {b.koipy.invoker
-                              ? ` · ${t("调用方")} ${b.koipy.invoker}`
-                              : ""}
-                            {b.koipy.has_proxy && b.koipy.proxy_hint
-                              ? ` · ${t("代理")} ${b.koipy.proxy_hint}`
-                              : ""}
-                            {(b.koipy.speed_files || []).length > 0
-                              ? ` · ${t("测速池 {0}", b.koipy.speed_files!.length)}`
-                              : ""}
-                            {b.koipy.option?.STUNURL ? " · STUN" : ""}
-                            {b.koipy.mode === "reverse" &&
-                            (b.koipy.pool_size || 0) > 0
-                              ? ` · ${t("池 {0}", b.koipy.pool_size!)}`
-                              : ""}
+                            {latencyMs} ms
                           </span>
                         )}
                       </div>
 
-                      {/* Diagnostic policy & probe binding summary */}
-                      {diag?.enabled && (
-                        <div className="diag-card-subtle mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl px-3 py-2 text-[11.5px] text-[var(--ink-2)] tabular-nums">
-                          <span className="inline-flex items-center gap-1 font-semibold text-[var(--brand-ink)]">
-                            <Radar className="h-3.5 w-3.5 shrink-0" />
-                            {diag.entry_count > 0
-                              ? t("授权入口 {0} 个", diag.entry_count)
-                              : t("仅应用诊断")}
-                          </span>
-                          {diagSpec && (diag.entry_count > 0 || diag.probe) && (
-                            <span className="rounded-md border border-[var(--diag-border)] bg-[var(--diag-surface)] px-1.5 py-px font-mono text-[10.5px]">
-                              {diagSpec}
-                            </span>
-                          )}
-                          {diag.max_nodes ? (
-                            <span className="text-[var(--muted)]">
-                              {t("上限 {0} 节点", diag.max_nodes)}
-                            </span>
-                          ) : null}
-                          <span className="inline-flex min-w-0 items-center gap-1 text-[var(--muted)]">
-                            <Network className="h-3 w-3 shrink-0" />
-                            {diag.probe ? (
-                              <span className="truncate font-mono text-[11px] text-[var(--ink-2)]">
-                                {diag.probe}
-                                {diag.target ? ` → ${diag.target}` : ""}
+                      <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-[var(--muted)] tabular-nums">
+                        {metaParts.map((part, idx) => (
+                          <React.Fragment key={idx}>
+                            {idx > 0 && (
+                              <span
+                                aria-hidden="true"
+                                className="text-[var(--line-strong)]"
+                              >
+                                ·
                               </span>
-                            ) : (
-                              <span>{t("未绑定出口探针")}</span>
                             )}
-                          </span>
-                        </div>
-                      )}
+                            <span>{part}</span>
+                          </React.Fragment>
+                        ))}
+                      </div>
 
-                      {/* Failure diagnostic line */}
-                      {(failureText || probe?.error) && (
-                        <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-[var(--bad-line)] bg-[var(--bad-soft)]/55 px-3 py-2 text-[11.5px] text-[var(--bad)]">
-                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                          <span className="break-words">
-                            {probe?.error || failureText}
-                          </span>
-                        </div>
-                      )}
+                      {/* Hairline-separated active sub-lines (shown ONLY when configured/failing) */}
+                      {hasSubLines && (
+                        <div className="mt-2.5 space-y-1.5 border-t border-[var(--line)] pt-2">
+                          {diag?.enabled && (
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-[var(--muted)] tabular-nums">
+                              <span className="inline-flex items-center gap-1 font-medium text-[var(--brand-ink)]">
+                                <Radar className="h-3 w-3 shrink-0" />
+                                {diag.entry_count > 0
+                                  ? t("授权入口 {0} 个", diag.entry_count)
+                                  : t("仅应用诊断")}
+                              </span>
+                              {diagSpec && (diag.entry_count > 0 || diag.probe) && (
+                                <>
+                                  <span aria-hidden="true" className="text-[var(--line-strong)]">·</span>
+                                  <span className="font-mono text-[11px] text-[var(--ink-2)]">
+                                    {diagSpec}
+                                  </span>
+                                </>
+                              )}
+                              {diag.max_nodes ? (
+                                <>
+                                  <span aria-hidden="true" className="text-[var(--line-strong)]">·</span>
+                                  <span>{t("上限 {0} 节点", diag.max_nodes)}</span>
+                                </>
+                              ) : null}
+                              <span aria-hidden="true" className="text-[var(--line-strong)]">·</span>
+                              <span className="min-w-0 truncate">
+                                {diag.probe ? (
+                                  <span className="font-mono text-[11px] text-[var(--ink-2)]">
+                                    {diag.probe}
+                                    {diag.target ? ` → ${diag.target}` : ""}
+                                  </span>
+                                ) : (
+                                  t("未绑定出口探针")
+                                )}
+                              </span>
+                            </div>
+                          )}
 
-                      {/* Reverse Koipy copyable URL */}
-                      {b.koipy?.mode === "reverse" && b.koipy.reverse_url && (
-                        <div className="mt-2.5 flex max-w-full items-center gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/70 px-3 py-1.5 text-xs sm:inline-flex">
-                          <span className="shrink-0 text-[var(--muted)]">
-                            {t("反向回连地址")}:
-                          </span>
-                          <code className="min-w-0 flex-1 truncate font-mono text-[var(--ink)]">
-                            {b.koipy.reverse_url}
-                          </code>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await copyText(b.koipy!.reverse_url!);
-                              toast(t("已复制反向回连地址。"), "ok");
-                            }}
-                            className="btn-ghost shrink-0 rounded-lg p-1 text-[var(--brand-ink)]"
-                            title={t("复制")}
-                          >
-                            <Copy className="h-3.5 w-3.5" />
-                          </button>
+                          {hasReverseUrl && (
+                            <div className="flex items-center gap-2 text-xs">
+                              <span className="shrink-0 text-[var(--muted)]">
+                                {t("反向回连地址")}
+                              </span>
+                              <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-[var(--ink-2)]">
+                                {b.koipy!.reverse_url}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await copyText(b.koipy!.reverse_url!);
+                                  toast(t("已复制反向回连地址。"), "ok");
+                                }}
+                                className="btn-ghost shrink-0 rounded-md p-1 text-[var(--muted)] hover:text-[var(--ink)]"
+                                title={t("复制")}
+                              >
+                                <Copy className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          )}
+
+                          {hasFailure && (
+                            <div className="flex items-start gap-1.5 text-[11.5px] text-[var(--bad)]">
+                              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                              <span className="break-words">
+                                {probe?.error || failureText}
+                              </span>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
 
-                    {/* Row Actions: keep Probe / Diagnostics / Edit direct, fold low-frequency actions into DropdownMenu */}
-                    <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--line)] pt-2.5 sm:shrink-0 sm:border-t-0 sm:pt-0">
+                    {/* Row Actions: keep Probe / Diagnostics / Edit crisp, fold low-frequency actions into DropdownMenu */}
+                    <div className="flex flex-wrap items-center gap-1 border-t border-[var(--line)] pt-2 sm:shrink-0 sm:border-t-0 sm:pt-0">
                       <button
                         type="button"
                         disabled={probingId === b.id}
@@ -1548,7 +1627,7 @@ export function AdminBackends({
                       <button
                         type="button"
                         onClick={() => setDiagnosticBackend(b)}
-                        className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                        className="btn-ghost inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--ink-2)] hover:text-[var(--ink)]"
                       >
                         <Radar className="h-3.5 w-3.5" />
                         {t("高级测试")}
@@ -1558,7 +1637,7 @@ export function AdminBackends({
                         <button
                           type="button"
                           onClick={() => openEditBackend(b)}
-                          className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                          className="btn-ghost inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--ink-2)] hover:text-[var(--ink)]"
                         >
                           <Edit3 className="h-3.5 w-3.5" />
                           {t("编辑")}

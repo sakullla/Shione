@@ -13,7 +13,6 @@ import {
   CalendarClock,
   CheckSquare,
   ChevronRight,
-  Clock,
   Columns3,
   Globe,
   History,
@@ -22,12 +21,9 @@ import {
   RefreshCw,
   RotateCcw,
   Route,
-  Shield,
   Square,
   Trash2,
   TrendingUp,
-  User,
-  Users,
   Zap,
 } from "lucide-react";
 import { PagedList } from "@/components/PagedList";
@@ -51,6 +47,7 @@ import { navigateTo, parseLocation } from "@/lib/router";
 import {
   DEFAULT_SPEED_UNIT,
   formatSpeed,
+  normalizeSpeedUnit,
   type SpeedUnit,
 } from "@/lib/speedUnit";
 import {
@@ -72,12 +69,37 @@ import {
   type DiagnosticMode,
 } from "@/lib/diagnostics";
 import type {
+  CatalogView,
   Subscription,
   SubscriptionListResponse,
   SubscriptionTrendsResponse,
   TaskStatus,
   TrendWindow,
 } from "@/types/api";
+
+const PREF_SPEED_UNIT = "shione-speed-unit";
+
+function readStoredSpeedUnit(): SpeedUnit | null {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      const raw = window.localStorage.getItem(PREF_SPEED_UNIT);
+      if (raw === "MB/s" || raw === "Mbps") return raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeStoredSpeedUnit(unit: SpeedUnit): void {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      window.localStorage.setItem(PREF_SPEED_UNIT, unit);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 type HistoryTab = "tasks" | "trends";
 type HistoryFilter = "all" | "running" | "completed" | "issues";
@@ -223,8 +245,34 @@ export function HistoryPage({
   const [trendWindow, setTrendWindow] = useState<TrendWindow>(
     initialBookmark.current?.trendWindow ?? "30d"
   );
-  const [trendSpeedUnit, setTrendSpeedUnit] =
-    useState<SpeedUnit>(DEFAULT_SPEED_UNIT);
+  const [trendSpeedUnit, setTrendSpeedUnitState] = useState<SpeedUnit>(
+    () => readStoredSpeedUnit() ?? DEFAULT_SPEED_UNIT
+  );
+  const setTrendSpeedUnit = useCallback((next: SpeedUnit) => {
+    setTrendSpeedUnitState(next);
+    writeStoredSpeedUnit(next);
+  }, []);
+
+  // Sync default speed unit from user/space catalog preference when no explicit local override is saved
+  useEffect(() => {
+    if (readStoredSpeedUnit()) return;
+    let cancelled = false;
+    const qs = activeGroup ? `?group_id=${encodeURIComponent(activeGroup)}` : "";
+    api<CatalogView>(`/v1/catalog${qs}`)
+      .then((cat) => {
+        if (cancelled || readStoredSpeedUnit()) return;
+        const pref =
+          cat?.preferences?.report_prefs?.speed_unit ||
+          cat?.report_defaults?.speed_unit;
+        if (pref) {
+          setTrendSpeedUnitState(normalizeSpeedUnit(pref));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeGroup]);
 
   // Sync if URL hash or history state switches between #history and #history?tab=trends&sub=... while mounted
   useEffect(() => {
@@ -545,6 +593,12 @@ export function HistoryPage({
     [filtered]
   );
 
+  const hasMixedSpaces = useMemo(() => {
+    if (activeGroup) return false;
+    const distinct = new Set(tasks.map((x) => x.group_id || ""));
+    return distinct.size > 1;
+  }, [tasks, activeGroup]);
+
   function toggleSelect(id: string) {
     setSelected((prev) => {
       const next = new Set(prev);
@@ -821,190 +875,193 @@ export function HistoryPage({
         <>
           {error && <AlertBanner tone="bad">{error}</AlertBanner>}
 
-          {/* Single Unified Filter & Batch Toolbar */}
-          <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-              <SearchInput
-                value={query}
-                onChange={(value) => {
-                  page.current = 0;
-                  setQuery(value);
-                }}
-                size="sm"
-                placeholder={t("搜索名称、订阅、项目或日期…")}
-                containerClassName="w-full min-w-0 sm:w-52 md:w-60"
-              />
-
-              <div className="max-w-full overflow-x-auto">
-                <SegmentedControl<HistoryFilter>
-                  ariaLabel={t("任务状态筛选")}
-                  className="max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:[&>button]:min-h-9 max-sm:[&>button]:min-w-0 max-sm:[&>button>span:first-child]:truncate"
-                  size="sm"
-                  value={stateFilter}
-                  onChange={(value) => {
-                    page.current = 0;
-                    setStateFilter(value);
-                  }}
-                  options={[
-                    { value: "all", label: t("全部"), badge: statusCounts.all },
-                    {
-                      value: "running",
-                      label: t("进行中"),
-                      badge: statusCounts.running,
-                    },
-                    {
-                      value: "completed",
-                      label: t("已完成"),
-                      badge: statusCounts.completed,
-                    },
-                    {
-                      value: "issues",
-                      label: t("异常 / 取消"),
-                      badge: statusCounts.issues,
-                    },
-                  ]}
-                />
-              </div>
-
-              {typeCounts.diagnostic > 0 && (
-                <Select<HistoryTypeFilter>
-                  ariaLabel={t("测试类型筛选")}
-                  value={typeFilter}
-                  onChange={(value) => {
-                    page.current = 0;
-                    setTypeFilter(value);
-                  }}
-                  className="w-full py-1.5 text-xs sm:w-auto sm:min-w-[132px]"
-                  options={[
-                    { value: "all", label: `${t("全部")} (${typeCounts.all})` },
-                    {
-                      value: "regular",
-                      label: `${t("普通测速")} (${typeCounts.regular})`,
-                    },
-                    {
-                      value: "diagnostic",
-                      label: `${t("高级诊断")} (${typeCounts.diagnostic})`,
-                    },
-                  ]}
-                />
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {selected.size === 2 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const pair = Array.from(selected)
-                      .map((id) => tasks.find((x) => x.task_id === id))
-                      .filter((x): x is TaskStatus => Boolean(x))
-                      .sort(
-                        (a, b) =>
-                          Date.parse(a.created_at || "") -
-                          Date.parse(b.created_at || "")
-                      );
-                    const [idA, idB] =
-                      pair.length === 2
-                        ? [pair[0].task_id, pair[1].task_id]
-                        : Array.from(selected);
-                    navigateTo(
-                      `compare?a=${encodeURIComponent(idA)}&b=${encodeURIComponent(idB)}`
-                    );
-                  }}
-                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
-                >
-                  <Columns3 className="h-3.5 w-3.5" />
-                  {t("对比所选")}
-                </button>
-              )}
-              {selected.size > 0 && (
-                <button
-                  type="button"
-                  disabled={batchBusy}
-                  onClick={batchDelete}
-                  className="btn-danger inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
-                >
-                  {batchBusy ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Trash2 className="h-3.5 w-3.5" />
-                  )}
-                  {t("批量删除")} ({selected.size})
-                </button>
-              )}
-              {tasks.some((x) => isTerminalState(x.state)) && (
-                <button
-                  type="button"
-                  disabled={batchBusy}
-                  onClick={clearAll}
-                  className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--bad)]"
-                >
-                  {t("清空全部")}
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Task List */}
-          {filtered.length === 0 ? (
-            <EmptyState
-              icon={<History className="h-5 w-5" />}
-              title={t("暂无匹配的测试记录")}
-              action={
-                query || stateFilter !== "all" || typeFilter !== "all" ? (
+          <Card noPadding>
+            {/* Merged Single Toolbar: Select-All + Search + Filters + Contextual Batch Actions */}
+            <div className="flex flex-col gap-2.5 border-b border-[var(--line)] px-4 py-2.5 sm:px-5 lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                {deletableVisible.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => {
-                      page.current = 0;
-                      setQuery("");
-                      setStateFilter("all");
-                      setTypeFilter("all");
-                    }}
-                    className="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium"
+                    aria-label={t(
+                      "全选匹配的已结束任务（{0}）",
+                      deletableVisible.length
+                    )}
+                    title={t(
+                      "全选匹配的已结束任务（{0}）",
+                      deletableVisible.length
+                    )}
+                    aria-pressed={deletableVisible.every((item) =>
+                      selected.has(item.task_id)
+                    )}
+                    onClick={toggleSelectAll}
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-1.5 text-xs font-medium text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
                   >
-                    {t("重置筛选")}
+                    {deletableVisible.every((x) => selected.has(x.task_id)) ? (
+                      <CheckSquare className="h-4 w-4 text-[var(--brand)]" />
+                    ) : (
+                      <Square className="h-4 w-4" />
+                    )}
+                    {selected.size > 0 && (
+                      <span className="font-semibold text-[var(--brand-ink)] tabular-nums">
+                        {selected.size}
+                      </span>
+                    )}
                   </button>
-                ) : (
-                  <a
-                    href="#home"
-                    className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
-                  >
-                    <Zap className="h-3.5 w-3.5" />
-                    {t("去测速")}
-                  </a>
-                )
-              }
-            />
-          ) : (
-            <Card noPadding>
-              <div className="flex items-center justify-between border-b border-[var(--line)] bg-[var(--surface-2)]/45 px-4 py-2 text-xs text-[var(--muted)] sm:px-5">
-                <button
-                  type="button"
-                  disabled={!deletableVisible.length}
-                  aria-pressed={
-                    deletableVisible.length > 0 &&
-                    deletableVisible.every((item) => selected.has(item.task_id))
-                  }
-                  onClick={toggleSelectAll}
-                  className="inline-flex min-h-[32px] items-center gap-2 rounded-lg px-1.5 py-1 font-medium transition-colors hover:bg-[var(--surface)] hover:text-[var(--ink)]"
-                >
-                  {deletableVisible.length > 0 &&
-                  deletableVisible.every((x) => selected.has(x.task_id)) ? (
-                    <CheckSquare className="h-3.5 w-3.5 text-[var(--brand)]" />
-                  ) : (
-                    <Square className="h-3.5 w-3.5" />
-                  )}
-                  <span className="tabular-nums">
-                    {t("全选匹配的已结束任务（{0}）", deletableVisible.length)}
-                  </span>
-                </button>
-                {selected.size > 0 && (
-                  <span className="rounded-md bg-[var(--brand-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--brand-ink)] tabular-nums">
-                    {t("已选 {0} 条", selected.size)}
-                  </span>
+                )}
+
+                <SearchInput
+                  value={query}
+                  onChange={(value) => {
+                    page.current = 0;
+                    setQuery(value);
+                  }}
+                  size="sm"
+                  placeholder={t("搜索名称、订阅、项目或日期…")}
+                  containerClassName="w-full min-w-0 sm:w-52 md:w-60"
+                />
+
+                <div className="max-w-full overflow-x-auto">
+                  <SegmentedControl<HistoryFilter>
+                    ariaLabel={t("任务状态筛选")}
+                    className="max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:[&>button]:min-h-9 max-sm:[&>button]:min-w-0 max-sm:[&>button>span:first-child]:truncate"
+                    size="sm"
+                    value={stateFilter}
+                    onChange={(value) => {
+                      page.current = 0;
+                      setStateFilter(value);
+                    }}
+                    options={[
+                      { value: "all", label: t("全部"), badge: statusCounts.all },
+                      {
+                        value: "running",
+                        label: t("进行中"),
+                        badge: statusCounts.running,
+                      },
+                      {
+                        value: "completed",
+                        label: t("已完成"),
+                        badge: statusCounts.completed,
+                      },
+                      {
+                        value: "issues",
+                        label: t("异常 / 取消"),
+                        badge: statusCounts.issues,
+                      },
+                    ]}
+                  />
+                </div>
+
+                {typeCounts.diagnostic > 0 && (
+                  <Select<HistoryTypeFilter>
+                    ariaLabel={t("测试类型筛选")}
+                    value={typeFilter}
+                    onChange={(value) => {
+                      page.current = 0;
+                      setTypeFilter(value);
+                    }}
+                    className="w-full py-1.5 text-xs sm:w-auto sm:min-w-[132px]"
+                    options={[
+                      { value: "all", label: `${t("全部")} (${typeCounts.all})` },
+                      {
+                        value: "regular",
+                        label: `${t("普通测速")} (${typeCounts.regular})`,
+                      },
+                      {
+                        value: "diagnostic",
+                        label: `${t("高级诊断")} (${typeCounts.diagnostic})`,
+                      },
+                    ]}
+                  />
                 )}
               </div>
 
+              <div className="flex flex-wrap items-center gap-2">
+                {selected.size === 2 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const pair = Array.from(selected)
+                        .map((id) => tasks.find((x) => x.task_id === id))
+                        .filter((x): x is TaskStatus => Boolean(x))
+                        .sort(
+                          (a, b) =>
+                            Date.parse(a.created_at || "") -
+                            Date.parse(b.created_at || "")
+                        );
+                      const [idA, idB] =
+                        pair.length === 2
+                          ? [pair[0].task_id, pair[1].task_id]
+                          : Array.from(selected);
+                      navigateTo(
+                        `compare?a=${encodeURIComponent(idA)}&b=${encodeURIComponent(idB)}`
+                      );
+                    }}
+                    className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
+                  >
+                    <Columns3 className="h-3.5 w-3.5" />
+                    {t("对比所选")}
+                  </button>
+                )}
+                {selected.size > 0 && (
+                  <button
+                    type="button"
+                    disabled={batchBusy}
+                    onClick={batchDelete}
+                    className="btn-danger inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+                  >
+                    {batchBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                    {t("批量删除")} ({selected.size})
+                  </button>
+                )}
+                {tasks.some((x) => isTerminalState(x.state)) && (
+                  <button
+                    type="button"
+                    disabled={batchBusy}
+                    onClick={clearAll}
+                    className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--bad)]"
+                  >
+                    {t("清空全部")}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {filtered.length === 0 ? (
+              <div className="p-6">
+                <EmptyState
+                  icon={<History className="h-5 w-5" />}
+                  title={t("暂无匹配的测试记录")}
+                  action={
+                    query || stateFilter !== "all" || typeFilter !== "all" ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          page.current = 0;
+                          setQuery("");
+                          setStateFilter("all");
+                          setTypeFilter("all");
+                        }}
+                        className="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium"
+                      >
+                        {t("重置筛选")}
+                      </button>
+                    ) : (
+                      <a
+                        href="#home"
+                        className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
+                      >
+                        <Zap className="h-3.5 w-3.5" />
+                        {t("去测速")}
+                      </a>
+                    )
+                  }
+                />
+              </div>
+            ) : (
               <PagedList
                 key={JSON.stringify([activeGroup, query, stateFilter, typeFilter])}
                 items={filtered}
@@ -1060,19 +1117,90 @@ export function HistoryPage({
                         ? subNameMap.get(task.subscription_id)
                         : undefined;
 
+                      // Build quiet ·-separated metadata fragments (no badge soup)
+                      const metaParts: React.ReactNode[] = [];
+                      if (task.schedule_id) {
+                        metaParts.push(
+                          <span key="sched" className="text-[var(--ink-2)]">
+                            {t("定时巡检")}
+                          </span>
+                        );
+                      }
+                      if (task.subscription_id) {
+                        metaParts.push(
+                          <span
+                            key="sub"
+                            className="max-w-[140px] truncate text-[var(--ink-2)]"
+                          >
+                            {linkedSubName || t("订阅源")}
+                          </span>
+                        );
+                      }
+                      if (hasMixedSpaces) {
+                        metaParts.push(
+                          <span key="space" className="max-w-[140px] truncate">
+                            {spaceLabel}
+                          </span>
+                        );
+                      }
+                      metaParts.push(
+                        <span key="time">{formatDateTime(task.created_at)}</span>
+                      );
+                      if (durationLabel) {
+                        metaParts.push(
+                          <span key="dur" className="text-[var(--ink-2)]">
+                            {durationLabel}
+                          </span>
+                        );
+                      }
+                      if (task.progress?.nodes_total) {
+                        metaParts.push(
+                          <span key="nodes">
+                            {task.progress.nodes_total} {t("个节点")}
+                          </span>
+                        );
+                      }
+                      if (backendText) {
+                        metaParts.push(
+                          <span
+                            key="backends"
+                            className="max-w-[200px] truncate sm:max-w-[240px]"
+                          >
+                            {backendText}
+                          </span>
+                        );
+                      }
+                      if (task.ephemeral) {
+                        metaParts.push(
+                          <span key="eph" className="text-[var(--warn)]">
+                            {t("零存留")}
+                          </span>
+                        );
+                      }
+                      if (task.item_labels?.length) {
+                        metaParts.push(
+                          <span
+                            key="items"
+                            className="hidden max-w-[260px] truncate md:inline"
+                          >
+                            {task.item_labels.slice(0, 4).join(" · ")}
+                            {task.item_labels.length > 4 ? "…" : ""}
+                          </span>
+                        );
+                      }
+
                       return (
                         <React.Fragment key={task.task_id}>
                           {showDayHeader && (
-                            <div className="flex items-center gap-2 bg-[var(--surface-2)]/35 px-4 py-1.5 text-xs font-medium text-[var(--muted)] sm:px-5">
-                              <span className="h-1.5 w-1.5 rounded-full bg-[var(--brand)]/60" />
-                              <span>{dayLabel}</span>
+                            <div className="bg-[var(--surface-2)]/30 px-4 py-1.5 text-[11px] font-medium text-[var(--muted)] sm:px-5">
+                              {dayLabel}
                             </div>
                           )}
                           <div
                             className={`group grid grid-cols-[auto_minmax(0,1fr)] items-start gap-2 px-3.5 py-3 transition-colors sm:flex sm:items-center sm:gap-3 sm:px-5 ${
                               checked
                                 ? "bg-[var(--brand-soft)]/35"
-                                : "hover:bg-[var(--surface-2)]/45"
+                                : "hover:bg-[var(--surface-2)]/40"
                             }`}
                           >
                             <button
@@ -1100,7 +1228,7 @@ export function HistoryPage({
                               href={`#task/${encodeURIComponent(task.task_id)}`}
                               className="min-w-0 flex-1 py-0.5"
                             >
-                              {/* Tier 1: Primary scan line */}
+                              {/* Tier 1: Primary scan line (≤2 high-signal indicators) */}
                               <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
                                 <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                                   <span
@@ -1119,20 +1247,6 @@ export function HistoryPage({
                                       #{task.report_number}
                                     </span>
                                   ) : null}
-                                  {task.schedule_id && (
-                                    <Badge tone="info">
-                                      <CalendarClock className="h-3 w-3" />
-                                      {t("定时巡检")}
-                                    </Badge>
-                                  )}
-                                  {task.subscription_id && (
-                                    <Badge tone="brand">
-                                      <Bookmark className="h-3 w-3" />
-                                      <span className="max-w-[120px] truncate">
-                                        {linkedSubName || t("订阅源")}
-                                      </span>
-                                    </Badge>
-                                  )}
                                   {isDiagnosticMode(task.diagnostic_mode) && (
                                     <Badge
                                       tone={
@@ -1175,18 +1289,6 @@ export function HistoryPage({
                                       )}
                                     </Badge>
                                   )}
-                                  {task.ephemeral &&
-                                    !(
-                                      isDiagnosticMode(task.diagnostic_mode) &&
-                                      (!terminal ||
-                                        task.state !== "completed" ||
-                                        !passInfo)
-                                    ) && (
-                                      <Badge tone="warn">
-                                        <Shield className="h-3 w-3" />
-                                        {t("零存留")}
-                                      </Badge>
-                                    )}
                                 </div>
 
                                 {!terminal ? (
@@ -1240,40 +1342,18 @@ export function HistoryPage({
                                 ) : null}
                               </div>
 
-                              {/* Tier 2: Secondary metadata line */}
-                              <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[var(--muted)] tabular-nums">
-                                <span className="inline-flex max-w-[160px] items-center gap-1 rounded-md bg-[var(--surface-2)] px-1.5 py-px text-[11px] font-medium text-[var(--ink-2)]">
-                                  {task.group_id ? (
-                                    <Users className="h-3 w-3 shrink-0 text-[var(--muted)]" />
-                                  ) : (
-                                    <User className="h-3 w-3 shrink-0 text-[var(--muted)]" />
-                                  )}
-                                  <span className="truncate">{spaceLabel}</span>
-                                </span>
-                                <span>{formatDateTime(task.created_at)}</span>
-                                {durationLabel && (
-                                  <span className="inline-flex items-center gap-1 text-[var(--ink-2)]">
-                                    <Clock className="h-3 w-3 text-[var(--muted)]" />
-                                    {durationLabel}
-                                  </span>
-                                )}
-                                {task.progress?.nodes_total ? (
-                                  <span>
-                                    {task.progress.nodes_total}{" "}
-                                    {t("个代理节点")}
-                                  </span>
-                                ) : null}
-                                {backendText && (
-                                  <span className="max-w-[200px] truncate sm:max-w-[240px]">
-                                    {backendText}
-                                  </span>
-                                )}
-                                {task.item_labels?.length ? (
-                                  <span className="hidden max-w-[280px] truncate md:inline">
-                                    {task.item_labels.slice(0, 4).join(" · ")}
-                                    {task.item_labels.length > 4 ? "…" : ""}
-                                  </span>
-                                ) : null}
+                              {/* Tier 2: Quiet ·-separated inline metadata */}
+                              <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-[var(--muted)] tabular-nums">
+                                {metaParts.map((part, i) => (
+                                  <React.Fragment key={i}>
+                                    {i > 0 && (
+                                      <span aria-hidden="true" className="opacity-45">
+                                        ·
+                                      </span>
+                                    )}
+                                    {part}
+                                  </React.Fragment>
+                                ))}
                               </div>
                             </a>
 
@@ -1336,14 +1416,14 @@ export function HistoryPage({
                   </div>
                 )}
               </PagedList>
-            </Card>
-          )}
+            )}
+          </Card>
         </>
       )}
 
       {/* ================= VIEW 2: SUBSCRIPTION TRENDS ================= */}
       {activeTab === "trends" && (
-        <div className="space-y-4">
+        <div className="space-y-5">
           {(subsZeroRetention || trendsData?.zero_retention) && (
             <AlertBanner tone="warn" title={t("当前实例处于零存留模式")}>
               {t(
@@ -1382,8 +1462,8 @@ export function HistoryPage({
             />
           ) : (
             <>
-              {/* Subscription & Time Window Control Strip */}
-              <div className="card-surface flex flex-col gap-3 rounded-xl p-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+              {/* Borderless Subscription & Time Window Control Strip */}
+              <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
                 <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">
                   <div className="min-w-[200px] flex-1 sm:max-w-xs">
                     <Select<string>
@@ -1437,115 +1517,97 @@ export function HistoryPage({
 
               {trendsError && <AlertBanner tone="bad">{trendsError}</AlertBanner>}
 
-              {/* Window KPI Summary */}
+              {/* Flat Hairline-Divided Window Summary Strip */}
               {trendSummary && (
-                <div className="card-surface overflow-hidden rounded-xl">
-                  <div className="grid -mb-px -mr-px grid-cols-2 lg:grid-cols-4">
-                    <div className="border-b border-r border-[var(--line)] px-4 py-3">
-                      <div className="text-xs font-medium text-[var(--muted)]">
-                        {t("最新可用率")}
-                      </div>
-                      <div className="mt-1 flex items-baseline gap-2 tabular-nums">
-                        <span
-                          className="text-xl font-semibold leading-none tracking-tight"
-                          style={{
-                            color: getRateTone(
-                              rateScales,
-                              trendSummary.latestPassRate
-                            ),
-                          }}
-                        >
-                          {trendSummary.latestPassRate.toFixed(1)}%
-                        </span>
+                <div className="grid grid-cols-2 gap-x-6 gap-y-3 border-y border-[var(--line)] py-3.5 lg:grid-cols-4">
+                  <div>
+                    <div className="text-xs text-[var(--muted)]">
+                      {t("最新可用率")}
+                    </div>
+                    <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+                      <span
+                        className="text-lg font-semibold leading-none tracking-tight"
+                        style={{
+                          color: getRateTone(
+                            rateScales,
+                            trendSummary.latestPassRate
+                          ),
+                        }}
+                      >
+                        {trendSummary.latestPassRate.toFixed(1)}%
+                      </span>
+                      <span className="text-xs text-[var(--muted)]">
+                        {t("均值")} {trendSummary.avgPassRate.toFixed(1)}%
+                      </span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-xs text-[var(--muted)]">
+                      {t("区间平均 / 最低延迟")}
+                    </div>
+                    <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+                      <span className="text-lg font-semibold leading-none tracking-tight text-[var(--ink)]">
+                        {trendSummary.avgLatency !== null
+                          ? `${trendSummary.avgLatency} ms`
+                          : "—"}
+                      </span>
+                      {trendSummary.bestMinLatency !== null && (
                         <span className="text-xs text-[var(--muted)]">
-                          {t("均值")} {trendSummary.avgPassRate.toFixed(1)}%
+                          {t("最低")} {trendSummary.bestMinLatency} ms
                         </span>
-                      </div>
+                      )}
                     </div>
+                  </div>
 
-                    <div className="border-b border-r border-[var(--line)] px-4 py-3">
-                      <div className="text-xs font-medium text-[var(--muted)]">
-                        {t("区间平均 / 最低延迟")}
-                      </div>
-                      <div className="mt-1 flex items-baseline gap-2 tabular-nums">
-                        <span className="text-xl font-semibold leading-none tracking-tight text-[var(--ink)]">
-                          {trendSummary.avgLatency !== null
-                            ? `${trendSummary.avgLatency} ms`
-                            : "—"}
-                        </span>
-                        {trendSummary.bestMinLatency !== null && (
-                          <span className="text-xs text-[var(--muted)]">
-                            {t("最低")} {trendSummary.bestMinLatency} ms
-                          </span>
-                        )}
-                      </div>
+                  <div>
+                    <div className="text-xs text-[var(--muted)]">
+                      {t("区间平均 / 峰值下载")}
                     </div>
-
-                    <div className="border-b border-r border-[var(--line)] px-4 py-3">
-                      <div className="text-xs font-medium text-[var(--muted)]">
-                        {t("区间平均 / 峰值下载")}
-                      </div>
-                      <div className="mt-1 flex items-baseline gap-2 tabular-nums">
-                        <span className="text-xl font-semibold leading-none tracking-tight text-[var(--ink)]">
-                          {trendSummary.avgDownload !== null
-                            ? formatSpeed(
-                                trendSummary.avgDownload,
-                                trendSpeedUnit
-                              )
-                            : "—"}
-                        </span>
-                        {trendSummary.peakDownload !== null && (
-                          <span className="text-xs text-[var(--muted)]">
-                            {t("峰值")}{" "}
-                            {formatSpeed(
-                              trendSummary.peakDownload,
+                    <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+                      <span className="text-lg font-semibold leading-none tracking-tight text-[var(--ink)]">
+                        {trendSummary.avgDownload !== null
+                          ? formatSpeed(
+                              trendSummary.avgDownload,
                               trendSpeedUnit
-                            )}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="border-b border-r border-[var(--line)] px-4 py-3">
-                      <div className="text-xs font-medium text-[var(--muted)]">
-                        {t("窗口采样次数")}
-                      </div>
-                      <div className="mt-1 flex items-baseline gap-2 tabular-nums">
-                        <span className="text-xl font-semibold leading-none tracking-tight text-[var(--brand-ink)]">
-                          {trendSummary.count}
-                        </span>
+                            )
+                          : "—"}
+                      </span>
+                      {trendSummary.peakDownload !== null && (
                         <span className="text-xs text-[var(--muted)]">
-                          {t("点击曲线节点可直达对应报告")}
+                          {t("峰值")}{" "}
+                          {formatSpeed(
+                            trendSummary.peakDownload,
+                            trendSpeedUnit
+                          )}
                         </span>
-                      </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-xs text-[var(--muted)]">
+                      {t("窗口采样次数")}
+                    </div>
+                    <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+                      <span className="text-lg font-semibold leading-none tracking-tight text-[var(--brand-ink)]">
+                        {trendSummary.count}
+                      </span>
+                      {activeSubscription && (
+                        <a
+                          href={`#schedules?sub=${encodeURIComponent(activeSubscription.id)}`}
+                          className="text-xs font-medium text-[var(--muted)] transition-colors hover:text-[var(--brand-ink)]"
+                        >
+                          {t("定时巡检")} →
+                        </a>
+                      )}
                     </div>
                   </div>
                 </div>
               )}
 
-              {/* Interactive Trend Chart */}
-              <Card
-                title={
-                  <span className="inline-flex items-center gap-2">
-                    <TrendingUp className="h-4 w-4 text-[var(--brand)]" />
-                    <span>
-                      {activeSubscription?.name || t("订阅健康趋势")}
-                    </span>
-                  </span>
-                }
-                subtitle={t("点击趋势图上的任意数据点即可跳转对应历史检测报告。")}
-                actions={
-                  activeSubscription ? (
-                    <a
-                      href={`#schedules?sub=${encodeURIComponent(activeSubscription.id)}`}
-                      className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
-                    >
-                      <CalendarClock className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
-                      {t("定时巡检")}
-                    </a>
-                  ) : undefined
-                }
-              >
+              {/* Unboxed Interactive Trend Chart (no double card border) */}
+              <div>
                 {trendsLoading ? (
                   <div className="flex h-52 items-center justify-center gap-2 text-xs text-[var(--muted)]">
                     <Loader2 className="h-4 w-4 animate-spin text-[var(--brand)]" />
@@ -1570,32 +1632,46 @@ export function HistoryPage({
                     }
                   />
                 )}
-              </Card>
+              </div>
 
-              {/* Recent Trend Samples List (Direct jump to reports) */}
+              {/* Flat Hairline-Divided Recent Trend Samples */}
               {trendSummary && trendSummary.recentPoints.length > 0 && (
-                <Card
-                  noPadding
-                  title={t("近期趋势记录")}
-                  subtitle={t("按时间倒序展示最近 {0} 次观测摘要", trendSummary.recentPoints.length)}
-                >
-                  <div className="divide-y divide-[var(--line)]">
+                <div className="space-y-2 border-t border-[var(--line)] pt-4">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <h2 className="text-sm font-semibold text-[var(--ink)]">
+                      {t("近期趋势记录")}
+                    </h2>
+                    <span className="text-xs text-[var(--muted)] tabular-nums">
+                      {t("按时间倒序展示最近 {0} 次观测摘要", trendSummary.recentPoints.length)}
+                    </span>
+                  </div>
+                  <div className="divide-y divide-[var(--line)] border-t border-[var(--line)]">
                     {trendSummary.recentPoints.map((pt) => {
                       const passColor = getRateTone(rateScales, pt.pass_rate);
                       const rowContent = (
-                        <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 text-xs sm:px-5">
+                        <div className="flex flex-wrap items-center justify-between gap-2.5 py-2.5 text-xs">
                           <div className="flex min-w-0 flex-wrap items-center gap-2 tabular-nums">
+                            <span
+                              aria-hidden="true"
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotClass(pt.state)}`}
+                            />
                             <span className="font-mono text-[11.5px] font-medium text-[var(--ink)]">
                               {formatDateTime(pt.recorded_at)}
                             </span>
-                            <Badge tone={statusTone(pt.state)}>
-                              {statusLabel(pt.state)}
-                            </Badge>
+                            {pt.state !== "completed" && (
+                              <span className="text-[var(--muted)]">
+                                {statusLabel(pt.state)}
+                              </span>
+                            )}
                             {pt.schedule_id && (
-                              <Badge tone="info">
-                                <CalendarClock className="h-3 w-3" />
-                                {t("巡检")}
-                              </Badge>
+                              <>
+                                <span aria-hidden="true" className="text-[var(--muted)] opacity-45">
+                                  ·
+                                </span>
+                                <span className="text-[var(--muted)]">
+                                  {t("定时巡检")}
+                                </span>
+                              </>
                             )}
                           </div>
                           <div className="flex flex-wrap items-center gap-3 tabular-nums text-[var(--muted)]">
@@ -1633,16 +1709,18 @@ export function HistoryPage({
                         <a
                           key={pt.id}
                           href={`#task/${encodeURIComponent(pt.task_id)}`}
-                          className="block transition-colors hover:bg-[var(--surface-2)]/45"
+                          className="block rounded-lg px-2 transition-colors hover:bg-[var(--surface-2)]/45"
                         >
                           {rowContent}
                         </a>
                       ) : (
-                        <div key={pt.id}>{rowContent}</div>
+                        <div key={pt.id} className="px-2">
+                          {rowContent}
+                        </div>
                       );
                     })}
                   </div>
-                </Card>
+                </div>
               )}
             </>
           )}

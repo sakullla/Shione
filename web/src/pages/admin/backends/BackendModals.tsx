@@ -19,7 +19,6 @@ import { useToast } from "@/context/ToastContext";
 import { copyText, downloadTextFile, formatDateTime } from "@/lib/format";
 import {
   AlertBanner,
-  Badge,
   Modal,
   SegmentedControl,
   Select,
@@ -181,7 +180,7 @@ export function CommandTabsPanel({
         : commands.shell;
 
   return (
-    <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-4">
+    <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <SegmentedControl<CmdTab>
           size="sm"
@@ -239,14 +238,14 @@ export function CommandTabsPanel({
           </li>
           <li>
             {t("在同一目录运行")}{" "}
-            <code className="rounded bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[var(--ink)]">
+            <code className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[var(--ink)]">
               docker compose up -d
             </code>
           </li>
         </ol>
       )}
 
-      <pre className="max-h-72 overflow-x-auto rounded-xl border border-[var(--line)] bg-[var(--surface)] p-3.5 font-mono text-xs leading-relaxed text-[var(--ink)]">
+      <pre className="max-h-72 overflow-x-auto rounded-lg bg-[var(--surface-2)]/60 p-3.5 font-mono text-xs leading-relaxed text-[var(--ink)]">
         {activeText}
       </pre>
     </div>
@@ -438,13 +437,27 @@ export function AddOrKoipyBackendModal({
       {/* Mode 1: Reverse Agent with Docker Compose Default */}
       {addMode === "agent" && (
         <div className="space-y-4">
-          {/* Mini 2-step indicator */}
-          <div className="flex items-center gap-2 text-[11px] text-[var(--muted)]">
-            <Badge tone={!issued ? "brand" : "ok"}>1. {t("签发注册码")}</Badge>
-            <span>→</span>
-            <Badge tone={issued ? "brand" : "neutral"}>
+          {/* Quiet 2-step inline indicator */}
+          <div className="flex items-center gap-2 border-b border-[var(--line)] pb-3 text-xs text-[var(--muted)]">
+            <span
+              className={
+                !issued
+                  ? "font-semibold text-[var(--brand-ink)]"
+                  : "font-medium text-[var(--ok)]"
+              }
+            >
+              1. {t("签发注册码")}
+            </span>
+            <span aria-hidden="true">→</span>
+            <span
+              className={
+                issued
+                  ? "font-semibold text-[var(--brand-ink)]"
+                  : "text-[var(--muted)]"
+              }
+            >
               2. {t("在目标机部署启动")}
-            </Badge>
+            </span>
           </div>
 
           {!issued ? (
@@ -559,13 +572,13 @@ export function AddOrKoipyBackendModal({
                   "已自动复用当前 Shione 主端口挂载反向回连路径，无需在宿主机额外开放新端口。"
                 )}
               </AlertBanner>
-              <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 p-4 text-xs">
+              <div className="space-y-3 border-t border-[var(--line)] pt-4 text-xs">
                 <div>
-                  <div className="font-semibold text-[var(--ink-2)]">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
                     {t("MiaoSpeed 反向回连 WebSocket 地址")}
                   </div>
-                  <div className="mt-1 flex items-center justify-between gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-2 font-mono">
-                    <code className="break-all">
+                  <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg bg-[var(--surface-2)]/60 px-3 py-2 font-mono">
+                    <code className="break-all text-[var(--ink)]">
                       {koipySavedReverse.koipy.reverse_url}
                     </code>
                     <button
@@ -581,10 +594,10 @@ export function AddOrKoipyBackendModal({
                   </div>
                 </div>
                 <div>
-                  <div className="font-semibold text-[var(--ink-2)]">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
                     {t("挂载路径")}
                   </div>
-                  <code className="mt-1 block rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 font-mono">
+                  <code className="mt-1.5 block rounded-lg bg-[var(--surface-2)]/60 px-3 py-1.5 font-mono text-[var(--ink)]">
                     {koipySavedReverse.koipy.reverse_path}
                   </code>
                 </div>
@@ -658,44 +671,48 @@ export function AddOrKoipyBackendModal({
                   </div>
 
                   {koipyParsedList.length > 1 && (
-                    <div className="space-y-2 rounded-xl border border-[var(--line)] p-3">
-                      <div className="text-xs font-semibold text-[var(--ink)]">
+                    <div className="space-y-2 border-t border-[var(--line)] pt-3.5">
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
                         {t("识别到多个节点，点击任意一条填入表单：")}
                       </div>
-                      {koipyParsedList.map((item, idx) => (
-                        <div
-                          key={idx}
-                          className="flex items-center justify-between rounded-lg bg-[var(--surface-2)] px-3 py-2 text-xs"
-                        >
-                          <div>
-                            <span className="font-semibold">{item.name}</span>{" "}
-                            <span className="font-mono text-[var(--muted)]">
-                              ({item.id} · {item.mode})
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setKoipyForm({
-                                ...DEFAULT_KOIPY_SPEC,
-                                ...item,
-                                mode:
-                                  item.mode === "reverse"
-                                    ? "reverse"
-                                    : "forward",
-                                speed_files: item.speed_files
-                                  ? [...item.speed_files]
-                                  : [],
-                                option: cloneKoipyOption(item.option),
-                              });
-                              setKoipyTab("form");
-                            }}
-                            className="btn-secondary rounded-lg px-2.5 py-1 text-xs"
+                      <div className="divide-y divide-[var(--line)]">
+                        {koipyParsedList.map((item, idx) => (
+                          <div
+                            key={idx}
+                            className="flex items-center justify-between gap-2 py-2 text-xs"
                           >
-                            {t("填入表单")}
-                          </button>
-                        </div>
-                      ))}
+                            <div className="min-w-0 truncate">
+                              <span className="font-semibold text-[var(--ink)]">
+                                {item.name}
+                              </span>{" "}
+                              <span className="font-mono text-[var(--muted)]">
+                                {item.id} · {item.mode}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setKoipyForm({
+                                  ...DEFAULT_KOIPY_SPEC,
+                                  ...item,
+                                  mode:
+                                    item.mode === "reverse"
+                                      ? "reverse"
+                                      : "forward",
+                                  speed_files: item.speed_files
+                                    ? [...item.speed_files]
+                                    : [],
+                                  option: cloneKoipyOption(item.option),
+                                });
+                                setKoipyTab("form");
+                              }}
+                              className="btn-secondary shrink-0 rounded-lg px-2.5 py-1 text-xs"
+                            >
+                              {t("填入表单")}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -703,27 +720,42 @@ export function AddOrKoipyBackendModal({
                 <form onSubmit={onSaveKoipy} className="space-y-4">
                   {koipyEditId &&
                     (koipyViewHint?.version || koipyForm.mode === "reverse") && (
-                      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/45 px-3.5 py-2.5 text-xs">
-                        {koipyViewHint?.version && (
-                          <Badge tone="info" className="font-mono">
-                            MiaoSpeed {koipyViewHint.version}
-                          </Badge>
-                        )}
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--line)] pb-3 text-xs text-[var(--muted)] tabular-nums">
                         {koipyForm.mode === "reverse" && (
+                          <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ink)]">
+                            <span
+                              aria-hidden="true"
+                              className={`h-2 w-2 rounded-full ${
+                                koipyViewHint?.connected
+                                  ? "bg-[var(--ok)]"
+                                  : "bg-[var(--warn)]"
+                              }`}
+                            />
+                            {koipyViewHint?.connected
+                              ? t(
+                                  "已回连 · {0} 会话",
+                                  koipyViewHint.activeSessions ?? 0
+                                )
+                              : t("等待回连")}
+                          </span>
+                        )}
+                        {koipyForm.mode === "reverse" &&
+                          koipyViewHint?.controlConnected && (
+                            <>
+                              <span aria-hidden="true" className="text-[var(--line-strong)]">·</span>
+                              <span className="text-[var(--brand-ink)]">
+                                {t("控制链已连接")}
+                              </span>
+                            </>
+                          )}
+                        {koipyViewHint?.version && (
                           <>
-                            <Badge
-                              tone={koipyViewHint?.connected ? "ok" : "warn"}
-                            >
-                              {koipyViewHint?.connected
-                                ? t(
-                                    "已回连 · {0} 会话",
-                                    koipyViewHint.activeSessions ?? 0
-                                  )
-                                : t("等待回连")}
-                            </Badge>
-                            {koipyViewHint?.controlConnected && (
-                              <Badge tone="brand">{t("控制链已连接")}</Badge>
+                            {koipyForm.mode === "reverse" && (
+                              <span aria-hidden="true" className="text-[var(--line-strong)]">·</span>
                             )}
+                            <span className="font-mono">
+                              MiaoSpeed {koipyViewHint.version}
+                            </span>
                           </>
                         )}
                       </div>
@@ -817,7 +849,7 @@ export function AddOrKoipyBackendModal({
                         />
                       </label>
                     ) : (
-                      <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 p-3 text-xs text-[var(--muted)]">
+                      <div className="rounded-lg bg-[var(--surface-2)]/50 px-3 py-2.5 text-xs text-[var(--muted)]">
                         <div>{t("反向挂载路径预览")}：</div>
                         <code className="mt-1 block break-all font-mono text-[var(--ink)]">
                           {(() => {
@@ -889,7 +921,7 @@ export function AddOrKoipyBackendModal({
                   </div>
 
                   {koipyForm.mode === "forward" ? (
-                    <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/25 p-3.5">
+                    <div className="space-y-3.5 border-t border-[var(--line)] pt-4">
                       <div className="flex flex-wrap gap-5">
                         <Toggle
                           checked={Boolean(koipyForm.tls)}
@@ -1204,11 +1236,11 @@ export function AddOrKoipyBackendModal({
                   )}
 
                   {/* Collapsible Advanced Koipy Options (exposing and preserving all 13 option fields) */}
-                  <div className="rounded-xl border border-[var(--line)]">
+                  <div className="border-t border-[var(--line)] pt-3">
                     <button
                       type="button"
                       onClick={() => setKoipyAdvOpen((v) => !v)}
-                      className="flex w-full items-center justify-between px-3.5 py-2.5 text-xs font-medium text-[var(--ink-2)]"
+                      className="flex w-full items-center justify-between py-1 text-left text-xs font-semibold text-[var(--ink-2)] transition-colors hover:text-[var(--ink)]"
                     >
                       <span>
                         {t(
@@ -1216,13 +1248,13 @@ export function AddOrKoipyBackendModal({
                         )}
                       </span>
                       {koipyAdvOpen ? (
-                        <ChevronUp className="h-4 w-4" />
+                        <ChevronUp className="h-4 w-4 text-[var(--muted)]" />
                       ) : (
-                        <ChevronDown className="h-4 w-4" />
+                        <ChevronDown className="h-4 w-4 text-[var(--muted)]" />
                       )}
                     </button>
                     {koipyAdvOpen && (
-                      <div className="space-y-3 border-t border-[var(--line)] p-3.5">
+                      <div className="mt-3 space-y-4">
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                           <div className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                             <div className="flex items-center justify-between gap-2">
@@ -1386,12 +1418,12 @@ export function AddOrKoipyBackendModal({
                                 {t("动态测速文件池 (speed_files，每行一个 URL)")}
                               </span>
                               {(koipyForm.speed_files || []).length > 0 && (
-                                <Badge tone="info" className="tabular-nums">
+                                <span className="text-[11px] font-normal tabular-nums text-[var(--muted)]">
                                   {t(
                                     "{0} 个地址",
                                     (koipyForm.speed_files || []).length
                                   )}
-                                </Badge>
+                                </span>
                               )}
                             </div>
                             <textarea
@@ -1937,7 +1969,7 @@ export function StandardBackendEditModal({
           label={t("对普通成员隐藏此节点")}
         />
 
-        <div className="border-t border-[var(--line)] pt-3">
+        <div className="border-t border-[var(--line)] pt-4">
           <SpeedLimitsFields
             value={form.speed}
             onChange={(speed) => setForm((p) => ({ ...p, speed }))}
@@ -1947,23 +1979,23 @@ export function StandardBackendEditModal({
         </div>
 
         {form.kind !== "remote" && (
-          <div className="space-y-2 border-t border-[var(--line)] pt-3">
+          <div className="space-y-2 border-t border-[var(--line)] pt-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-[var(--ink)]">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
                   {t("专属检测目标（JSON，留空沿用全局目标）")}
                 </span>
                 {form.targetsJson.trim() &&
                   (jsonValidation.valid ? (
-                    <Badge tone="ok">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--ok)] tabular-nums">
                       <CheckCircle2 className="h-3 w-3" />
                       {t("JSON 有效（{0} 条）", jsonValidation.count)}
-                    </Badge>
+                    </span>
                   ) : (
-                    <Badge tone="bad">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--bad)]">
                       <AlertCircle className="h-3 w-3" />
                       {t("JSON 语法错误")}
-                    </Badge>
+                    </span>
                   ))}
               </div>
               <div className="flex flex-wrap gap-1.5">

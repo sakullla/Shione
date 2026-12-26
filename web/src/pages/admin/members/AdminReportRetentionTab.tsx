@@ -17,7 +17,6 @@ import {
   AlertBanner,
   Badge,
   Card,
-  MetricStat,
   SegmentedControl,
   Select,
   Toggle,
@@ -545,7 +544,7 @@ export function AdminReportRetentionTab({
           />
 
           {/* Diagonal Watermark & Color Grading Settings */}
-          <div className="space-y-4 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-4">
+          <div className="space-y-4 border-t border-[var(--line)] pt-4">
             <div className="space-y-3">
               <Toggle
                 checked={Boolean(reportPrefs.watermark_enabled)}
@@ -703,50 +702,8 @@ export function AdminReportRetentionTab({
         </form>
       </Card>
 
-      {/* Retention & Privacy */}
-      <div ref={retentionRef} className="space-y-5 scroll-mt-16">
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <MetricStat
-            compact
-            label={t("已落盘记录")}
-            value={retention?.stored_tasks ?? 0}
-            tone="neutral"
-            hint={retentionLabel(retention?.days ?? 7)}
-          />
-          <MetricStat
-            compact
-            label={t("内存临时任务")}
-            value={retention?.ephemeral_tasks ?? 0}
-            tone={(retention?.ephemeral_tasks ?? 0) > 0 ? "info" : "neutral"}
-            hint={t("零存留 15 分钟内存缓存")}
-          />
-          <MetricStat
-            compact
-            label={t("最早落盘记录")}
-            value={
-              retention?.oldest_task_at
-                ? formatDateTime(retention.oldest_task_at)
-                : "—"
-            }
-            tone="neutral"
-          />
-          <MetricStat
-            compact
-            label={t("最近清理")}
-            value={
-              retention?.last_cleanup_at
-                ? t("{0} 条", retention.last_purged_count ?? 0)
-                : "—"
-            }
-            hint={
-              retention?.last_cleanup_at
-                ? formatDateTime(retention.last_cleanup_at)
-                : t("尚未触发清理")
-            }
-            tone="neutral"
-          />
-        </div>
-
+      {/* Retention, Geo DB & Privacy */}
+      <div ref={retentionRef} className="scroll-mt-16">
         <Card
           title={
             <span className="inline-flex items-center gap-2">
@@ -760,118 +717,180 @@ export function AdminReportRetentionTab({
             retention?.stored_tasks ?? 0
           )}
         >
+          {/* Calm Inline Summary Strip */}
+          <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-[var(--line)] pb-3.5 text-xs text-[var(--muted)] tabular-nums">
+            <span>
+              {t("已落盘记录")}{" "}
+              <strong className="font-semibold text-[var(--ink)]">
+                {retention?.stored_tasks ?? 0}
+              </strong>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              {t("内存临时任务")}{" "}
+              <strong
+                className={`font-semibold ${
+                  (retention?.ephemeral_tasks ?? 0) > 0
+                    ? "text-[var(--info)]"
+                    : "text-[var(--ink)]"
+                }`}
+              >
+                {retention?.ephemeral_tasks ?? 0}
+              </strong>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              {t("最早落盘记录")}{" "}
+              <span className="text-[var(--ink-2)]">
+                {retention?.oldest_task_at
+                  ? formatDateTime(retention.oldest_task_at)
+                  : "—"}
+              </span>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              {t("最近清理")}{" "}
+              <span className="text-[var(--ink-2)]">
+                {retention?.last_cleanup_at
+                  ? t(
+                      "{0}（清理 {1} 条）",
+                      formatDateTime(retention.last_cleanup_at),
+                      retention.last_purged_count ?? 0
+                    )
+                  : "—"}
+              </span>
+            </span>
+          </div>
+
           {retError && (
             <div className="mb-4">
               <AlertBanner tone="bad">{retError}</AlertBanner>
             </div>
           )}
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {RETENTION_TILES.map((tile) => {
-              const active = retDays === tile.days;
-              return (
-                <button
-                  key={tile.days}
-                  type="button"
-                  disabled={retSaving}
-                  onClick={() => saveRetention(tile.days)}
-                  className={`rounded-xl border p-4 text-left transition-colors ${
-                    active
-                      ? "border-[var(--brand)] bg-[var(--brand-soft)]/75"
-                      : tile.days === 0
-                        ? "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--bad-line)]"
-                        : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)]"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold text-[var(--ink)]">
-                      {t(tile.label)}
-                    </span>
-                    {tile.days === 0 && !active && (
-                      <Badge tone="warn">{t("清空历史")}</Badge>
-                    )}
-                  </div>
-                  <div className="mt-1 text-xs leading-relaxed text-[var(--muted)]">
-                    {t(tile.desc)}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="mt-4 space-y-2 border-t border-[var(--line)] pt-4 text-xs">
+          {/* Hairline-divided Retention Presets + Custom Days */}
+          <div className="space-y-3">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="font-medium text-[var(--ink-2)]">
-                {t("自定义保留天数（1–3650）")}：
-              </span>
-              <input
-                type="number"
-                min={1}
-                max={3650}
-                aria-invalid={Boolean(customDaysError)}
-                value={customDays}
-                onChange={(e) => {
-                  setCustomDays(e.target.value);
-                  if (customDaysError) setCustomDaysError("");
-                }}
-                className="field-input w-28 py-1.5 text-xs tabular-nums"
-              />
-              <button
-                type="button"
-                disabled={retSaving}
-                onClick={() => {
-                  const trimmed = customDays.trim();
-                  if (!trimmed || !/^\d+$/.test(trimmed)) {
-                    setCustomDaysError(
-                      t("自定义保留天数需为 1–3650 之间的整数。")
-                    );
-                    return;
-                  }
-                  const days = Number(trimmed);
-                  if (!Number.isInteger(days) || days < 1 || days > 3650) {
-                    setCustomDaysError(
-                      t("自定义保留天数需为 1–3650 之间的整数。")
-                    );
-                    return;
-                  }
-                  setCustomDaysError("");
-                  saveRetention(days);
-                }}
-                className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium"
-              >
-                {t("应用天数")}
-              </button>
+              {RETENTION_TILES.map((tile) => {
+                const active = retDays === tile.days;
+                return (
+                  <button
+                    key={tile.days}
+                    type="button"
+                    disabled={retSaving}
+                    onClick={() => saveRetention(tile.days)}
+                    title={t(tile.desc)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                      active
+                        ? "border-[var(--brand)] bg-[var(--brand-soft)] font-semibold text-[var(--brand-ink)]"
+                        : tile.days === 0
+                          ? "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--bad-line)] hover:text-[var(--bad)]"
+                          : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
+                    }`}
+                  >
+                    <span>{t(tile.label)}</span>
+                    {tile.days === 0 && !active && (
+                      <span className="text-[11px] text-[var(--warn)]">
+                        · {t("清空历史")}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
-            {customDaysError && (
-              <p role="alert" className="text-xs font-medium text-[var(--bad)]">
-                {customDaysError}
+
+            {RETENTION_TILES.find((tile) => tile.days === retDays) && (
+              <p className="text-xs text-[var(--muted)]">
+                {t(
+                  RETENTION_TILES.find((tile) => tile.days === retDays)!.desc
+                )}
               </p>
             )}
-          </div>
-        </Card>
 
-        {(settings.geo || []).length > 0 && (
-          <Card
-            title={
-              <span className="inline-flex items-center gap-1.5">
-                <Database className="h-4 w-4 text-[var(--brand)]" />
-                {t("地理与 ASN 数据库状态")}
-              </span>
-            }
-          >
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {settings.geo!.map((g, i) => (
-                <div
-                  key={i}
-                  className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-4 text-xs"
+            <div className="space-y-2 pt-1 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium text-[var(--ink-2)]">
+                  {t("自定义保留天数（1–3650）")}：
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  max={3650}
+                  aria-invalid={Boolean(customDaysError)}
+                  value={customDays}
+                  onChange={(e) => {
+                    setCustomDays(e.target.value);
+                    if (customDaysError) setCustomDaysError("");
+                  }}
+                  className="field-input w-24 py-1 text-xs tabular-nums"
+                />
+                <button
+                  type="button"
+                  disabled={retSaving}
+                  onClick={() => {
+                    const trimmed = customDays.trim();
+                    if (!trimmed || !/^\d+$/.test(trimmed)) {
+                      setCustomDaysError(
+                        t("自定义保留天数需为 1–3650 之间的整数。")
+                      );
+                      return;
+                    }
+                    const days = Number(trimmed);
+                    if (!Number.isInteger(days) || days < 1 || days > 3650) {
+                      setCustomDaysError(
+                        t("自定义保留天数需为 1–3650 之间的整数。")
+                      );
+                      return;
+                    }
+                    setCustomDaysError("");
+                    saveRetention(days);
+                  }}
+                  className="btn-secondary rounded-lg px-3 py-1 text-xs font-medium"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold uppercase text-[var(--ink)]">
-                      {g.kind}
-                    </span>
-                    <div className="flex items-center gap-2">
+                  {t("应用天数")}
+                </button>
+              </div>
+              {customDaysError && (
+                <p role="alert" className="text-xs font-medium text-[var(--bad)]">
+                  {customDaysError}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Geo & ASN Database Status — Hairline-divided Section */}
+          {(settings.geo || []).length > 0 && (
+            <div className="mt-5 border-t border-[var(--line)] pt-4">
+              <h3 className="mb-2.5 inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
+                <Database className="h-3.5 w-3.5 text-[var(--muted)]" />
+                {t("地理与 ASN 数据库状态")}
+              </h3>
+              <div className="divide-y divide-[var(--line)]">
+                {settings.geo!.map((g, i) => (
+                  <div
+                    key={i}
+                    className="flex flex-col gap-1 py-2.5 text-xs first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold uppercase text-[var(--ink)]">
+                          {g.kind}
+                        </span>
+                        <span
+                          className={`truncate font-mono text-[11px] ${
+                            g.error && !g.source
+                              ? "text-[var(--bad)]"
+                              : "text-[var(--muted)]"
+                          }`}
+                          title={g.source || g.error || ""}
+                        >
+                          {g.source || g.error || "—"}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2.5 tabular-nums">
                       {g.updated_at && (
-                        <span className="inline-flex items-center gap-1 text-[11px] tabular-nums text-[var(--muted)]">
+                        <span className="inline-flex items-center gap-1 text-[11px] text-[var(--muted)]">
                           <Clock className="h-3 w-3" />
                           {formatDateTime(g.updated_at)}
                         </span>
@@ -881,48 +900,36 @@ export function AdminReportRetentionTab({
                       </Badge>
                     </div>
                   </div>
-                  <div
-                    className={`mt-1 truncate font-mono text-[11px] ${
-                      g.error && !g.source
-                        ? "text-[var(--bad)]"
-                        : "text-[var(--muted)]"
-                    }`}
-                  >
-                    {g.source || g.error || "—"}
-                  </div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
-          </Card>
-        )}
+          )}
 
-        <Card
-          className="border-[var(--bad-line)]"
-          title={
-            <span className="inline-flex items-center gap-1.5 text-[var(--bad)]">
-              <ShieldAlert className="h-4 w-4" />
-              {t("隐私清理与危险操作")}
-            </span>
-          }
-        >
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              disabled={purging}
-              onClick={() => purgeTasks(false)}
-              className="btn-secondary rounded-lg px-4 py-2 text-xs font-medium"
-            >
-              {t("立即清理过期记录")}
-            </button>
-            <button
-              type="button"
-              disabled={purging}
-              onClick={() => purgeTasks(true)}
-              className="btn-danger inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              {t("立即清空全部测试记录")}
-            </button>
+          {/* Privacy Cleanup & Danger Actions — Hairline-divided Section */}
+          <div className="mt-5 flex flex-col justify-between gap-3 border-t border-[var(--line)] pt-4 sm:flex-row sm:items-center">
+            <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--bad)]">
+              <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+              <span>{t("隐私清理与危险操作")}</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={purging}
+                onClick={() => purgeTasks(false)}
+                className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium"
+              >
+                {t("立即清理过期记录")}
+              </button>
+              <button
+                type="button"
+                disabled={purging}
+                onClick={() => purgeTasks(true)}
+                className="btn-danger inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {t("立即清空全部测试记录")}
+              </button>
+            </div>
           </div>
         </Card>
       </div>

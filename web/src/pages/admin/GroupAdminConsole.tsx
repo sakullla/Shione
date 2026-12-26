@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
@@ -36,7 +36,6 @@ import {
   Card,
   EmptyState,
   LimitsEditor,
-  MetricStat,
   PageHeader,
   SearchInput,
   SegmentedControl,
@@ -100,6 +99,7 @@ function hasGroupReportOverride(rp?: ReportPreferences | null): boolean {
 }
 
 type ResultVisibilityMode = "direct" | "summary" | "private";
+type GroupConsoleTab = "policy" | "defaults" | "quota";
 
 const CATEGORY_LABELS: Record<string, string> = {
   connectivity: "基础连通与延迟",
@@ -149,6 +149,8 @@ function parseAllowUsers(raw: string): { users: string[]; invalid: string[] } {
 export function GroupAdminConsole({ groupId }: { groupId: string }) {
   const { account, setActiveGroup } = useApp();
   const { toast, confirm } = useToast();
+  const formId = useId();
+  const [activeTab, setActiveTab] = useState<GroupConsoleTab>("policy");
   const [loading, setLoading] = useState(true);
   const [group, setGroup] = useState<GroupManageView | null>(null);
   const [policy, setPolicy] = useState<GroupPolicy | null>(null);
@@ -303,6 +305,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
     if (!policy || saving) return;
     setSaveError("");
     if (policy.listed_only && parsedAllowlist.invalid.length > 0) {
+      setActiveTab("policy");
       toast(
         t(
           "白名单包含无效的 Telegram 数字 ID：{0}",
@@ -323,6 +326,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
 
     if (schedulesEnabled && !isMaxSchedulesValid) {
       const msg = t("请输入 {0}–{1} 之间的整数", 0, 200);
+      setActiveTab("policy");
       setSaveError(msg);
       toast(msg, "error");
       return;
@@ -659,67 +663,83 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
         </AlertBanner>
       )}
 
-      {/* Top Group Context Summary Strip */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <MetricStat
-          compact
-          label={t("测速后端")}
-          value={`${enabledCount} / ${grantedOptions.length}`}
-          icon={<Server className="h-3.5 w-3.5" />}
-          tone={enabledCount > 0 ? "ok" : "warn"}
-          hint={
-            defaultBackends.length > 0
-              ? t("已固定 {0} 个后端", defaultBackends.length)
-              : t("每次手动选择")
-          }
-        />
-        <MetricStat
-          compact
-          label={t("群默认测试项目")}
-          value={
-            defaultItems.length > 0
-              ? t("已自定义 {0} 项", defaultItems.length)
-              : t("沿用系统默认")
-          }
-          icon={<Pin className="h-3.5 w-3.5" />}
-          tone={defaultItems.length > 0 ? "brand" : "neutral"}
-          hint={
-            customReportEnabled ? t("群独立外观已启用") : t("沿用实例默认")
-          }
-        />
-        <MetricStat
-          compact
-          label={t("群内结果可见性与推送策略")}
-          value={activeVisibilityCard?.title || t("仅发摘要卡片")}
-          icon={<Eye className="h-3.5 w-3.5" />}
-          tone={visibilityMode === "private" ? "info" : "neutral"}
-          hint={
-            inherited
-              ? t("继承实例默认")
-              : policy.listed_only
-                ? t("仅白名单成员可使用")
-                : t("已生效")
-          }
-        />
-        <MetricStat
-          compact
-          label={t("月任务数")}
-          value={
-            policy.limits.tasks < 0 ? t("不限") : String(policy.limits.tasks)
-          }
-          icon={<Shield className="h-3.5 w-3.5" />}
-          tone="neutral"
-          hint={t(
-            "实例分配上限：任务 {0} · 下载 {1} · 上传 {2}",
-            ceilingTasks,
-            ceilingDl,
-            ceilingUl
-          )}
+      {/* Calm Inline Group Summary Strip */}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-[var(--surface-2)]/45 px-3.5 py-2 text-xs tabular-nums text-[var(--muted)]">
+        <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ink)]">
+          <span
+            aria-hidden="true"
+            className={`h-1.5 w-1.5 rounded-full ${
+              !group.enabled
+                ? "bg-[var(--bad)]"
+                : policy.enabled
+                  ? "bg-[var(--ok)]"
+                  : "bg-[var(--warn)]"
+            }`}
+          />
+          {!group.enabled
+            ? t("已停用")
+            : policy.enabled
+              ? t("已启用")
+              : t("已暂停")}
+        </span>
+        <span aria-hidden="true">·</span>
+        <span>
+          {enabledCount}/{grantedOptions.length} {t("后端")}
+          {defaultBackends.length > 0
+            ? ` (${t("已固定 {0} 个后端", defaultBackends.length)})`
+            : ""}
+        </span>
+        <span aria-hidden="true">·</span>
+        <span>
+          {t("月任务")}{" "}
+          {policy.limits.tasks < 0 ? t("不限") : policy.limits.tasks}
+          {group.limits.tasks >= 0 ? `/${ceilingTasks}` : ""}
+        </span>
+        <span aria-hidden="true">·</span>
+        <span>
+          {t("流量")} ↓{" "}
+          {policy.limits.download_bytes < 0
+            ? t("不限")
+            : formatBytes(policy.limits.download_bytes)}{" "}
+          / ↑{" "}
+          {policy.limits.upload_bytes < 0
+            ? t("不限")
+            : formatBytes(policy.limits.upload_bytes)}
+        </span>
+        <span aria-hidden="true">·</span>
+        <span>{activeVisibilityCard?.title || t("仅发摘要卡片")}</span>
+      </div>
+
+      {/* Sub-tab Segmented Control */}
+      <div className="max-w-full overflow-x-auto pb-0.5">
+        <SegmentedControl<GroupConsoleTab>
+          ariaLabel={t("群空间管理")}
+          value={activeTab}
+          onChange={setActiveTab}
+          options={[
+            {
+              value: "policy",
+              label: t("策略与后端"),
+              icon: <Server className="h-3.5 w-3.5" />,
+            },
+            {
+              value: "defaults",
+              label: t("默认项与外观"),
+              icon: <Palette className="h-3.5 w-3.5" />,
+            },
+            {
+              value: "quota",
+              label: t("配额与审计"),
+              icon: <Shield className="h-3.5 w-3.5" />,
+            },
+          ]}
         />
       </div>
 
-      <form onSubmit={save}>
+      <form id={formId} onSubmit={save}>
         <fieldset disabled={saving} className="min-w-0 space-y-5">
+        {activeTab === "policy" && (
+        <>
         {/* Card 1: Core Switches, Result Visibility & Whitelist */}
         <Card
           title={t("群内测试策略与默认配置")}
@@ -727,9 +747,9 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
             "一站式管理本群测速开关、结果可见性、可用测速后端、群默认测试项、群默认测速后端、白名单与月度额度。"
           )}
         >
-          <div className="space-y-5">
+          <div className="space-y-4">
             {/* Master Enable + Whitelist toggles */}
-            <div className="flex flex-wrap gap-x-8 gap-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-4 py-3.5">
+            <div className="flex flex-wrap gap-x-8 gap-y-3">
               <Toggle
                 checked={policy.enabled}
                 onChange={(v) =>
@@ -757,7 +777,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
             </div>
 
             {/* Group Scheduled Inspection Governance */}
-            <div className="flex flex-col gap-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/30 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-col gap-3 border-t border-[var(--line)] pt-4 sm:flex-row sm:items-center sm:justify-between">
               <Toggle
                 checked={schedulesEnabled}
                 onChange={(v) => {
@@ -801,7 +821,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
             </div>
 
             {/* 3-State Result Visibility Selector */}
-            <div className="space-y-2.5">
+            <div className="space-y-2.5 border-t border-[var(--line)] pt-4">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-[var(--ink)]">
                   {t("群内结果可见性与推送策略")}
@@ -1036,7 +1056,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
               )}
 
               {offlinePinned.length > 0 && (
-                <div className="flex items-center gap-2 rounded-xl border border-[var(--warn-line)] bg-[var(--warn-soft)]/70 px-3.5 py-2.5 text-xs text-[var(--ink)]">
+                <div className="flex items-center gap-2 rounded-lg bg-[var(--warn-soft)]/70 px-3 py-2 text-xs text-[var(--ink)]">
                   <AlertCircle className="h-4 w-4 shrink-0 text-[var(--warn)]" />
                   <span>
                     {t(
@@ -1049,7 +1069,11 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
             </div>
           </div>
         </Card>
+        </>
+        )}
 
+        {activeTab === "defaults" && (
+        <>
         {/* Card 3: Group Default Test Items */}
         <Card
           title={
@@ -1167,7 +1191,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
 
             {offeredItems.length > 0 ? (
               itemsPickerOpen && (
-                <div className="rounded-xl bg-[var(--surface-2)]/40 p-4">
+                <div className="border-t border-[var(--line)] pt-4">
                 <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[var(--ink)]">
                     {t("勾选群默认测试项目")}
@@ -1280,7 +1304,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
               </div>
               )
             ) : (
-              <p className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 px-3.5 py-2.5 text-xs text-[var(--muted)]">
+              <p className="border-t border-[var(--line)] pt-3 text-xs text-[var(--muted)]">
                 {t(
                   "启用群内测速及至少 1 个在线测速后端并保存后，即可在此勾选群默认测试项。"
                 )}
@@ -1322,19 +1346,17 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
           }
         >
           <div className="space-y-4">
-            <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 px-4 py-3.5">
-              <Toggle
-                checked={customReportEnabled}
-                onChange={setCustomReportEnabled}
-                label={t("启用群独立外观")}
-                description={t(
-                  "开启后，本群任务详情、PNG 导出、群分享与 Telegram 群发图优先采用以下外观；关闭并保存即恢复沿用实例默认。"
-                )}
-              />
-            </div>
+            <Toggle
+              checked={customReportEnabled}
+              onChange={setCustomReportEnabled}
+              label={t("启用群独立外观")}
+              description={t(
+                "开启后，本群任务详情、PNG 导出、群分享与 Telegram 群发图优先采用以下外观；关闭并保存即恢复沿用实例默认。"
+              )}
+            />
 
             {customReportEnabled && (
-              <div className="space-y-4">
+              <div className="space-y-4 border-t border-[var(--line)] pt-4">
                 <div className="space-y-1.5 text-xs font-medium text-[var(--ink-2)]">
                   <span>{t("主题")}</span>
                   <ReportThemePicker
@@ -1383,7 +1405,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                   </div>
                 </div>
 
-                <div className="space-y-4 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-4">
+                <div className="space-y-4 border-t border-[var(--line)] pt-4">
                   <ReportColorControls
                     mode="group"
                     theme={normalizeReportTheme(groupReportPrefs.theme)}
@@ -1430,7 +1452,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                     }}
                   />
 
-                  <div className="space-y-3 border-t border-[var(--line)] pt-3.5">
+                  <div className="space-y-3 border-t border-[var(--line)] pt-4">
                     <Toggle
                       checked={Boolean(groupReportPrefs.watermark_enabled)}
                       onChange={(v) =>
@@ -1485,38 +1507,43 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
                     )}
                   </div>
 
-                  <ReportVisualPreview
-                    latencyThresholds={groupReportPrefs.latency_thresholds}
-                    speedThresholds={groupReportPrefs.speed_thresholds}
-                    theme={normalizeReportTheme(groupReportPrefs.theme)}
-                    style={normalizeReportStyle(groupReportPrefs.style)}
-                    speedUnit={normalizeSpeedUnit(groupReportPrefs.speed_unit)}
-                    colorPreset={normalizeReportColorPreset(
-                      groupReportPrefs.color_preset
-                    )}
-                    latencyColor={normalizeReportLatencyColor(
-                      groupReportPrefs.latency_color
-                    )}
-                    speedColor={normalizeReportSpeedColor(
-                      groupReportPrefs.speed_color
-                    )}
-                    scaleTiers={normalizeScaleTiers(
-                      groupReportPrefs.scale_tiers
-                    )}
-                    watermarkEnabled={Boolean(
-                      groupReportPrefs.watermark_enabled
-                    )}
-                    watermarkText={groupReportPrefs.watermark_text || ""}
-                    watermarkOpacity={groupReportPrefs.watermark_opacity || 10}
-                    brand={group.name || instanceReportDefaults.brand || "Shione"}
-                  />
+                  <div className="border-t border-[var(--line)] pt-4">
+                    <ReportVisualPreview
+                      latencyThresholds={groupReportPrefs.latency_thresholds}
+                      speedThresholds={groupReportPrefs.speed_thresholds}
+                      theme={normalizeReportTheme(groupReportPrefs.theme)}
+                      style={normalizeReportStyle(groupReportPrefs.style)}
+                      speedUnit={normalizeSpeedUnit(groupReportPrefs.speed_unit)}
+                      colorPreset={normalizeReportColorPreset(
+                        groupReportPrefs.color_preset
+                      )}
+                      latencyColor={normalizeReportLatencyColor(
+                        groupReportPrefs.latency_color
+                      )}
+                      speedColor={normalizeReportSpeedColor(
+                        groupReportPrefs.speed_color
+                      )}
+                      scaleTiers={normalizeScaleTiers(
+                        groupReportPrefs.scale_tiers
+                      )}
+                      watermarkEnabled={Boolean(
+                        groupReportPrefs.watermark_enabled
+                      )}
+                      watermarkText={groupReportPrefs.watermark_text || ""}
+                      watermarkOpacity={groupReportPrefs.watermark_opacity || 10}
+                      brand={group.name || instanceReportDefaults.brand || "Shione"}
+                    />
+                  </div>
                 </div>
               </div>
             )}
           </div>
         </Card>
+        </>
+        )}
 
-        {/* Card 4: Monthly Limits */}
+        {activeTab === "quota" && (
+        /* Card 4: Monthly Limits */
         <Card
           title={
             <span className="inline-flex items-center gap-2">
@@ -1525,7 +1552,7 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
             </span>
           }
           actions={
-            <span className="rounded-md border border-[var(--line)] bg-[var(--surface-2)]/70 px-2.5 py-1 text-xs tabular-nums text-[var(--muted)]">
+            <span className="text-xs tabular-nums text-[var(--muted)]">
               {t(
                 "实例分配上限：任务 {0} · 下载 {1} · 上传 {2}",
                 ceilingTasks,
@@ -1546,81 +1573,12 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
             }
           />
         </Card>
-
-        {/* Sticky Unsaved Action Bar */}
-        <div
-          className={`sticky bottom-[calc(4rem+max(env(safe-area-inset-bottom,0px),var(--tg-safe-area-inset-bottom,0px)))] z-20 rounded-xl px-4 py-3 transition-colors md:bottom-4 ${
-            dirty
-              ? "panel-elevated border-[var(--brand-line)]"
-              : "card-surface"
-          }`}
-        >
-          {saveError && (
-            <p
-              role="alert"
-              className="mb-2.5 rounded-lg border border-[var(--bad-line)] bg-[var(--bad-soft)] px-3 py-2 text-xs font-medium text-[var(--bad)]"
-            >
-              {saveError}
-            </p>
-          )}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <span
-                aria-hidden="true"
-                className={`h-2 w-2 rounded-full ${
-                  saving
-                    ? "bg-[var(--brand)]"
-                    : dirty
-                      ? "bg-[var(--warn)]"
-                      : "bg-[var(--ok)]"
-                }`}
-              />
-              <span
-                role="status"
-                className="text-xs font-medium text-[var(--ink-2)]"
-              >
-                {saving
-                  ? t("保存中…")
-                  : dirty
-                    ? t("有未保存的修改")
-                    : t("已生效")}
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              {dirty && (
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={discardDraft}
-                  className="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium"
-                >
-                  {t("放弃更改")}
-                </button>
-              )}
-              <button
-                type="submit"
-                disabled={
-                  saving ||
-                  !dirty ||
-                  hasInvalidAllowlist ||
-                  hasInvalidMaxSchedules
-                }
-                className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
-              >
-                {saving ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Save className="h-3.5 w-3.5" />
-                )}
-                {t("保存群策略")}
-              </button>
-            </div>
-          </div>
-        </div>
+        )}
         </fieldset>
       </form>
 
       {/* Group Audit Section */}
+      {activeTab === "quota" && (
       <Card
         title={
           <span className="inline-flex items-center gap-2">
@@ -1684,6 +1642,79 @@ export function GroupAdminConsole({ groupId }: { groupId: string }) {
           </div>
         )}
       </Card>
+      )}
+
+      {/* Sticky Unsaved Action Bar — persists across all sub-tabs */}
+      <div
+        className={`sticky bottom-[calc(4rem+max(env(safe-area-inset-bottom,0px),var(--tg-safe-area-inset-bottom,0px)))] z-20 rounded-xl px-4 py-3 transition-colors md:bottom-4 ${
+          dirty
+            ? "panel-elevated border-[var(--brand-line)]"
+            : "card-surface"
+        }`}
+      >
+        {saveError && (
+          <p
+            role="alert"
+            className="mb-2.5 rounded-lg border border-[var(--bad-line)] bg-[var(--bad-soft)] px-3 py-2 text-xs font-medium text-[var(--bad)]"
+          >
+            {saveError}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <span
+              aria-hidden="true"
+              className={`h-2 w-2 rounded-full ${
+                saving
+                  ? "bg-[var(--brand)]"
+                  : dirty
+                    ? "bg-[var(--warn)]"
+                    : "bg-[var(--ok)]"
+              }`}
+            />
+            <span
+              role="status"
+              className="text-xs font-medium text-[var(--ink-2)]"
+            >
+              {saving
+                ? t("保存中…")
+                : dirty
+                  ? t("有未保存的修改")
+                  : t("已生效")}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            {dirty && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={discardDraft}
+                className="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium"
+              >
+                {t("放弃更改")}
+              </button>
+            )}
+            <button
+              type="submit"
+              form={formId}
+              disabled={
+                saving ||
+                !dirty ||
+                hasInvalidAllowlist ||
+                hasInvalidMaxSchedules
+              }
+              className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
+            >
+              {saving ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Save className="h-3.5 w-3.5" />
+              )}
+              {t("保存群策略")}
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

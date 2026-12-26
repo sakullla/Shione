@@ -468,7 +468,7 @@ export function ProbeStudioModal({
               </label>
             </div>
 
-            <div className="grid grid-cols-[110px_1fr] gap-2">
+            <div className="grid grid-cols-[110px_1fr] gap-2 border-t border-[var(--line)] pt-4">
               <Select
                 ariaLabel="HTTP Method"
                 value={probeForm.method || "GET"}
@@ -581,8 +581,8 @@ export function ProbeStudioModal({
               ]}
             />
 
-            <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/30 p-3.5">
-              <div className="text-[11px] font-semibold text-[var(--muted)]">
+            <div className="space-y-3 border-t border-[var(--line)] pt-3.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
                 {t("组合判定条件（以下非空字段需同时满足 AND）")}
               </div>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -639,11 +639,11 @@ export function ProbeStudioModal({
               </div>
             </div>
 
-            <div className="space-y-1.5 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-3.5">
+            <div className="space-y-1.5 border-t border-[var(--line)] pt-3.5">
               <label className="block space-y-1 text-xs font-medium text-[var(--ink-2)]">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span>{t("顶层独立 URL 正则（OR 命中）")}</span>
-                  <code className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--brand-ink)]">
+                  <code className="font-mono text-[11px] text-[var(--brand-ink)]">
                     {tierTopUrlKey}
                   </code>
                 </div>
@@ -771,11 +771,11 @@ export function ProbeStudioModal({
               {t("立即试测")}
             </button>
 
-            {/* Structured Live Diagnostic Card */}
+            {/* Structured Live Diagnostic Result (hairline-divided, no nested boxes) */}
             {probeTestRes && (
-              <div className="space-y-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-3.5 text-xs">
+              <div className="space-y-3 border-t border-[var(--line)] pt-4 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <Badge
                       tone={unlockLevelTone(
                         probeTestRes.unlock_level,
@@ -792,14 +792,14 @@ export function ProbeStudioModal({
                     )}
                     {typeof probeTestRes.http_status === "number" &&
                       probeTestRes.http_status > 0 && (
-                        <Badge tone="neutral" className="font-mono tabular-nums">
+                        <span className="font-mono text-[11px] tabular-nums text-[var(--muted)]">
                           HTTP {probeTestRes.http_status}
-                        </Badge>
+                        </span>
                       )}
                     {probeTestRes.matched_rule && (
-                      <Badge tone="info" className="font-mono">
-                        {t("命中")}: {probeTestRes.matched_rule}
-                      </Badge>
+                      <span className="font-mono text-[11px] text-[var(--muted)]">
+                        · {t("命中")}: {probeTestRes.matched_rule}
+                      </span>
                     )}
                   </div>
                   {typeof probeTestRes.duration_ms === "number" && (
@@ -825,7 +825,7 @@ export function ProbeStudioModal({
                 )}
 
                 {probeTestRes.final_url && (
-                  <div className="flex items-center gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5">
+                  <div className="flex items-center gap-2 text-xs">
                     <Link2 className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
                     <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-[var(--ink-2)]">
                       {probeTestRes.final_url}
@@ -849,7 +849,7 @@ export function ProbeStudioModal({
                     <div className="text-[11px] font-medium text-[var(--muted)]">
                       {t("响应片段")}
                     </div>
-                    <pre className="max-h-24 overflow-auto rounded-lg border border-[var(--line)] bg-[var(--surface)] p-2 font-mono text-[11px] leading-relaxed text-[var(--ink-2)]">
+                    <pre className="max-h-24 overflow-auto rounded-lg bg-[var(--surface-2)]/55 p-2.5 font-mono text-[11px] leading-relaxed text-[var(--ink-2)]">
                       {probeTestRes.body_snippet}
                     </pre>
                   </div>
@@ -870,7 +870,7 @@ export function ProbeStudioModal({
                     )}
                   </button>
                   {rawJsonOpen && (
-                    <pre className="mt-2 max-h-48 overflow-auto rounded-lg border border-[var(--line)] bg-[var(--surface)] p-2.5 font-mono text-[11px] text-[var(--ink-2)]">
+                    <pre className="mt-2 max-h-48 overflow-auto rounded-lg bg-[var(--surface-2)]/55 p-2.5 font-mono text-[11px] text-[var(--ink-2)]">
                       {JSON.stringify(probeTestRes, null, 2)}
                     </pre>
                   )}

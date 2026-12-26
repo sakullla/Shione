@@ -2,9 +2,11 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   KeyRound,
   Loader2,
+  MoreHorizontal,
   Shield,
   Trash2,
   UserCheck,
+  UserCog,
   UserPlus,
   UserX,
 } from "lucide-react";
@@ -16,6 +18,8 @@ import { formatDateTime } from "@/lib/format";
 import {
   Badge,
   Card,
+  DropdownMenu,
+  type DropdownMenuItem,
   LimitsEditor,
   Modal,
   SearchInput,
@@ -308,10 +312,60 @@ export function AdminAccountsTab() {
             {filteredAccounts.map((acc) => {
               const display = acc.name || acc.username || acc.id;
               const initial = Array.from(display)[0]?.toUpperCase() || "U";
+              const isSelf = acc.id === selfAccount?.id;
+              const metaParts: string[] = [];
+              if (acc.username) metaParts.push(`@${acc.username}`);
+              if (acc.telegram_id) metaParts.push(`TG ${acc.telegram_id}`);
+              if (acc.role !== "admin") metaParts.push(t("成员"));
+
+              const menuItems: DropdownMenuItem[] = [
+                {
+                  id: "tokens",
+                  label: "API Token",
+                  icon: <Shield className="h-3.5 w-3.5" />,
+                  onSelect: () => openUserTokens(acc),
+                },
+              ];
+              if (acc.username) {
+                menuItems.push({
+                  id: "reset-pwd",
+                  label: t("重置密码"),
+                  icon: <KeyRound className="h-3.5 w-3.5" />,
+                  onSelect: () => {
+                    setModalError("");
+                    setResetTarget(acc);
+                    setResetPwd("");
+                  },
+                });
+              }
+              if (!isSelf) {
+                menuItems.push(
+                  {
+                    id: "toggle-role",
+                    label:
+                      acc.role === "admin" ? t("降为成员") : t("设为管理员"),
+                    icon: <UserCog className="h-3.5 w-3.5" />,
+                    dividerBefore: true,
+                    onSelect: () => toggleRole(acc),
+                  },
+                  {
+                    id: "toggle-grant",
+                    label: acc.authorized ? t("停用") : t("授权"),
+                    icon: acc.authorized ? (
+                      <UserX className="h-3.5 w-3.5" />
+                    ) : (
+                      <UserCheck className="h-3.5 w-3.5" />
+                    ),
+                    tone: acc.authorized ? "danger" : "default",
+                    onSelect: () => toggleGrant(acc),
+                  }
+                );
+              }
+
               return (
                 <div
                   key={acc.id}
-                  className="flex flex-col gap-3 px-5 py-4 text-xs transition-colors hover:bg-[var(--surface-2)]/30 sm:flex-row sm:items-center sm:justify-between sm:px-6"
+                  className="flex flex-col gap-2.5 px-5 py-3.5 text-xs transition-colors hover:bg-[var(--surface-2)]/30 sm:flex-row sm:items-center sm:justify-between sm:px-6"
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-3">
                     <span
@@ -325,28 +379,32 @@ export function AdminAccountsTab() {
                       {initial}
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                         <span className="break-words text-sm font-semibold text-[var(--ink)]">
                           {display}
                         </span>
-                        {acc.username && (
-                          <span className="break-all font-mono text-[var(--muted)]">
-                            @{acc.username}
-                          </span>
-                        )}
-                        <Badge tone={acc.role === "admin" ? "brand" : "neutral"}>
-                          {acc.role === "admin" ? t("管理员") : t("成员")}
-                        </Badge>
                         <Badge dot tone={acc.authorized ? "ok" : "bad"}>
                           {acc.authorized ? t("已授权") : t("已停用")}
                         </Badge>
-                        {acc.telegram_id && (
-                          <Badge tone="info">TG: {acc.telegram_id}</Badge>
+                        {acc.role === "admin" && (
+                          <Badge tone="brand">{t("管理员")}</Badge>
                         )}
                       </div>
+                      {metaParts.length > 0 && (
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11.5px] text-[var(--muted)] tabular-nums">
+                          {metaParts.map((part, idx) => (
+                            <React.Fragment key={`${part}-${idx}`}>
+                              {idx > 0 && <span aria-hidden="true">·</span>}
+                              <span className="break-all font-mono">
+                                {part}
+                              </span>
+                            </React.Fragment>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--line)] pt-2.5 sm:shrink-0 sm:border-t-0 sm:pt-0">
+                  <div className="flex items-center justify-end gap-1.5 sm:shrink-0">
                     <button
                       type="button"
                       onClick={() => openUserLimits(acc)}
@@ -354,56 +412,16 @@ export function AdminAccountsTab() {
                     >
                       {t("额度")}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => openUserTokens(acc)}
-                      className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium"
-                    >
-                      <Shield className="h-3 w-3" />
-                      API Token
-                    </button>
-                    {acc.username && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setModalError("");
-                          setResetTarget(acc);
-                          setResetPwd("");
-                        }}
-                        className="btn-secondary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium"
-                      >
-                        <KeyRound className="h-3 w-3" />
-                        {t("重置密码")}
-                      </button>
-                    )}
-                    {acc.id !== selfAccount?.id && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => toggleGrant(acc)}
-                          className="btn-ghost inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium"
-                        >
-                          {acc.authorized ? (
-                            <>
-                              <UserX className="h-3.5 w-3.5 text-[var(--bad)]" />
-                              {t("停用")}
-                            </>
-                          ) : (
-                            <>
-                              <UserCheck className="h-3.5 w-3.5 text-[var(--ok)]" />
-                              {t("授权")}
-                            </>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => toggleRole(acc)}
-                          className="btn-ghost whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--muted)]"
-                        >
-                          {acc.role === "admin" ? t("降为成员") : t("设为管理员")}
-                        </button>
-                      </>
-                    )}
+                    <DropdownMenu
+                      ariaLabel={t("更多操作")}
+                      minWidth={168}
+                      items={menuItems}
+                      trigger={
+                        <span className="btn-ghost inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--muted)] hover:text-[var(--ink)]">
+                          <MoreHorizontal className="h-4 w-4" />
+                        </span>
+                      }
+                    />
                   </div>
                 </div>
               );

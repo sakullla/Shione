@@ -437,7 +437,7 @@ export function ReportColorControls({
             </button>
 
             {thresholdsOpen && (
-              <div className="mt-2.5 space-y-2.5 rounded-xl border border-[var(--line)] bg-[var(--surface)]/75 p-3">
+              <div className="mt-2.5 space-y-2.5 rounded-lg bg-[var(--surface-2)]/40 p-3">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="space-y-1">
                     <label className="block text-xs font-medium text-[var(--ink-2)]">

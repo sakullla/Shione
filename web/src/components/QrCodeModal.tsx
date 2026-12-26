@@ -185,13 +185,13 @@ export function QrCodeModal({
 
         {/* Multi-node stepper when multiple links are provided */}
         {hasList && listCount > 1 && (
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/65 px-2.5 py-2">
+          <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--surface-2)]/60 px-2.5 py-2">
             <button
               type="button"
               disabled={index <= 0}
               onClick={() => setIndex((prev) => Math.max(0, prev - 1))}
               aria-label={t("上一个节点")}
-              className="btn-secondary inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md"
+              className="btn-ghost inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
             </button>
@@ -215,16 +215,16 @@ export function QrCodeModal({
                 setIndex((prev) => Math.min(listCount - 1, prev + 1))
               }
               aria-label={t("下一个节点")}
-              className="btn-secondary inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md"
+              className="btn-ghost inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md"
             >
               <ChevronRight className="h-3.5 w-3.5" />
             </button>
           </div>
         )}
 
-        {/* Single-node header badge */}
+        {/* Single-node header strip */}
         {(!hasList || listCount === 1) && activeLabel && (
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/55 px-3 py-2">
+          <div className="flex items-center justify-between gap-2 px-0.5">
             <span className="flex min-w-0 items-center gap-2 text-xs font-semibold text-[var(--ink)]">
               <QrCode className="h-3.5 w-3.5 shrink-0 text-[var(--brand-ink)]" />
               <span className="truncate">{activeLabel}</span>
@@ -238,7 +238,7 @@ export function QrCodeModal({
         {/* Crisp offline QR display or capacity warning */}
         {encoded?.ok ? (
           <div className="flex flex-col items-center">
-            <div className="rounded-2xl border border-[var(--line-strong)] bg-white p-4 shadow-[var(--shadow-sm)]">
+            <div className="rounded-xl border border-[var(--line-strong)] bg-white p-4 shadow-[var(--shadow-xs)]">
               <svg
                 xmlns="http://www.w3.org/2000/svg"
                 viewBox={`0 0 ${encoded.viewBoxSize} ${encoded.viewBoxSize}`}
@@ -286,7 +286,7 @@ export function QrCodeModal({
             </div>
           </AlertBanner>
         ) : (
-          <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[var(--line-strong)] bg-[var(--surface-2)]/40 px-4 py-8 text-center">
+          <div className="flex flex-col items-center justify-center rounded-lg bg-[var(--surface-2)]/45 px-4 py-8 text-center">
             <AlertTriangle className="mb-2 h-5 w-5 text-[var(--muted)]" />
             <div className="text-xs font-medium text-[var(--muted)]">
               {t("暂无可生成二维码的分享链接")}
@@ -296,7 +296,7 @@ export function QrCodeModal({
 
         {/* Read-only link preview */}
         {activeValue && (
-          <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/60 p-2.5">
+          <div className="rounded-lg bg-[var(--surface-2)]/55 p-3">
             <div className="mb-1 flex items-center justify-between text-[11px] text-[var(--muted)]">
               <span>{t("分享链接")}</span>
               <span className="tabular-nums">

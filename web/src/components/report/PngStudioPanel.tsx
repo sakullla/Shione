@@ -335,7 +335,7 @@ export function PngStudioPanel({
         </button>
 
         {advancedOpen && (
-          <div className="mt-3 space-y-3.5 rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/45 p-3">
+          <div className="mt-2.5 space-y-3.5 border-t border-[var(--line)] pt-3">
             <div className="grid grid-cols-2 gap-2.5">
               <label className="space-y-1 font-medium text-[var(--ink-2)]">
                 <span>{t("清晰度")}</span>
@@ -550,7 +550,7 @@ export function PngStudioPanel({
   );
 
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[340px_minmax(0,1fr)] lg:items-start">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[296px_minmax(0,1fr)] lg:items-start">
       {/* Preview canvas: first on mobile, right on desktop */}
       <Card
         className="order-1 lg:order-2"
@@ -684,7 +684,7 @@ export function PngStudioPanel({
         </div>
 
         {totalPngPages > 1 && onPngPageChange && (
-          <div className="mt-3.5 flex items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 px-3.5 py-2 text-xs">
+          <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--line)] pt-3 text-xs">
             <button
               type="button"
               disabled={pngPage <= 1}

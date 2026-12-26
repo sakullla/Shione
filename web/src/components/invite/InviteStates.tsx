@@ -428,13 +428,6 @@ export function InviteContextHero({
           )}
         </div>
       </div>
-
-      <div className="flex items-center gap-2 border-t border-[var(--line)] bg-[var(--surface-2)]/30 px-4 py-2 text-xs text-[var(--muted)] sm:px-5">
-        <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
-        <span>
-          {t("原始订阅仅用于本次解析，绝不发往群聊或泄露给无关成员。")}
-        </span>
-      </div>
     </Card>
   );
 }

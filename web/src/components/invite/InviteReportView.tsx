@@ -7,6 +7,8 @@ import {
   FileSpreadsheet,
   GitBranch,
   Image as ImageIcon,
+  Loader2,
+  MoreHorizontal,
   RefreshCw,
   Sparkles,
   Table as TableIcon,
@@ -79,6 +81,7 @@ import {
   AlertBanner,
   Badge,
   Card,
+  DropdownMenu,
   EmptyState,
   SegmentedControl,
   Skeleton,
@@ -146,8 +149,8 @@ export function InviteReportView({
   );
   const isTaskActive = Boolean(taskStatus && !isTaskTerminal && !taskError);
 
-  // View state
-  const [viewTab, setViewTab] = useState<InviteReportTab>("png");
+  // View state — default to interactive node results table so first paint never blocks on PNG gen
+  const [viewTab, setViewTab] = useState<InviteReportTab>("table");
   const userPickedViewRef = useRef(false);
   const autoDiagViewRef = useRef("");
   const [diagNodeId, setDiagNodeId] = useState<string>("");
@@ -168,11 +171,21 @@ export function InviteReportView({
   }, []);
 
   // Global report display speed unit (synced across table, KPI, SpeedChart, CSV & PNG Studio)
-  const [speedUnit, setSpeedUnit] = useState<SpeedUnit>(() =>
-    invite.report_prefs?.speed_unit
-      ? normalizeSpeedUnit(invite.report_prefs.speed_unit)
-      : DEFAULT_SPEED_UNIT
-  );
+  const [speedUnit, setSpeedUnit] = useState<SpeedUnit>(() => {
+    if (invite.report_prefs?.speed_unit) {
+      return normalizeSpeedUnit(invite.report_prefs.speed_unit);
+    }
+    try {
+      const stored =
+        typeof window !== "undefined" && window.localStorage
+          ? window.localStorage.getItem("shione-speed-unit")
+          : null;
+      if (stored === "MB/s" || stored === "Mbps") return stored;
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_SPEED_UNIT;
+  });
 
   // PNG Studio state
   const [pngTheme, setPngTheme] = useState<string>(
@@ -255,7 +268,7 @@ export function InviteReportView({
     userPickedViewRef.current = false;
     autoDiagViewRef.current = "";
     setDiagNodeId("");
-    setViewTab("png");
+    setViewTab("table");
     setSearch("");
     setRowFilter("all");
     setSortCol("original");
@@ -287,8 +300,8 @@ export function InviteReportView({
     const rp = invite.report_prefs;
     setPngTheme(rp?.theme || theme);
     setPngStyle(normalizeReportStyle(rp?.style));
-    setSpeedUnit(
-      rp?.speed_unit ? normalizeSpeedUnit(rp.speed_unit) : DEFAULT_SPEED_UNIT
+    setSpeedUnit((prev) =>
+      rp?.speed_unit ? normalizeSpeedUnit(rp.speed_unit) : prev
     );
     setPngSingleNodeView(
       rp?.single_node_view === "card" || rp?.single_node_view === "table"
@@ -342,6 +355,13 @@ export function InviteReportView({
 
   const handleSpeedUnitChange = (next: SpeedUnit) => {
     setSpeedUnit(next);
+    try {
+      if (typeof window !== "undefined" && window.localStorage) {
+        window.localStorage.setItem("shione-speed-unit", next);
+      }
+    } catch {
+      // ignore storage errors
+    }
     setPngOverrides((prev) =>
       prev.speedUnit ? prev : { ...prev, speedUnit: true }
     );
@@ -482,10 +502,10 @@ export function InviteReportView({
     }
   }, [isDiagnosticTask, cleanId]);
 
-  // Effective view mode (falls back to diagnostic/table while PNG is not yet available)
+  // Effective view mode (defaults to interactive table; PNG tab available when terminal)
   const effectiveView: InviteReportTab = useMemo(() => {
     if (viewTab === "diagnostic" && !isDiagnosticTask) {
-      return isTaskTerminal ? "png" : "table";
+      return "table";
     }
     if (viewTab === "png" && !isTaskTerminal) {
       return isDiagnosticTask ? "diagnostic" : "table";
@@ -744,6 +764,15 @@ export function InviteReportView({
   const drawerRow = drawerNodeId
     ? rows.find((r) => r.nodeId === drawerNodeId) || null
     : null;
+  const drawerNavList = useMemo(() => {
+    if (!drawerNodeId) return displayedRows;
+    return displayedRows.some((r) => r.nodeId === drawerNodeId)
+      ? displayedRows
+      : rows;
+  }, [drawerNodeId, displayedRows, rows]);
+  const drawerNodeIdx = drawerNodeId
+    ? drawerNavList.findIndex((r) => r.nodeId === drawerNodeId)
+    : -1;
   const reportTitle = invite.group_title || t("检测报告");
 
   const viewOptions: {
@@ -758,15 +787,6 @@ export function InviteReportView({
             value: "diagnostic" as const,
             label: t("诊断视图"),
             icon: <Activity className="h-3.5 w-3.5" />,
-          },
-        ]
-      : []),
-    ...(isTaskTerminal
-      ? [
-          {
-            value: "png" as const,
-            label: t("报告图片"),
-            icon: <ImageIcon className="h-3.5 w-3.5" />,
           },
         ]
       : []),
@@ -804,6 +824,15 @@ export function InviteReportView({
           },
         ]
       : []),
+    ...(isTaskTerminal
+      ? [
+          {
+            value: "png" as const,
+            label: t("PNG 导出"),
+            icon: <ImageIcon className="h-3.5 w-3.5" />,
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -813,7 +842,7 @@ export function InviteReportView({
         <LiveProgressBanner
           status={taskStatus}
           streamMode={streamMode}
-          subtitle={t("完成后自动展示报告图，群聊卡片同步更新。")}
+          subtitle={t("已完成的节点会陆续显示，群聊卡片同步更新。")}
           actions={
             mini ? (
               <button
@@ -828,9 +857,9 @@ export function InviteReportView({
         />
       )}
 
-      {/* Status & export strip when terminal */}
+      {/* Calm borderless status & quick actions row when terminal */}
       {isTaskTerminal && (
-        <div className="card-surface flex flex-wrap items-center justify-between gap-2.5 rounded-xl px-4 py-2.5 sm:px-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone={statusTone(taskStatus.state)} dot>
               {statusLabel(taskStatus.state)}
@@ -840,37 +869,57 @@ export function InviteReportView({
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {result && (
-              <>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const ok = await copyText(buildTextSummary(result, undefined, activeBackend));
-                    toast(
-                      ok ? t("已复制结果摘要。") : t("复制失败。"),
-                      ok ? "ok" : "error"
-                    );
-                  }}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
-                >
+            {effectiveView !== "png" && (
+              <button
+                type="button"
+                disabled={copyingPng || pendingPng}
+                onClick={() => void copyPngImage()}
+                className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+              >
+                {copyingPng ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
                   <Copy className="h-3.5 w-3.5" />
-                  {t("复制摘要")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    downloadTextFile(
-                      `shione-invite-${cleanId.slice(0, 8)}.csv`,
-                      buildCSV(result, speedUnit),
-                      "text/csv;charset=utf-8"
-                    );
-                  }}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
-                >
-                  <FileSpreadsheet className="h-3.5 w-3.5" />
-                  {t("导出 CSV")}
-                </button>
-              </>
+                )}
+                <span>{t("复制 PNG")}</span>
+              </button>
+            )}
+            {result && (
+              <DropdownMenu
+                ariaLabel={t("更多操作")}
+                align="right"
+                minWidth={168}
+                triggerClassName="btn-secondary inline-flex h-[30px] w-[30px] items-center justify-center rounded-lg text-[var(--ink-2)] hover:text-[var(--ink)]"
+                trigger={<MoreHorizontal className="h-4 w-4" />}
+                items={[
+                  {
+                    id: "invite-copy-summary",
+                    label: t("复制摘要"),
+                    icon: <Copy className="h-3.5 w-3.5" />,
+                    onSelect: async () => {
+                      const ok = await copyText(
+                        buildTextSummary(result, undefined, activeBackend)
+                      );
+                      toast(
+                        ok ? t("已复制结果摘要。") : t("复制失败。"),
+                        ok ? "ok" : "error"
+                      );
+                    },
+                  },
+                  {
+                    id: "invite-export-csv",
+                    label: t("导出 CSV"),
+                    icon: <FileSpreadsheet className="h-3.5 w-3.5" />,
+                    onSelect: () => {
+                      downloadTextFile(
+                        `shione-invite-${cleanId.slice(0, 8)}.csv`,
+                        buildCSV(result, speedUnit),
+                        "text/csv;charset=utf-8"
+                      );
+                    },
+                  },
+                ]}
+              />
             )}
             {mini && (
               <button
@@ -897,11 +946,15 @@ export function InviteReportView({
         </AlertBanner>
       )}
 
-      {/* Shared Luminous Bento KPI Strip */}
+      {/* Compact 1-Row KPI Summary Strip */}
       {effectiveView !== "diagnostic" && (
         <ReportKpiStrip
           routeOnly={result?.selected_items?.includes("diagnostics.route")}
-          scopeLabel={t("全部节点 · {0}", result?.backend_names?.[activeBackend] || activeBackend || t("测速后端"))}
+          scopeLabel={
+            hasMultiBackend
+              ? result?.backend_names?.[activeBackend] || activeBackend
+              : undefined
+          }
           onShowIssues={() => {
             setSearch("");
             setRowFilter("issues");
@@ -1221,6 +1274,7 @@ export function InviteReportView({
             onSpeedUnitChange={handleSpeedUnitChange}
             colorScales={colorScales}
             lang={lang}
+            isActive={isTaskActive}
             activeFacetLabel={activeFacet?.label}
             onClearFacet={
               activeFacet ? () => setActiveFacet(null) : undefined
@@ -1324,6 +1378,18 @@ export function InviteReportView({
         speedUnit={speedUnit}
         onSpeedUnitChange={handleSpeedUnitChange}
         colorScales={colorScales}
+        nodeIndex={drawerNodeIdx >= 0 ? drawerNodeIdx : undefined}
+        totalNodes={drawerNavList.length}
+        onPrevNode={
+          drawerNodeIdx > 0
+            ? () => setDrawerNodeId(drawerNavList[drawerNodeIdx - 1].nodeId)
+            : undefined
+        }
+        onNextNode={
+          drawerNodeIdx >= 0 && drawerNodeIdx < drawerNavList.length - 1
+            ? () => setDrawerNodeId(drawerNavList[drawerNodeIdx + 1].nodeId)
+            : undefined
+        }
       />
 
       {/* Shared Fullscreen PNG Lightbox */}

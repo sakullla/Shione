@@ -213,7 +213,18 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
   }, []);
 
   // Global report display speed unit (synced across table, KPI, SpeedChart, CSV & PNG Studio)
-  const [speedUnit, setSpeedUnit] = useState<SpeedUnit>(DEFAULT_SPEED_UNIT);
+  const [speedUnit, setSpeedUnit] = useState<SpeedUnit>(() => {
+    try {
+      const stored =
+        typeof window !== "undefined" && window.localStorage
+          ? window.localStorage.getItem("shione-speed-unit")
+          : null;
+      if (stored === "MB/s" || stored === "Mbps") return stored;
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_SPEED_UNIT;
+  });
 
   // PNG Studio state (display values hydrated from effective instance + user prefs)
   const [pngTheme, setPngTheme] = useState<string>(theme);
@@ -273,6 +284,13 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
 
   const handleSpeedUnitChange = useCallback((next: SpeedUnit) => {
     setSpeedUnit(next);
+    try {
+      if (typeof window !== "undefined" && window.localStorage) {
+        window.localStorage.setItem("shione-speed-unit", next);
+      }
+    } catch {
+      // ignore storage errors
+    }
     setPngOverrides((prev) =>
       prev.speedUnit ? prev : { ...prev, speedUnit: true }
     );
@@ -412,10 +430,8 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           : mergeReportPreferences(instDefaults, userRp);
         setPngTheme(rp.theme || themeRef.current);
         setPngStyle(normalizeReportStyle(rp.style));
-        setSpeedUnit(
-          rp.speed_unit
-            ? normalizeSpeedUnit(rp.speed_unit)
-            : DEFAULT_SPEED_UNIT
+        setSpeedUnit((prev) =>
+          rp.speed_unit ? normalizeSpeedUnit(rp.speed_unit) : prev
         );
         setPngSingleNodeView(
           rp.single_node_view === "card" || rp.single_node_view === "table"
@@ -780,6 +796,57 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
       }
     },
     [taskId, result, fetchSingleNodeQrLink, toast]
+  );
+
+  const handleCopySelectedLinks = useCallback(
+    async (nodeIds: string[]) => {
+      if (!taskId || nodeIds.length === 0) return;
+      try {
+        const res = await apiPost<ExportNodesResponse>(
+          `/v1/tasks/${encodeURIComponent(taskId)}/export-nodes`,
+          {
+            format: "share_links",
+            naming: "original",
+            node_ids: nodeIds,
+            preview_only: false,
+          }
+        );
+        const content = (res.links?.filter(Boolean).join("\n") || res.content || "").trim();
+        if (content) {
+          const ok = await copyText(content);
+          toast(
+            ok
+              ? t("已复制 {0} 个节点配置到剪贴板。", res.exported_count || nodeIds.length)
+              : t("复制失败"),
+            ok ? "ok" : "error"
+          );
+          return;
+        }
+        const yamlRes = await apiPost<ExportNodesResponse>(
+          `/v1/tasks/${encodeURIComponent(taskId)}/export-nodes`,
+          {
+            format: "mihomo_yaml",
+            naming: "original",
+            node_ids: nodeIds,
+            preview_only: false,
+          }
+        );
+        if (yamlRes.content) {
+          const ok = await copyText(yamlRes.content);
+          toast(
+            ok
+              ? t("已复制 {0} 个节点配置到剪贴板。", yamlRes.exported_count || nodeIds.length)
+              : t("复制失败"),
+            ok ? "ok" : "error"
+          );
+        } else {
+          toast(t("无法导出该节点配置。"), "warn");
+        }
+      } catch (e) {
+        toast(e instanceof Error ? e.message : t("导出节点链接失败"), "error");
+      }
+    },
+    [taskId, toast]
   );
 
   const handleToggleSelectNode = useCallback((nodeId: string) => {
@@ -1286,25 +1353,26 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
 
   // Build shared DropdownMenu items for secondary header actions
   const moreMenuItems: DropdownMenuItem[] = [
-    {
-      id: "copy-png",
-      label: t("复制 PNG"),
-      icon: copyingPng ? (
-        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-      ) : (
-        <Copy className="h-3.5 w-3.5" />
-      ),
-      disabled: copyingPng || pendingPng,
-      onSelect: () => {
-        void copyPngImage();
-      },
-    },
+    ...(canExportNodes
+      ? [
+          {
+            id: "export-nodes",
+            label: t("导出可用节点"),
+            icon: <PackageOpen className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              setExportInitialNodeIds(undefined);
+              setExportModalOpen(true);
+            },
+          },
+        ]
+      : []),
     ...(result
       ? [
           {
             id: "copy-summary",
             label: t("复制摘要"),
             icon: <Copy className="h-3.5 w-3.5" />,
+            dividerBefore: canExportNodes,
             onSelect: async () => {
               const ok = await copyText(buildTextSummary(result, reportNumber, activeBackend));
               toast(
@@ -1337,16 +1405,6 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
             onSelect: () => {
               void openComparePicker();
             },
-          },
-        ]
-      : []),
-    ...(canManageShares
-      ? [
-          {
-            id: "share-report",
-            label: t("分享只读链接"),
-            icon: <Share2 className="h-3.5 w-3.5" />,
-            onSelect: () => setShareModalOpen(true),
           },
         ]
       : []),
@@ -1479,54 +1537,55 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
             </button>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
-              {canExportNodes ? (
+              {viewMode !== "png" && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setExportInitialNodeIds(undefined);
-                    setExportModalOpen(true);
-                  }}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium"
+                  disabled={copyingPng || pendingPng}
+                  onClick={() => void copyPngImage()}
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium"
                 >
-                  <PackageOpen className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
-                  {t("导出可用节点")}
+                  {copyingPng ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  <span>{t("复制 PNG")}</span>
                 </button>
-              ) : canManageShares ? (
+              )}
+
+              {canManageShares && (
                 <button
                   type="button"
                   onClick={() => setShareModalOpen(true)}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium"
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium"
                 >
                   <Share2 className="h-3.5 w-3.5 text-[var(--brand)]" />
-                  {t("分享")}
+                  <span>{t("分享")}</span>
                 </button>
-              ) : null}
+              )}
 
               {viewMode !== "png" && (
                 <a
                   aria-disabled={pendingPng}
                   href={pendingPng ? undefined : pngUrl}
                   download={`shione-report-${reportNumber || taskId}.png`}
-                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
+                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  {t("下载 PNG")}
+                  <span>{t("下载 PNG")}</span>
                 </a>
               )}
 
-              <DropdownMenu
-                ariaLabel={t("更多操作")}
-                align="right"
-                minWidth={196}
-                items={moreMenuItems}
-                triggerClassName="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium"
-                trigger={
-                  <>
-                    <MoreHorizontal className="h-4 w-4" />
-                    <span>{t("更多操作")}</span>
-                  </>
-                }
-              />
+              {moreMenuItems.length > 0 && (
+                <DropdownMenu
+                  ariaLabel={t("更多操作")}
+                  align="right"
+                  minWidth={196}
+                  items={moreMenuItems}
+                  triggerClassName="btn-secondary inline-flex h-[34px] w-[34px] items-center justify-center rounded-lg text-[var(--ink-2)] hover:text-[var(--ink)]"
+                  trigger={<MoreHorizontal className="h-4 w-4" />}
+                />
+              )}
             </div>
           )
         }
@@ -1572,11 +1631,15 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
         </AlertBanner>
       )}
 
-      {/* Shared Luminous Bento KPI Strip (shown on non-diagnostic overview tabs) */}
+      {/* Compact 1-Row KPI Summary Strip (shown on non-diagnostic overview tabs) */}
       {viewMode !== "diagnostic" && (
         <ReportKpiStrip
           routeOnly={result?.selected_items?.includes("diagnostics.route")}
-          scopeLabel={t("全部节点 · {0}", result?.backend_names?.[activeBackend] || activeBackend || t("测速后端"))}
+          scopeLabel={
+            hasMultiBackend
+              ? result?.backend_names?.[activeBackend] || activeBackend
+              : undefined
+          }
           onShowIssues={() => {
             setSearch("");
             setRowFilter("issues");
@@ -1780,6 +1843,7 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           onSpeedUnitChange={handleSpeedUnitChange}
           colorScales={colorScales}
           lang={lang}
+          isActive={isActive}
           activeFacetLabel={activeFacet?.label}
           onClearFacet={activeFacet ? () => setActiveFacet(null) : undefined}
           selectable
@@ -1787,6 +1851,9 @@ export function TaskDetailPage({ taskKey }: { taskKey: string }) {
           onToggleSelectNode={handleToggleSelectNode}
           onToggleSelectAll={handleToggleSelectAll}
           onClearSelection={() => setSelectedNodeIds(new Set())}
+          onCopySelectedLinks={
+            canExportNodes ? handleCopySelectedLinks : undefined
+          }
           onExportSelected={
             canExportNodes
               ? (ids) => {

@@ -205,7 +205,7 @@ export function AccountUsageTab({
           </AlertBanner>
         )}
 
-        {/* Monthly Quota Visual KPI Cards */}
+        {/* Monthly Quota Visual KPI Cards (period shown once in header above) */}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           {summaryItems.map((item, i) => {
             const m = computeQuotaMeter(item.usedNum, item.limitNum);
@@ -213,37 +213,38 @@ export function AccountUsageTab({
               <Card key={i}>
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--surface-2)]">
-                      {item.icon}
-                    </span>
+                    {item.icon}
                     <span className="text-xs font-semibold text-[var(--ink-2)]">
                       {item.label}
                     </span>
                   </div>
-                  <span className="rounded-md bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[11px] text-[var(--muted)] tabular-nums">
-                    {usage.period}
-                  </span>
-                </div>
-
-                <div className="mt-4 flex items-baseline justify-between gap-2 tabular-nums">
-                  <div className="flex min-w-0 items-baseline gap-1.5">
-                    <span className="truncate text-2xl font-semibold tracking-tight text-[var(--ink)]">
-                      {item.used}
-                    </span>
-                    <span className="shrink-0 text-xs text-[var(--muted)]">
-                      / {item.limit}
-                    </span>
-                  </div>
                   {m.unlimited ? (
-                    <Badge tone="neutral">{t("不限")}</Badge>
+                    <span className="text-xs text-[var(--muted)]">{t("不限")}</span>
                   ) : (
-                    <Badge dot tone={m.tone}>
+                    <span
+                      className={`text-xs font-semibold tabular-nums ${
+                        m.tone === "bad"
+                          ? "text-[var(--bad)]"
+                          : m.tone === "warn"
+                            ? "text-[var(--warn)]"
+                            : "text-[var(--muted)]"
+                      }`}
+                    >
                       {m.pct}%
-                    </Badge>
+                    </span>
                   )}
                 </div>
 
-                <div className="mt-3.5 h-1.5 overflow-hidden rounded-full bg-[var(--surface-2)]">
+                <div className="mt-3 flex min-w-0 items-baseline gap-1.5 tabular-nums">
+                  <span className="truncate text-2xl font-semibold tracking-tight text-[var(--ink)]">
+                    {item.used}
+                  </span>
+                  <span className="shrink-0 text-xs text-[var(--muted)]">
+                    / {item.limit}
+                  </span>
+                </div>
+
+                <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-[var(--surface-2)]">
                   {m.unlimited ? (
                     <div className="h-full w-full bg-[var(--surface-3)]/50" />
                   ) : (
@@ -276,9 +277,10 @@ export function AccountUsageTab({
           })}
         </div>
 
-        {/* Per-Backend Usage Breakdown */}
+        {/* Per-Backend Usage Breakdown (Flat Hairline Rows inside Card) */}
         {(usage.backends || []).length > 0 && (
           <Card
+            noPadding
             title={
               <span className="inline-flex items-center gap-2">
                 <Server className="h-4 w-4 text-[var(--brand)]" />
@@ -287,12 +289,9 @@ export function AccountUsageTab({
             }
             subtitle={t("按测速后端分别统计本月任务数与上下行流量消耗。")}
           >
-            <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+            <div className="divide-y divide-[var(--line)]">
               {usage.backends!.map((b) => (
-                <div
-                  key={b.id}
-                  className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/40 p-4"
-                >
+                <div key={b.id} className="px-4 py-4 sm:px-5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="min-w-0 break-words text-sm font-semibold text-[var(--ink)]">
                       {b.name}
@@ -312,7 +311,7 @@ export function AccountUsageTab({
                     )}
                   </div>
 
-                  <div className="mt-3.5 space-y-3">
+                  <div className="mt-3 grid grid-cols-1 gap-3.5 sm:grid-cols-3">
                     <QuotaProgressRow
                       label={t("任务")}
                       used={b.scope_used.tasks}

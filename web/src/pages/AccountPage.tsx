@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { BarChart3, Bookmark, User, Users } from "lucide-react";
+import { BarChart3, Bookmark, User } from "lucide-react";
 import { t } from "@/i18n";
 import { useApp } from "@/context/AppContext";
 import { useToast } from "@/context/ToastContext";
 import { api } from "@/lib/api";
 import { navigateTo } from "@/lib/router";
-import { Badge, PageHeader, SegmentedControl, Skeleton } from "@/components/ui";
+import { PageHeader, SegmentedControl, Skeleton } from "@/components/ui";
 import { AccountProfileTab } from "@/components/account/AccountProfileTab";
 import { AccountUsageTab } from "@/components/account/AccountUsageTab";
 import { AccountDefaultsEditor } from "@/components/account/AccountDefaultsEditor";
@@ -18,11 +18,8 @@ export function AccountPage({
 }: {
   initialTab?: AccountTab;
 }) {
-  const { groups, activeGroup, canManageGroup } = useApp();
+  const { activeGroup, canManageGroup } = useApp();
   const { toast } = useToast();
-  const activeGroupName = activeGroup
-    ? groups.find((g) => g.id === activeGroup)?.name || activeGroup
-    : "";
 
   const [tab, setTab] = useState<AccountTab>(initialTab);
   useEffect(() => {
@@ -102,27 +99,7 @@ export function AccountPage({
 
   return (
     <div className="space-y-5 sm:space-y-6">
-      <PageHeader
-        title={t("账号")}
-        subtitle={t(
-          "管理个人资料、Telegram 绑定、资源用量、默认配置与常用预设。"
-        )}
-        actions={
-          <Badge tone={activeGroup ? "brand" : "neutral"}>
-            {activeGroup ? (
-              <>
-                <Users className="h-3 w-3" />
-                {activeGroupName}
-              </>
-            ) : (
-              <>
-                <User className="h-3 w-3" />
-                {t("个人空间")}
-              </>
-            )}
-          </Badge>
-        }
-      />
+      <PageHeader title={t("账号")} />
 
       <div className="max-w-full overflow-x-auto pb-0.5">
         <SegmentedControl<AccountTab>

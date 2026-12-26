@@ -100,16 +100,16 @@ export function PresetPacksModal({
               return (
                 <div
                   key={pack.id}
-                  className={`flex flex-col justify-between rounded-xl border p-4 transition-colors ${
+                  className={`flex flex-col justify-between rounded-lg p-4 transition-colors ${
                     isRecommended
-                      ? "border-[var(--brand-line)] bg-[var(--brand-soft)]/30 hover:border-[var(--brand)]"
-                      : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)]"
+                      ? "bg-[var(--brand-soft)]/35"
+                      : "bg-[var(--surface-2)]/40"
                   }`}
                 >
                   <div>
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
                           <span className="text-sm font-semibold text-[var(--ink)]">
                             {pack.name}
                           </span>
@@ -117,11 +117,21 @@ export function PresetPacksModal({
                             <Badge tone="brand">{t("默认推荐")}</Badge>
                           )}
                           {pack.region && !isRecommended && (
-                            <Badge tone="neutral">{pack.region}</Badge>
+                            <span className="text-[11px] text-[var(--muted)]">
+                              · {pack.region}
+                            </span>
                           )}
                         </div>
                       </div>
-                      <Badge tone={allImported ? "ok" : importedCount > 0 ? "brand" : "neutral"}>
+                      <span
+                        className={`inline-flex shrink-0 items-center gap-1 text-[11px] font-medium tabular-nums ${
+                          allImported
+                            ? "text-[var(--ok)]"
+                            : importedCount > 0
+                              ? "text-[var(--brand-ink)]"
+                              : "text-[var(--muted)]"
+                        }`}
+                      >
                         {allImported ? (
                           <>
                             <Check className="h-3 w-3" />
@@ -132,7 +142,7 @@ export function PresetPacksModal({
                         ) : (
                           total
                         )}
-                      </Badge>
+                      </span>
                     </div>
 
                     {pack.description && (
@@ -141,7 +151,7 @@ export function PresetPacksModal({
                       </p>
                     )}
 
-                    {/* Expandable Probe List Preview */}
+                    {/* Expandable Probe List Preview (hairline-divided, no nested box) */}
                     <div className="mt-2.5">
                       <button
                         type="button"
@@ -163,7 +173,7 @@ export function PresetPacksModal({
                       </button>
 
                       {isExpanded && (
-                        <ul className="mt-2 max-h-36 space-y-1 overflow-y-auto rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/50 p-2 text-[11px]">
+                        <ul className="mt-2 max-h-36 space-y-1 overflow-y-auto border-t border-[var(--line)] pt-2 text-[11px]">
                           {pack.probes.map((probe) => {
                             const exists = existingProbeIds.has(probe.id);
                             return (
@@ -180,7 +190,7 @@ export function PresetPacksModal({
                                   </span>
                                 </div>
                                 {exists && (
-                                  <span className="shrink-0 rounded bg-[var(--ok-soft)] px-1.5 py-px text-[10px] font-medium text-[var(--ok)]">
+                                  <span className="shrink-0 text-[10px] font-medium text-[var(--ok)]">
                                     {t("已存在")}
                                   </span>
                                 )}
@@ -198,7 +208,7 @@ export function PresetPacksModal({
                     onClick={() => onApplyPack(pack.id)}
                     className={`mt-3.5 inline-flex w-full items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium ${
                       allImported
-                        ? "border border-[var(--line)] bg-[var(--surface-2)]/50 text-[var(--muted)] cursor-default"
+                        ? "bg-[var(--surface)]/60 text-[var(--muted)] cursor-default"
                         : "btn-secondary"
                     }`}
                   >

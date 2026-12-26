@@ -229,13 +229,31 @@ export function AdminGroupsTab({
             {filteredGroups.map((g) => {
               const defItemsCount = g.policy?.default_items?.length || 0;
               const defBackendsCount = g.policy?.default_backends?.length || 0;
+              const metaItems: string[] = [
+                `${t("测速后端")} ${g.backends.length}`,
+                `${t("月任务")} ${g.limits.tasks < 0 ? t("不限") : g.limits.tasks}`,
+                `${t("下载")} ${formatBytes(g.limits.download_bytes)}`,
+                `${t("上传")} ${formatBytes(g.limits.upload_bytes)}`,
+              ];
+              if (g.max_concurrency && g.max_concurrency > 0) {
+                metaItems.push(t("并发 {0}", g.max_concurrency));
+              }
+              if (defItemsCount > 0) {
+                metaItems.push(t("群默认项 {0} 个", defItemsCount));
+              }
+              if (defBackendsCount > 0) {
+                metaItems.push(t("固定后端 {0} 个", defBackendsCount));
+              }
+              if (g.policy?.schedules_enabled === false) {
+                metaItems.push(t("巡检已停用"));
+              }
               return (
                 <div
                   key={g.id}
-                  className="flex flex-col gap-3 px-5 py-4 text-xs transition-colors hover:bg-[var(--surface-2)]/30 sm:flex-row sm:items-center sm:justify-between sm:px-6"
+                  className="flex flex-col gap-2.5 px-5 py-3.5 text-xs transition-colors hover:bg-[var(--surface-2)]/30 sm:flex-row sm:items-center sm:justify-between sm:px-6"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <span className="break-words text-sm font-semibold text-[var(--ink)]">
                         {g.name}
                       </span>
@@ -248,46 +266,17 @@ export function AdminGroupsTab({
                       {g.enabled && g.policy && !g.policy.enabled && (
                         <Badge tone="warn">{t("群内已暂停")}</Badge>
                       )}
-                      {g.policy?.schedules_enabled === false && (
-                        <Badge tone="neutral">{t("巡检已停用")}</Badge>
-                      )}
-                      {defItemsCount > 0 && (
-                        <Badge tone="brand">
-                          {t("群默认项 {0} 个", defItemsCount)}
-                        </Badge>
-                      )}
-                      {defBackendsCount > 0 && (
-                        <Badge tone="info">
-                          {t("固定后端 {0} 个", defBackendsCount)}
-                        </Badge>
-                      )}
                     </div>
-                    <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums text-[var(--muted)]">
-                      <span>
-                        {t("测速后端")}：{g.backends.length}
-                      </span>
-                      <span>·</span>
-                      <span>
-                        {t("月任务")}：
-                        {g.limits.tasks < 0 ? t("不限") : g.limits.tasks}
-                      </span>
-                      <span>·</span>
-                      <span>
-                        {t("下载")}：{formatBytes(g.limits.download_bytes)}
-                      </span>
-                      <span>·</span>
-                      <span>
-                        {t("上传")}：{formatBytes(g.limits.upload_bytes)}
-                      </span>
-                      {g.max_concurrency && g.max_concurrency > 0 ? (
-                        <>
-                          <span>·</span>
-                          <span>{t("并发 {0}", g.max_concurrency)}</span>
-                        </>
-                      ) : null}
+                    <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] tabular-nums text-[var(--muted)]">
+                      {metaItems.map((item, idx) => (
+                        <React.Fragment key={`${item}-${idx}`}>
+                          {idx > 0 && <span aria-hidden="true">·</span>}
+                          <span>{item}</span>
+                        </React.Fragment>
+                      ))}
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--line)] pt-2.5 sm:shrink-0 sm:border-t-0 sm:pt-0">
+                  <div className="flex flex-wrap items-center justify-end gap-1.5 sm:shrink-0">
                     <button
                       type="button"
                       onClick={() => openGroupSpaceManage(g.id)}
@@ -312,7 +301,7 @@ export function AdminGroupsTab({
                         });
                         setModalOpen(true);
                       }}
-                      className="btn-secondary whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium"
+                      className="btn-ghost whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--ink-2)] hover:text-[var(--ink)]"
                     >
                       {t("编辑分配")}
                     </button>

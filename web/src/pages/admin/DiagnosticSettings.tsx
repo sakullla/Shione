@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
-  AlertTriangle,
   CheckCircle2,
   Cpu,
   Gauge,
@@ -482,10 +481,10 @@ export function DiagnosticSettings({
       )}
 
       {settings && (
-        <form onSubmit={handleSave} className="space-y-5 text-xs leading-relaxed">
-          <fieldset className="min-w-0 space-y-5" disabled={saving}>
+        <form onSubmit={handleSave} className="text-xs leading-relaxed">
+          <fieldset className="min-w-0 divide-y divide-[var(--line)]" disabled={saving}>
             {/* Master Enable Switch */}
-            <div className="diag-canvas rounded-xl p-4">
+            <div className="pb-5">
               <Toggle
                 label={t("启用此后端的高级测试")}
                 checked={policy.enabled}
@@ -505,80 +504,76 @@ export function DiagnosticSettings({
               )}
             </div>
 
-            {/* Section 01: Backend Capability Health Check */}
-            <section className="diag-card space-y-3 rounded-xl p-4 sm:p-5">
+            {/* Backend Capability Health Check */}
+            <section className="space-y-3 py-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="step-pill">01</span>
-                  <h3 className="text-[13.5px] font-semibold text-[var(--ink)]">
-                    {t("后端能力体检")}
-                  </h3>
-                </div>
+                <h3 className="text-[13.5px] font-semibold text-[var(--ink)]">
+                  {t("后端能力体检")}
+                </h3>
                 <Badge tone={cap?.available ? "ok" : "bad"} dot>
                   {cap?.available ? t("支持高级诊断") : t("能力不可用")}
                 </Badge>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="diag-card-subtle rounded-xl p-3.5">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="space-y-1">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink)]">
-                      <Activity className="h-3.5 w-3.5 text-[var(--brand)]" />
+                    <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ink)]">
+                      <Activity className="h-3.5 w-3.5 text-[var(--muted)]" />
                       {t("应用测试")}
                     </span>
-                    <Badge tone={cap?.available ? "ok" : "bad"}>
+                    <span
+                      className={`text-[11.5px] font-medium ${
+                        cap?.available ? "text-[var(--ok)]" : "text-[var(--bad)]"
+                      }`}
+                    >
                       {cap?.available ? t("可用") : t("不可用")}
-                    </Badge>
+                    </span>
                   </div>
-                  <p className="mt-1.5 text-[11.5px] text-[var(--muted)]">
+                  <p className="text-[11.5px] text-[var(--muted)]">
                     {cap?.available
                       ? t("支持延迟稳定性、负载延迟与 HTTP 分段耗时观测。")
                       : diagnosticReason(cap?.reason || "worker_unsupported")}
                   </p>
                   {!cap?.available && (
-                    <p className="mt-1 text-[11px] text-[var(--warn)]">
+                    <p className="text-[11px] text-[var(--warn)]">
                       {t("请确认该后端在线且已升级至支持高级诊断的 Agent 版本。")}
                     </p>
                   )}
                 </div>
 
-                <div className="diag-card-subtle rounded-xl p-3.5">
+                <div className="space-y-1 border-t border-[var(--line)] pt-3 sm:border-l sm:border-t-0 sm:pl-4 sm:pt-0">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink)]">
-                      <Cpu className="h-3.5 w-3.5 text-[var(--brand)]" />
+                    <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ink)]">
+                      <Cpu className="h-3.5 w-3.5 text-[var(--muted)]" />
                       {t("MTR 路由探测")}
                     </span>
-                    <Badge tone={cap?.available && cap.mtr ? "ok" : "warn"}>
+                    <span
+                      className={`text-[11.5px] font-medium ${
+                        cap?.available && cap.mtr
+                          ? "text-[var(--ok)]"
+                          : "text-[var(--warn)]"
+                      }`}
+                    >
                       {cap?.available && cap.mtr ? t("可用") : t("不可用")}
-                    </Badge>
+                    </span>
                   </div>
                   {cap?.available && cap.mtr ? (
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {(cap.features ?? []).length > 0 ? (
-                        (cap.features ?? []).map((feat) => (
-                          <span
-                            key={feat}
-                            className="rounded-md border border-[var(--diag-border)] bg-[var(--diag-surface)] px-2 py-0.5 font-mono text-[10.5px] font-semibold uppercase text-[var(--ink-2)]"
-                          >
-                            {feat}
-                          </span>
-                        ))
-                      ) : (
-                        <span className="text-[11.5px] text-[var(--muted)]">
-                          {t("MTR 工具已就绪")}
-                        </span>
-                      )}
+                    <div className="text-[11.5px] font-mono text-[var(--muted)]">
+                      {(cap.features ?? []).length > 0
+                        ? (cap.features ?? []).map((f) => f.toUpperCase()).join(" · ")
+                        : t("MTR 工具已就绪")}
                     </div>
                   ) : (
                     <>
-                      <p className="mt-1.5 text-[11.5px] text-[var(--muted)]">
+                      <p className="text-[11.5px] text-[var(--muted)]">
                         {diagnosticReason(
                           cap?.available
                             ? cap.reason || "mtr_unavailable"
                             : cap?.reason || "worker_unsupported"
                         )}
                       </p>
-                      <p className="mt-1 text-[11px] text-[var(--warn)]">
+                      <p className="text-[11px] text-[var(--warn)]">
                         {t("请在执行端安装 mtr 并确认具备相应网络探测权限。")}
                       </p>
                     </>
@@ -589,33 +584,35 @@ export function DiagnosticSettings({
 
             {policy.enabled && (
               <>
-                {/* Section 02: Authorized Node Entry IPs */}
+                {/* Authorized Node Entry IPs */}
                 <section
                   ref={entriesSectionRef}
-                  className="diag-card space-y-3.5 rounded-xl p-4 sm:p-5"
+                  className="space-y-3.5 py-5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="step-pill">02</span>
-                      <h3 className="text-[13.5px] font-semibold text-[var(--ink)]">
-                        {t("授权节点入口管理")}
-                      </h3>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
-                      <Badge
-                        tone={
+                    <h3 className="text-[13.5px] font-semibold text-[var(--ink)]">
+                      {t("授权节点入口管理")}
+                    </h3>
+                    <div className="flex items-center gap-2 text-[11.5px] tabular-nums text-[var(--muted)]">
+                      <span className="font-mono">IPv{policy.family}</span>
+                      <span aria-hidden="true">·</span>
+                      <span
+                        className={
                           parsedEntries.overLimit
-                            ? "bad"
+                            ? "font-medium text-[var(--bad)]"
                             : parsedEntries.invalid.length > 0
-                              ? "warn"
+                              ? "font-medium text-[var(--warn)]"
                               : parsedEntries.valid.length > 0
-                                ? "ok"
-                                : "neutral"
+                                ? "font-medium text-[var(--ok)]"
+                                : ""
                         }
                       >
-                        {t("已填 {0} / {1}", parsedEntries.valid.length, MAX_DIAGNOSTIC_ENTRIES)}
-                      </Badge>
-                      <Badge tone="neutral">IPv{policy.family}</Badge>
+                        {t(
+                          "已填 {0} / {1}",
+                          parsedEntries.valid.length,
+                          MAX_DIAGNOSTIC_ENTRIES
+                        )}
+                      </span>
                     </div>
                   </div>
 
@@ -735,7 +732,7 @@ export function DiagnosticSettings({
 
                   {/* Committed Entry Chips */}
                   {entryTokens.length > 0 && (
-                    <div className="diag-card-subtle max-h-44 overflow-y-auto rounded-xl p-2.5">
+                    <div className="max-h-44 overflow-y-auto rounded-lg bg-[var(--surface-2)]/40 p-2.5">
                       <div className="flex flex-wrap gap-1.5">
                         {committedParsed.valid.map((ip) => (
                           <span key={ip} className="diag-chip">
@@ -777,21 +774,18 @@ export function DiagnosticSettings({
                   )}
                 </section>
 
-                {/* Section 03: Protocol & Resource Guardrails */}
+                {/* Protocol & Resource Guardrails */}
                 <section
                   ref={limitsSectionRef}
-                  className="diag-card space-y-4 rounded-xl p-4 sm:p-5"
+                  className="space-y-4 py-5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="step-pill">03</span>
-                      <h3 className="text-[13.5px] font-semibold text-[var(--ink)]">
-                        {t("探测协议与资源护栏")}
-                      </h3>
-                    </div>
-                    <Badge tone="brand" className="font-mono">
+                    <h3 className="text-[13.5px] font-semibold text-[var(--ink)]">
+                      {t("探测协议与资源护栏")}
+                    </h3>
+                    <span className="font-mono text-xs font-medium text-[var(--brand-ink)]">
                       {formatSpec(policy.family, policy.protocol, policy.port)}
-                    </Badge>
+                    </span>
                   </div>
 
                   {/* Family & Protocol Segmented Controls */}
@@ -929,59 +923,43 @@ export function DiagnosticSettings({
                     ))}
                   </div>
 
-                  {/* Live Probe Overhead Preview */}
-                  <div className="diag-card-subtle rounded-xl p-3.5 tabular-nums">
-                    <div className="flex flex-wrap items-center gap-2 text-[11.5px] font-semibold text-[var(--ink)]">
-                      <Gauge className="h-3.5 w-3.5 text-[var(--brand)]" />
-                      <span>{t("单节点单段探测开销预览")}</span>
-                    </div>
-                    <div className="mt-2 grid grid-cols-1 gap-2 text-[11.5px] text-[var(--ink-2)] sm:grid-cols-3">
-                      <div className="rounded-lg border border-[var(--line)] bg-[var(--diag-surface)] px-3 py-2">
-                        <div className="text-[10.5px] text-[var(--muted)]">
-                          {t("单段最大逐跳探测")}
-                        </div>
-                        <div className="mt-0.5 font-mono text-xs font-bold text-[var(--ink)]">
-                          {policy.rounds || 0} × {policy.hops || 0} ={" "}
-                          {maxHopObsPerSegment}
-                        </div>
-                      </div>
-                      <div className="rounded-lg border border-[var(--line)] bg-[var(--diag-surface)] px-3 py-2">
-                        <div className="text-[10.5px] text-[var(--muted)]">
-                          {t("每段超时护栏")}
-                        </div>
-                        <div className="mt-0.5 font-mono text-xs font-bold text-[var(--ink)]">
-                          {policy.timeout_seconds || 0} s
-                        </div>
-                      </div>
-                      <div className="rounded-lg border border-[var(--line)] bg-[var(--diag-surface)] px-3 py-2">
-                        <div className="text-[10.5px] text-[var(--muted)]">
-                          {t("满载调度波次参考")}
-                        </div>
-                        <div className="mt-0.5 font-mono text-xs font-bold text-[var(--ink)]">
-                          {t(
-                            "≤ {0} 节点 / {1} 并发 ({2} 批)",
-                            policy.max_nodes || 0,
-                            policy.parallel || 1,
-                            worstCaseBatches
-                          )}
-                        </div>
-                      </div>
-                    </div>
+                  {/* Live Probe Overhead Summary — Inline Metrics */}
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-[var(--surface-2)]/40 px-3 py-2 text-[11.5px] text-[var(--muted)] tabular-nums">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ink-2)]">
+                      <Gauge className="h-3.5 w-3.5 text-[var(--muted)]" />
+                      {t("单段最大逐跳探测")}
+                      <strong className="font-mono text-[var(--ink)]">
+                        {policy.rounds || 0}×{policy.hops || 0}={maxHopObsPerSegment}
+                      </strong>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {t("每段超时护栏")}{" "}
+                      <strong className="font-mono text-[var(--ink)]">
+                        {policy.timeout_seconds || 0}s
+                      </strong>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono text-[var(--ink-2)]">
+                      {t(
+                        "≤ {0} 节点 / {1} 并发 ({2} 批)",
+                        policy.max_nodes || 0,
+                        policy.parallel || 1,
+                        worstCaseBatches
+                      )}
+                    </span>
                   </div>
                 </section>
 
-                {/* Section 04: Exit Probe Agent & Destination Binding */}
+                {/* Exit Probe Agent & Destination Binding */}
                 <section
                   ref={probeSectionRef}
-                  className="diag-card space-y-3.5 rounded-xl p-4 sm:p-5"
+                  className="space-y-3.5 pt-5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="step-pill">04</span>
-                      <h3 className="text-[13.5px] font-semibold text-[var(--ink)]">
-                        {t("出口探测后端与目标配置")}
-                      </h3>
-                    </div>
+                    <h3 className="text-[13.5px] font-semibold text-[var(--ink)]">
+                      {t("出口探测后端与目标配置")}
+                    </h3>
                     <Badge
                       tone={
                         !policy.probe
@@ -1132,7 +1110,7 @@ export function DiagnosticSettings({
                         <div role="status" className="space-y-2">
                           {selectedProbe ? (
                             probeSupportsPolicy ? (
-                              <div className="diag-card-subtle flex flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-2.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--ok-soft)]/50 px-3 py-2">
                                 <span className="text-[11.5px] text-[var(--ink-2)]">
                                   {t(
                                     "由「{0}」执行出口段 {1} 探测（支持：{2}）",
@@ -1145,10 +1123,10 @@ export function DiagnosticSettings({
                                     (selectedProbe.features ?? []).join(", ")
                                   )}
                                 </span>
-                                <Badge tone="ok">
-                                  <CheckCircle2 className="h-3 w-3" />
+                                <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--ok)]">
+                                  <CheckCircle2 className="h-3.5 w-3.5" />
                                   {t("与探测策略一致")}
-                                </Badge>
+                                </span>
                               </div>
                             ) : selectedProbe.state === "offline" ? (
                               <AlertBanner tone="warn">

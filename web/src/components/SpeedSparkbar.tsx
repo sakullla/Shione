@@ -32,12 +32,12 @@ function resolveSparkScales(
   return DEFAULT_LIGHT_COLOR_SCALES;
 }
 
-const STATUS_PILL_CLASSES: Record<Tone, string> = {
-  ok: "bg-[var(--ok-soft)] text-[var(--ok)] border-[var(--ok-line)]/80",
-  warn: "bg-[var(--warn-soft)] text-[var(--warn)] border-[var(--warn-line)]/80",
-  bad: "bg-[var(--bad-soft)] text-[var(--bad)] border-[var(--bad-line)]/80",
-  info: "bg-[var(--info-soft)] text-[var(--info)] border-[var(--info-line)]/80",
-  neutral: "bg-[var(--surface-2)] text-[var(--muted)] border-[var(--line)]",
+const STATUS_TEXT_CLASSES: Record<Tone, string> = {
+  ok: "text-[var(--ok)]",
+  warn: "text-[var(--warn)]",
+  bad: "text-[var(--bad)]",
+  info: "text-[var(--info)]",
+  neutral: "text-[var(--muted)]",
 };
 
 export interface SpeedSparkbarProps {
@@ -143,7 +143,7 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
     return (
       <span
         title={titleText}
-        className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium leading-tight ${STATUS_PILL_CLASSES[cell.tone]} ${className}`}
+        className={`inline-flex items-center text-[11px] font-medium leading-tight ${STATUS_TEXT_CLASSES[cell.tone]} ${className}`}
       >
         {cell.text}
       </span>
@@ -151,17 +151,17 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
   }
 
   const svgW = compact ? 240 : 124;
-  const svgH = compact ? 30 : 28;
-  const topPad = 3;
+  const svgH = compact ? 26 : 24;
+  const topPad = 2;
   const bottomY = svgH;
   const plotH = svgH - topPad;
 
-  // All-zero speed -> quiet baseline + subtle "0" marker.
+  // All-zero speed -> quiet borderless baseline + subtle "0" marker.
   if (data.kind === "zero") {
     return (
       <div
-        className={`relative inline-flex items-center justify-center rounded-lg border border-[var(--line)]/80 bg-[var(--surface-2)]/50 ${
-          compact ? "h-[30px] w-full" : "h-[28px] w-[124px]"
+        className={`relative inline-flex items-center justify-center ${
+          compact ? "h-[26px] w-full" : "h-[24px] w-[124px]"
         } ${className}`}
         title={`0 ${speedUnit}`}
       >
@@ -173,11 +173,12 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
         >
           <line
             x1={0}
-            y1={svgH - 1.5}
+            y1={svgH - 1}
             x2={svgW}
-            y2={svgH - 1.5}
+            y2={svgH - 1}
             stroke="var(--line-strong)"
-            strokeWidth={2}
+            strokeOpacity={0.65}
+            strokeWidth={1.5}
             vectorEffect="non-scaling-stroke"
           />
         </svg>
@@ -287,8 +288,8 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
 
   return (
     <div
-      className={`relative inline-flex select-none items-center rounded-lg border border-[var(--line)]/80 bg-[var(--surface-2)]/45 ${
-        compact ? "h-[30px] w-full" : "h-[28px] w-[124px]"
+      className={`relative inline-flex select-none items-center rounded ${
+        compact ? "h-[26px] w-full" : "h-[24px] w-[124px]"
       } ${interactive ? "cursor-crosshair focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]" : ""} ${className}`}
       tabIndex={interactive ? 0 : undefined}
       role={interactive ? "group" : undefined}
@@ -308,7 +309,7 @@ export const SpeedSparkbar = React.memo(function SpeedSparkbar({
       <svg
         viewBox={`0 0 ${svgW} ${svgH}`}
         preserveAspectRatio="none"
-        className="h-full w-full overflow-hidden rounded-[7px]"
+        className="h-full w-full overflow-hidden rounded-sm"
         aria-hidden="true"
       >
         <defs>

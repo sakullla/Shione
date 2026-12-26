@@ -55,8 +55,8 @@ export function BackendSelectorBar({
   ) {
     const sole = backends[0];
     return (
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-5">
-        <span className="text-sm font-semibold tracking-tight text-[var(--ink)] sm:text-[15px]">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 sm:px-6">
+        <span className="text-sm font-semibold tracking-tight text-[var(--ink)]">
           {t("测速后端")}
         </span>
         <button
@@ -80,9 +80,9 @@ export function BackendSelectorBar({
   }
 
   return (
-    <div className="p-4 sm:p-5">
+    <div className="p-5 sm:p-6">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <span className="text-sm font-semibold tracking-tight text-[var(--ink)] sm:text-[15px]">
+        <span className="text-sm font-semibold tracking-tight text-[var(--ink)]">
           {t("测速后端")}
         </span>
 
@@ -105,7 +105,7 @@ export function BackendSelectorBar({
         <div
           role="status"
           data-testid="backend-selection-prompt"
-          className="mb-3 flex items-center gap-2 rounded-xl border border-[var(--warn-line)] bg-[var(--warn-soft)]/70 px-3 py-2 text-xs font-medium text-[var(--ink)]"
+          className="mb-3 flex items-center gap-2 rounded-lg bg-[var(--warn-soft)]/70 px-3 py-2 text-xs font-medium text-[var(--ink)]"
         >
           <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--warn)]" />
           <span>
@@ -130,7 +130,7 @@ export function BackendSelectorBar({
         selectedIds={selectedBackends}
         onToggle={onToggleBackend}
         onChangeSelected={maxBackends > 1 ? onChangeSelectedBackends : undefined}
-        compactThreshold={8}
+        compactThreshold={7}
         columns={2}
         maxHeightClass="max-h-72"
         highlightUnselected={needsSelection}

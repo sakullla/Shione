@@ -1,6 +1,8 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import {
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Gauge,
   Globe,
   Layers,
@@ -122,6 +124,8 @@ export function ReportInsightsPanel<
   onToggleFacet,
   onSelectNode,
 }: ReportInsightsPanelProps<M, N>) {
+  const [expanded, setExpanded] = useState(false);
+
   const insights = useMemo(() => {
     let bestLatencyRow: NormalizedReportRow<M, N> | null = null;
     let bestSpeedRow: NormalizedReportRow<M, N> | null = null;
@@ -336,21 +340,21 @@ export function ReportInsightsPanel<
         key="best-latency"
         type="button"
         onClick={() => onSelectNode?.(r.nodeId)}
-        className="group flex min-w-0 items-center justify-between gap-2.5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 px-3.5 py-2.5 text-left transition-all hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)]/45"
+        className="group flex min-w-0 items-center justify-between gap-2.5 py-2.5 text-left transition-colors hover:bg-[var(--surface-2)]/40 md:px-3.5 first:md:pl-0 last:md:pr-0"
       >
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--muted)]">
             <Timer className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
             <span>{t("最低延迟推荐")}</span>
           </div>
-          <div className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
+          <div className="mt-0.5 flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
             {reg?.flagCode && <FlagSprite code={reg.flagCode} size="xs" />}
             <span className="truncate">
               <FlagText text={r.name} size="xs" />
             </span>
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1">
           <LatencyBadge ms={r.minLatency} compact colorScales={colorScales} />
           <ChevronRight className="h-3.5 w-3.5 text-[var(--muted)] transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--brand-ink)]" />
         </div>
@@ -374,21 +378,21 @@ export function ReportInsightsPanel<
         key="best-speed"
         type="button"
         onClick={() => onSelectNode?.(r.nodeId)}
-        className="group flex min-w-0 items-center justify-between gap-2.5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 px-3.5 py-2.5 text-left transition-all hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)]/45"
+        className="group flex min-w-0 items-center justify-between gap-2.5 py-2.5 text-left transition-colors hover:bg-[var(--surface-2)]/40 md:px-3.5 first:md:pl-0 last:md:pr-0"
       >
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--muted)]">
             <Gauge className="h-3.5 w-3.5 shrink-0 text-[var(--brand)]" />
             <span>{speedLabel}</span>
           </div>
-          <div className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
+          <div className="mt-0.5 flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
             {reg?.flagCode && <FlagSprite code={reg.flagCode} size="xs" />}
             <span className="truncate">
               <FlagText text={r.name} size="xs" />
             </span>
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1">
           <SpeedHeatBadge
             mbps={insights.bestSpeedValue}
             speedUnit={speedUnit}
@@ -410,21 +414,21 @@ export function ReportInsightsPanel<
         key="best-unlock"
         type="button"
         onClick={() => onSelectNode?.(r.nodeId)}
-        className="group flex min-w-0 items-center justify-between gap-2.5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 px-3.5 py-2.5 text-left transition-all hover:border-[var(--brand-line)] hover:bg-[var(--brand-soft)]/45"
+        className="group flex min-w-0 items-center justify-between gap-2.5 py-2.5 text-left transition-colors hover:bg-[var(--surface-2)]/40 md:px-3.5 first:md:pl-0 last:md:pr-0"
       >
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--muted)]">
             <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--brand-2)]" />
             <span>{t("最多解锁推荐")}</span>
           </div>
-          <div className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
+          <div className="mt-0.5 flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
             {reg?.flagCode && <FlagSprite code={reg.flagCode} size="xs" />}
             <span className="truncate">
               <FlagText text={r.name} size="xs" />
             </span>
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1">
           <Badge tone="brand" className="tabular-nums">
             {r.serviceTotal > 0
               ? `${r.unlockCount}/${r.serviceTotal}`
@@ -444,209 +448,266 @@ export function ReportInsightsPanel<
   return (
     <section
       aria-label={t("报告洞察摘要")}
-      className="card-surface overflow-hidden rounded-xl"
+      className="rounded-lg border border-[var(--line)] bg-[var(--surface)]/75"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--surface-2)]/35 px-4 py-2">
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-2)]">
-          <Trophy className="h-3.5 w-3.5 text-[var(--brand)]" />
-          <span>{t("报告洞察")}</span>
-          <span className="hidden text-[11px] font-normal text-[var(--muted)] sm:inline">
-            · {t("点击推荐定位节点，点击分布项可联动筛选下表")}
+      {/* Sleek collapsed-by-default single-line summary & toggle ribbon */}
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3 py-1.5">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          <span className="inline-flex shrink-0 items-center gap-1.5 font-medium text-[var(--ink-2)]">
+            <Trophy className="h-3.5 w-3.5 text-[var(--brand)]" />
+            <span>{t("报告洞察")}</span>
           </span>
+
+          {!expanded && insights.bestLatencyRow && (
+            <button
+              type="button"
+              onClick={() => onSelectNode?.(insights.bestLatencyRow!.nodeId)}
+              title={t("最低延迟推荐")}
+              className="group inline-flex max-w-[220px] items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left transition-colors hover:bg-[var(--surface-2)]"
+            >
+              <Timer className="h-3 w-3 shrink-0 text-[var(--ok)]" />
+              <span className="truncate font-medium text-[var(--ink)]">
+                <FlagText text={insights.bestLatencyRow.name} size="xs" />
+              </span>
+              <LatencyBadge
+                ms={insights.bestLatencyRow.minLatency}
+                compact
+                colorScales={colorScales}
+              />
+            </button>
+          )}
+
+          {!expanded &&
+            insights.bestSpeedRow &&
+            insights.bestSpeedValue > 0 && (
+              <button
+                type="button"
+                onClick={() => onSelectNode?.(insights.bestSpeedRow!.nodeId)}
+                title={t("最高下载均速推荐")}
+                className="group hidden max-w-[230px] items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left transition-colors hover:bg-[var(--surface-2)] sm:inline-flex"
+              >
+                <Gauge className="h-3 w-3 shrink-0 text-[var(--brand)]" />
+                <span className="truncate font-medium text-[var(--ink)]">
+                  <FlagText text={insights.bestSpeedRow.name} size="xs" />
+                </span>
+                <SpeedHeatBadge
+                  mbps={insights.bestSpeedValue}
+                  speedUnit={speedUnit}
+                  compact
+                  colorScales={colorScales}
+                />
+              </button>
+            )}
+
+          {activeFacet && onToggleFacet && (
+            <button
+              type="button"
+              onClick={() => onToggleFacet(null)}
+              className="inline-flex items-center gap-1 rounded-md border border-[var(--brand-line)] bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--brand-ink)] transition-colors hover:bg-[var(--brand-soft)]/80"
+            >
+              <span>{t("已联动筛选：{0}", activeFacet.label)}</span>
+              <X className="h-3 w-3" />
+            </button>
+          )}
         </div>
-        {activeFacet && onToggleFacet && (
-          <button
-            type="button"
-            onClick={() => onToggleFacet(null)}
-            className="inline-flex items-center gap-1 rounded-md border border-[var(--brand-line)] bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--brand-ink)] transition-colors hover:bg-[var(--brand-soft)]/80"
-          >
-            <span>
-              {t("已联动筛选：{0}", activeFacet.label)}
-            </span>
-            <X className="h-3 w-3" />
-          </button>
-        )}
+
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((v) => !v)}
+          className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[var(--muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+        >
+          <span>{expanded ? t("收起") : t("展开")}</span>
+          {expanded ? (
+            <ChevronUp className="h-3.5 w-3.5" />
+          ) : (
+            <ChevronDown className="h-3.5 w-3.5" />
+          )}
+        </button>
       </div>
 
-      <div className="space-y-3 p-3.5 sm:p-4">
-        {/* Top Recommended Nodes */}
-        {recCards.length > 0 && (
-          <div
-            className={`grid grid-cols-1 gap-2.5 ${
-              recCards.length === 3
-                ? "md:grid-cols-3"
-                : recCards.length === 2
-                  ? "sm:grid-cols-2"
-                  : ""
-            }`}
-          >
-            {recCards}
-          </div>
-        )}
+      {/* Expanded flattened hairline-separated insights */}
+      {expanded && (
+        <div className="divide-y divide-[var(--line)] border-t border-[var(--line)] px-3.5">
+          {/* Top Recommended Nodes */}
+          {recCards.length > 0 && (
+            <div
+              className={`grid grid-cols-1 divide-y divide-[var(--line)] md:divide-x md:divide-y-0 ${
+                recCards.length === 3
+                  ? "md:grid-cols-3"
+                  : recCards.length === 2
+                    ? "md:grid-cols-2"
+                    : ""
+              }`}
+            >
+              {recCards}
+            </div>
+          )}
 
-        {/* Clickable Distribution Facets */}
-        {distCardsCount > 0 && (
-          <div
-            className={`grid grid-cols-1 gap-2.5 ${
-              distCardsCount === 3
-                ? "lg:grid-cols-3"
-                : distCardsCount === 2
-                  ? "md:grid-cols-2"
-                  : ""
-            }`}
-          >
-            {/* Exit Region Top Distribution */}
-            {insights.regions.length > 0 && (
-              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/25 p-3">
-                <div className="mb-2 flex items-center justify-between gap-2 text-[11px] font-semibold text-[var(--muted)]">
-                  <span className="inline-flex items-center gap-1.5">
-                    <Globe className="h-3.5 w-3.5 text-[var(--brand)]" />
-                    {t("出口地区分布")}
-                  </span>
-                  <span className="font-mono text-[10px] tabular-nums">
-                    Top {insights.regions.length}
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {insights.regions.map((reg) => {
-                    const facet: InsightFacetFilter = {
-                      kind: "region",
-                      key: reg.key,
-                      label: reg.label,
-                    };
-                    const active = isSameFacet(activeFacet, facet);
-                    return (
-                      <button
-                        key={reg.key}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => toggleFacet(facet)}
-                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-medium tabular-nums transition-colors ${
-                          active
-                            ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                            : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
-                        }`}
-                      >
-                        {reg.flagCode && (
-                          <FlagSprite code={reg.flagCode} size="xs" />
-                        )}
-                        <span className="max-w-[96px] truncate">{reg.label}</span>
-                        <span className="rounded bg-[var(--surface-2)] px-1 font-mono text-[10px] font-semibold text-[var(--muted)]">
-                          {reg.count}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Protocol Distribution */}
-            {insights.protocols.length > 1 && (
-              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/25 p-3">
-                <div className="mb-2 flex items-center justify-between gap-2 text-[11px] font-semibold text-[var(--muted)]">
-                  <span className="inline-flex items-center gap-1.5">
-                    <Layers className="h-3.5 w-3.5 text-[var(--brand-2)]" />
-                    {t("协议分布")}
-                  </span>
-                  <span className="font-mono text-[10px] tabular-nums">
-                    {insights.protocols.length}
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {insights.protocols.map((p) => {
-                    const facet: InsightFacetFilter = {
-                      kind: "protocol",
-                      key: p.key,
-                      label: p.label,
-                    };
-                    const active = isSameFacet(activeFacet, facet);
-                    return (
-                      <button
-                        key={p.key}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => toggleFacet(facet)}
-                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors ${
-                          active
-                            ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
-                            : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
-                        }`}
-                      >
-                        <span>{p.label}</span>
-                        <span className="rounded bg-[var(--surface-2)] px-1 text-[10px] text-[var(--muted)]">
-                          {p.count}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Latency Tier Distribution */}
-            {insights.latencyTotal > 0 && (
-              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/25 p-3">
-                <div className="mb-2 flex items-center justify-between gap-2 text-[11px] font-semibold text-[var(--muted)]">
-                  <span className="inline-flex items-center gap-1.5">
-                    <Zap className="h-3.5 w-3.5 text-[var(--ok)]" />
-                    {t("延迟分段分布")}
-                  </span>
-                  <span className="font-mono text-[10px] tabular-nums">
-                    {insights.latencyTotal}
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 lg:grid-cols-2 xl:grid-cols-4">
-                  {latencyItems.map((bucket) => {
-                    const facet: InsightFacetFilter = {
-                      kind: "latency",
-                      key: bucket.key,
-                      label: bucket.label,
-                    };
-                    const active = isSameFacet(activeFacet, facet);
-                    const pct =
-                      insights.latencyTotal > 0
-                        ? Math.round((bucket.count / insights.latencyTotal) * 100)
-                        : 0;
-                    return (
-                      <button
-                        key={bucket.key}
-                        type="button"
-                        disabled={bucket.count === 0}
-                        aria-pressed={active}
-                        onClick={() => toggleFacet(facet)}
-                        className={`flex flex-col rounded-lg border px-2 py-1.5 text-left tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
-                          active
-                            ? "border-[var(--brand)] bg-[var(--brand-soft)]"
-                            : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)]"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1 text-[10.5px]">
-                          <span className="font-medium text-[var(--muted)]">
-                            {bucket.label}
+          {/* Clickable Distribution Facets */}
+          {distCardsCount > 0 && (
+            <div
+              className={`grid grid-cols-1 divide-y divide-[var(--line)] lg:divide-x lg:divide-y-0 ${
+                distCardsCount === 3
+                  ? "lg:grid-cols-3"
+                  : distCardsCount === 2
+                    ? "lg:grid-cols-2"
+                    : ""
+              }`}
+            >
+              {/* Exit Region Top Distribution */}
+              {insights.regions.length > 0 && (
+                <div className="py-3 lg:px-3.5 first:lg:pl-0 last:lg:pr-0">
+                  <div className="mb-2 flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--muted)]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Globe className="h-3.5 w-3.5 text-[var(--brand)]" />
+                      {t("出口地区分布")}
+                    </span>
+                    <span className="font-mono text-[10px] tabular-nums">
+                      Top {insights.regions.length}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {insights.regions.map((reg) => {
+                      const facet: InsightFacetFilter = {
+                        kind: "region",
+                        key: reg.key,
+                        label: reg.label,
+                      };
+                      const active = isSameFacet(activeFacet, facet);
+                      return (
+                        <button
+                          key={reg.key}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => toggleFacet(facet)}
+                          className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium tabular-nums transition-colors ${
+                            active
+                              ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                              : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
+                          }`}
+                        >
+                          {reg.flagCode && (
+                            <FlagSprite code={reg.flagCode} size="xs" />
+                          )}
+                          <span className="max-w-[96px] truncate">{reg.label}</span>
+                          <span className="font-mono text-[10px] text-[var(--muted)]">
+                            {reg.count}
                           </span>
-                          <span className={`font-semibold ${bucket.toneClass}`}>
-                            {bucket.count}
-                          </span>
-                        </div>
-                        <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
-                          <div
-                            className="h-full rounded-full transition-[width] duration-300"
-                            style={{
-                              width: `${bucket.count > 0 ? Math.max(8, pct) : 0}%`,
-                              backgroundColor: bucket.barColor,
-                            }}
-                          />
-                        </div>
-                      </button>
-                    );
-                  })}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+              )}
+
+              {/* Protocol Distribution */}
+              {insights.protocols.length > 1 && (
+                <div className="py-3 lg:px-3.5 first:lg:pl-0 last:lg:pr-0">
+                  <div className="mb-2 flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--muted)]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Layers className="h-3.5 w-3.5 text-[var(--brand-2)]" />
+                      {t("协议分布")}
+                    </span>
+                    <span className="font-mono text-[10px] tabular-nums">
+                      {insights.protocols.length}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {insights.protocols.map((p) => {
+                      const facet: InsightFacetFilter = {
+                        kind: "protocol",
+                        key: p.key,
+                        label: p.label,
+                      };
+                      const active = isSameFacet(activeFacet, facet);
+                      return (
+                        <button
+                          key={p.key}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => toggleFacet(facet)}
+                          className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums transition-colors ${
+                            active
+                              ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-ink)]"
+                              : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
+                          }`}
+                        >
+                          <span>{p.label}</span>
+                          <span className="text-[10px] text-[var(--muted)]">
+                            {p.count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Latency Tier Distribution */}
+              {insights.latencyTotal > 0 && (
+                <div className="py-3 lg:px-3.5 first:lg:pl-0 last:lg:pr-0">
+                  <div className="mb-2 flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--muted)]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Zap className="h-3.5 w-3.5 text-[var(--ok)]" />
+                      {t("延迟分段分布")}
+                    </span>
+                    <span className="font-mono text-[10px] tabular-nums">
+                      {insights.latencyTotal}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 lg:grid-cols-2 xl:grid-cols-4">
+                    {latencyItems.map((bucket) => {
+                      const facet: InsightFacetFilter = {
+                        kind: "latency",
+                        key: bucket.key,
+                        label: bucket.label,
+                      };
+                      const active = isSameFacet(activeFacet, facet);
+                      const pct =
+                        insights.latencyTotal > 0
+                          ? Math.round((bucket.count / insights.latencyTotal) * 100)
+                          : 0;
+                      return (
+                        <button
+                          key={bucket.key}
+                          type="button"
+                          disabled={bucket.count === 0}
+                          aria-pressed={active}
+                          onClick={() => toggleFacet(facet)}
+                          className={`flex flex-col rounded-md border px-2 py-1 text-left tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                            active
+                              ? "border-[var(--brand)] bg-[var(--brand-soft)]"
+                              : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)]"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1 text-[10.5px]">
+                            <span className="font-medium text-[var(--muted)]">
+                              {bucket.label}
+                            </span>
+                            <span className={`font-semibold ${bucket.toneClass}`}>
+                              {bucket.count}
+                            </span>
+                          </div>
+                          <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
+                            <div
+                              className="h-full rounded-full transition-[width] duration-300"
+                              style={{
+                                width: `${bucket.count > 0 ? Math.max(8, pct) : 0}%`,
+                                backgroundColor: bucket.barColor,
+                              }}
+                            />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </section>
   );
 }

@@ -110,7 +110,7 @@ export function ReportThemePicker({
       role="radiogroup"
       aria-label={ariaLabel || t("报告主题")}
       className={`grid ${
-        compact ? "grid-cols-2 gap-2.5 sm:grid-cols-4" : "grid-cols-2 gap-2.5"
+        compact ? "grid-cols-2 gap-2 sm:grid-cols-4" : "grid-cols-2 gap-2.5"
       } ${className}`}
     >
       {REPORT_THEMES.map((item) => {
@@ -122,85 +122,81 @@ export function ReportThemePicker({
             role="radio"
             aria-checked={selected}
             onClick={() => onChange(item.id)}
-            className={`group relative flex flex-col overflow-hidden rounded-xl border p-2 text-left transition-colors ${
+            className={`group relative flex flex-col overflow-hidden rounded-lg p-1.5 text-left transition-all ${
               selected
-                ? "border-[var(--brand)] bg-[var(--brand-soft)] shadow-[var(--shadow-xs)] ring-1 ring-inset ring-[var(--brand-line)]"
-                : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--line-strong)] hover:bg-[var(--surface-2)]/60"
+                ? "bg-[var(--brand-soft)]/55 ring-2 ring-[var(--brand)] ring-offset-1 ring-offset-[var(--surface)]"
+                : "bg-[var(--surface-2)]/35 ring-1 ring-[var(--line)] hover:bg-[var(--surface-2)]/70 hover:ring-[var(--line-strong)]"
             }`}
           >
-              {/* Miniature precision report swatch */}
+            {/* Calm miniature report swatch */}
+            <div
+              className="relative w-full overflow-hidden rounded-md ring-1 ring-inset ring-black/8 dark:ring-white/10"
+              style={{
+                backgroundColor: item.canvas,
+                height: compact ? "34px" : "44px",
+              }}
+            >
               <div
-                className="relative w-full overflow-hidden rounded-lg border"
+                className="flex items-center justify-between gap-1 px-1.5 py-1"
                 style={{
-                  backgroundColor: item.canvas,
-                  borderColor: item.border,
-                  height: compact ? "38px" : "48px",
+                  backgroundColor: item.surface,
+                  borderBottom: `1px solid ${item.border}`,
                 }}
               >
-                <div
-                  className="flex items-center justify-between gap-1 border-b px-1.5 py-1"
-                  style={{
-                    backgroundColor: item.surface,
-                    borderColor: item.border,
-                  }}
-                >
-                  <div className="flex items-center gap-1">
-                    <span
-                      className="h-2.5 w-[2.5px] shrink-0 rounded-full"
-                      style={{
-                        background: `linear-gradient(180deg, ${item.ribbonFrom}, ${item.ribbonTo})`,
-                      }}
-                    />
-                    <span
-                      className="h-1.5 w-9 rounded-full opacity-90"
-                      style={{ backgroundColor: item.ink }}
-                    />
-                  </div>
+                <div className="flex items-center gap-1">
                   <span
-                    className="h-1.5 w-4 rounded-full"
-                    style={{ backgroundColor: item.ok }}
+                    className="h-2 w-[2px] shrink-0 rounded-full"
+                    style={{
+                      background: `linear-gradient(180deg, ${item.ribbonFrom}, ${item.ribbonTo})`,
+                    }}
+                  />
+                  <span
+                    className="h-1 w-8 rounded-full opacity-85"
+                    style={{ backgroundColor: item.ink }}
                   />
                 </div>
-                <div className="px-1.5 py-1">
-                  <div
-                    className="flex items-center justify-between gap-1 rounded-md border px-1.5 py-1"
-                    style={{
-                      backgroundColor: item.surface,
-                      borderColor: item.border,
-                      boxShadow:
-                        item.id === "dark" || item.id === "ocean"
-                          ? "inset 0 1px 0 rgba(255,255,255,0.08)"
-                          : undefined,
-                    }}
-                  >
-                    <span
-                      className="h-1 w-7 rounded-full opacity-55"
-                      style={{ backgroundColor: item.muted }}
-                    />
-                    <span className="flex items-center gap-0.5">
-                      <span
-                        className="h-1 w-3 rounded-full opacity-70"
-                        style={{ backgroundColor: item.ok }}
-                      />
-                      <span
-                        className="h-1 w-4 rounded-full"
-                        style={{ backgroundColor: item.accent }}
-                      />
-                    </span>
-                  </div>
-                </div>
-                {selected && (
-                  <span className="absolute right-1.5 top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--brand)] text-[var(--brand-on)] shadow-sm">
-                    <Check className="h-2.5 w-2.5 stroke-[3]" />
-                  </span>
-                )}
+                <span
+                  className="h-1 w-3.5 rounded-full opacity-85"
+                  style={{ backgroundColor: item.ok }}
+                />
               </div>
+              <div className="px-1.5 py-1">
+                <div
+                  className="flex items-center justify-between gap-1 rounded px-1.5 py-1"
+                  style={{
+                    backgroundColor: item.surface,
+                  }}
+                >
+                  <span
+                    className="h-1 w-7 rounded-full opacity-50"
+                    style={{ backgroundColor: item.muted }}
+                  />
+                  <span className="flex items-center gap-0.5">
+                    <span
+                      className="h-1 w-2.5 rounded-full opacity-75"
+                      style={{ backgroundColor: item.ok }}
+                    />
+                    <span
+                      className="h-1 w-3.5 rounded-full opacity-90"
+                      style={{ backgroundColor: item.accent }}
+                    />
+                  </span>
+                </div>
+              </div>
+              {selected && (
+                <span className="absolute right-1 top-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[var(--brand)] text-[var(--brand-on)]">
+                  <Check className="h-2.5 w-2.5 stroke-[3]" />
+                </span>
+              )}
+            </div>
 
-            <div className="mt-2 flex items-center justify-between gap-1 px-0.5">
+            <div className="mt-1.5 flex items-center justify-between gap-1 px-0.5">
               <div className="min-w-0">
                 <div
-                  className={`truncate text-xs font-semibold ${
-                    selected ? "text-[var(--brand-ink)]" : "text-[var(--ink)]"
+                  className={`truncate text-xs font-medium ${
+                    selected
+                      ? "font-semibold text-[var(--brand-ink)]"
+                      : "text-[var(--ink)]"
                   }`}
                 >
                   {t(item.label)}

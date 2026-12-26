@@ -102,14 +102,6 @@ const TONE_DOT: Record<Tone, string> = {
   neutral: "bg-[var(--muted)]",
 };
 
-const TONE_PILL: Record<Tone, string> = {
-  ok: "bg-[var(--ok-soft)] text-[var(--ok)] border-[var(--ok-line)]/80",
-  warn: "bg-[var(--warn-soft)] text-[var(--warn)] border-[var(--warn-line)]/80",
-  bad: "bg-[var(--bad-soft)] text-[var(--bad)] border-[var(--bad-line)]/80",
-  info: "bg-[var(--info-soft)] text-[var(--info)] border-[var(--info-line)]/80",
-  neutral: "bg-[var(--surface-2)] text-[var(--ink-2)] border-[var(--line)]",
-};
-
 export function LatencyBadge({
   ms,
   compact = false,
@@ -125,17 +117,10 @@ export function LatencyBadge({
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-md font-semibold leading-tight tabular-nums ${
-        compact ? "px-1.5 py-0.5 text-[11px]" : "px-2 py-0.5 text-xs"
+      className={`inline-flex items-center justify-end gap-1.5 font-semibold leading-tight tabular-nums ${
+        compact ? "text-[11.5px]" : "text-xs"
       }`}
-      style={{
-        backgroundColor: cell.bg,
-        color: cell.fg,
-        boxShadow:
-          scales.preset === "high_contrast"
-            ? "inset 0 0 0 1px var(--line-strong)"
-            : "inset 0 0 0 1px color-mix(in srgb, currentColor 18%, transparent)",
-      }}
+      style={{ color: cell.fg }}
     >
       <span
         aria-hidden="true"
@@ -144,7 +129,7 @@ export function LatencyBadge({
       />
       <span>
         {v}
-        <span className="ml-0.5 text-[10px] font-medium opacity-80">ms</span>
+        <span className="ml-0.5 text-[10px] font-normal opacity-75">ms</span>
       </span>
     </span>
   );
@@ -167,17 +152,10 @@ export function LossBadge({
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-md font-semibold leading-tight tabular-nums ${
-        compact ? "px-1.5 py-0.5 text-[11px]" : "px-2 py-0.5 text-xs"
+      className={`inline-flex items-center justify-end gap-1.5 font-semibold leading-tight tabular-nums ${
+        compact ? "text-[11.5px]" : "text-xs"
       }`}
-      style={{
-        backgroundColor: cell.bg,
-        color: cell.fg,
-        boxShadow:
-          scales.preset === "high_contrast"
-            ? "inset 0 0 0 1px var(--line-strong)"
-            : "inset 0 0 0 1px color-mix(in srgb, currentColor 18%, transparent)",
-      }}
+      style={{ color: cell.fg }}
     >
       <span
         aria-hidden="true"
@@ -194,46 +172,69 @@ export function SpeedHeatBadge({
   speedUnit = DEFAULT_SPEED_UNIT,
   isPeak = false,
   compact = false,
+  ratio,
   colorScales,
 }: {
   mbps: number;
   speedUnit?: SpeedUnit;
   isPeak?: boolean;
   compact?: boolean;
+  /** Optional 0..1 ratio against column peak to render an ultra-clean inline proportional bar. */
+  ratio?: number;
   colorScales?: ResolvedColorScales;
 }) {
   const scales = effectiveScales(colorScales);
   const cell = getSpeedCell(scales, mbps);
   const numStr = formatSpeedNumber(mbps, speedUnit);
+  const barPct =
+    typeof ratio === "number" && Number.isFinite(ratio)
+      ? Math.max(4, Math.min(100, Math.round(ratio * 100)))
+      : null;
+
   return (
     <span
       title={isPeak ? t("本列最高") : undefined}
-      className={`inline-flex items-center gap-1 rounded-md font-semibold leading-tight tabular-nums ${
-        compact ? "px-1.5 py-0.5 text-[11px]" : "px-2 py-0.5 text-xs"
+      className={`relative inline-flex flex-col items-end justify-center overflow-hidden rounded font-semibold leading-tight tabular-nums ${
+        compact ? "px-1.5 py-0.5 text-[11.5px]" : "px-1.5 py-0.5 text-xs"
       }`}
       style={{
-        backgroundColor: cell.bg,
+        backgroundColor:
+          scales.preset === "high_contrast"
+            ? cell.bg
+            : `color-mix(in srgb, ${cell.bar} 11%, transparent)`,
         color: cell.fg,
-        boxShadow: isPeak
-          ? `inset 0 0 0 1px color-mix(in srgb, ${cell.barTop} 50%, transparent)`
-          : scales.preset === "high_contrast"
-            ? "inset 0 0 0 1px var(--line-strong)"
-            : "inset 0 0 0 1px color-mix(in srgb, currentColor 18%, transparent)",
       }}
     >
-      {isPeak && (
-        <Crown
-          aria-hidden="true"
-          className="h-3 w-3 shrink-0 opacity-90"
-          style={{ color: cell.barTop }}
-        />
-      )}
-      <span>
-        {numStr}
-        <span className="ml-0.5 text-[10px] font-medium opacity-80">
-          {speedUnit}
+      <span className="inline-flex items-center gap-1">
+        {isPeak && (
+          <Crown
+            aria-hidden="true"
+            className="h-3 w-3 shrink-0 opacity-90"
+            style={{ color: cell.barTop }}
+          />
+        )}
+        <span>
+          {numStr}
+          <span className="ml-0.5 text-[10px] font-normal opacity-75">
+            {speedUnit}
+          </span>
         </span>
       </span>
+      {barPct !== null && (
+        <span
+          aria-hidden="true"
+          className="mt-0.5 block h-[2px] w-full min-w-[44px] overflow-hidden rounded-full bg-current/10"
+        >
+          <span
+            className="ml-auto block h-full rounded-full"
+            style={{
+              width: `${barPct}%`,
+              backgroundColor: cell.bar,
+              opacity: 0.78,
+            }}
+          />
+        </span>
+      )}
     </span>
   );
 }
@@ -259,92 +260,100 @@ export function ServiceMetricBadge({
       .join(" · ") ||
     undefined;
 
-  const region = measurement?.service_region;
-  const svcFlagCode =
-    measurement?.kind === "service" || measurement?.item_id?.startsWith("service.")
-      ? parseFlagCode(region)
-      : null;
-
-  const scales = effectiveScales(colorScales);
-  const chrome = scales.chrome;
+  const region = (measurement?.service_region || "").trim();
   const isService =
     measurement?.kind === "service" ||
     Boolean(measurement?.item_id?.startsWith("service."));
+  const svcFlagCode = isService ? parseFlagCode(region) : null;
+
+  const scales = effectiveScales(colorScales);
+  const chrome = scales.chrome;
+  const status = measurement?.status;
   const isDNSUnlock =
     isService &&
-    measurement?.status === "success" &&
+    status === "success" &&
     measurement?.unlock_relation === "cross_region";
-  const isServiceRestricted =
-    isService && measurement?.status === "restricted";
+  const isServiceRestricted = isService && status === "restricted";
 
-  const customPillStyle = isDNSUnlock
-    ? {
-        backgroundColor: chrome.dnsBg,
-        borderColor: chrome.dnsBorder,
-        color: chrome.dnsFg,
-      }
+  // Compact scannable glyph for service unlock statuses: ✓ / ○ / ✕ / —
+  const glyph = isService
+    ? status === "success"
+      ? "✓"
+      : status === "partial"
+        ? "○"
+        : status === "restricted" || status === "failed" || status === "timeout"
+          ? "✕"
+          : "—"
+    : null;
+
+  const customTextColor = isDNSUnlock
+    ? chrome.dnsFg
     : isServiceRestricted
-      ? {
-          backgroundColor: chrome.restrictedBg,
-          borderColor: chrome.restrictedBorder,
-          color: chrome.restrictedFg,
-        }
-      : undefined;
-  const customDotColor = isDNSUnlock
-    ? chrome.accent2
-    : isServiceRestricted
-      ? chrome.restricted
+      ? chrome.restrictedFg
       : undefined;
 
-  const valueText = label
-    ? measurement?.status === "success"
-      ? region || ""
-      : measurement?.status === "partial"
-        ? region
-          ? `${measurement.partial_label || t("部分")}·${region}`
-          : measurement.partial_label || t("部分")
-        : cell.text
-    : cell.text;
+  const toneClass = customTextColor ? "" : TONE_TEXT[cell.tone];
+
+  // Compact text alongside the glyph
+  let compactValue = "";
+  if (isService) {
+    if (status === "success") {
+      compactValue = region;
+    } else if (status === "partial") {
+      const pLabel = measurement?.partial_label || t("部分");
+      compactValue = region ? `${pLabel}·${region}` : pLabel;
+    } else if (status === "restricted" || status === "failed" || status === "timeout") {
+      compactValue = label ? "" : cell.text;
+    } else {
+      compactValue = label ? "" : cell.text === "—" ? "" : cell.text;
+    }
+  } else {
+    compactValue = cell.text;
+  }
 
   return (
     <span
       title={resolvedTitle}
-      className={`inline-flex max-w-full items-center gap-1.5 rounded-md border font-medium leading-tight tabular-nums ${
-        compact ? "px-1.5 py-0.5 text-[11px]" : "px-2 py-0.5 text-xs"
-      } ${customPillStyle ? "" : TONE_PILL[cell.tone]}`}
-      style={customPillStyle}
+      className={`inline-flex max-w-full items-center gap-1 rounded font-medium leading-tight tabular-nums ${
+        label
+          ? compact
+            ? "bg-[var(--surface-2)]/65 px-1.5 py-0.5 text-[11px]"
+            : "bg-[var(--surface-2)]/65 px-2 py-0.5 text-xs"
+          : compact
+            ? "text-[11.5px]"
+            : "text-xs"
+      } ${toneClass}`}
+      style={customTextColor ? { color: customTextColor } : undefined}
     >
-      <span
-        aria-hidden="true"
-        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-          customDotColor ? "" : TONE_DOT[cell.tone]
-        }`}
-        style={customDotColor ? { backgroundColor: customDotColor } : undefined}
-      />
-      {label && <span className="truncate font-semibold">{label}</span>}
+      {label && (
+        <span className="truncate font-medium text-[var(--ink-2)]">{label}</span>
+      )}
+      {glyph ? (
+        <span aria-hidden="true" className="shrink-0 font-semibold">
+          {glyph}
+        </span>
+      ) : (
+        <span
+          aria-hidden="true"
+          className={`h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT[cell.tone]}`}
+        />
+      )}
       {svcFlagCode && <FlagSprite code={svcFlagCode} size="xs" />}
-      {valueText && (
-        <span className={label ? "shrink-0 opacity-85" : "truncate"}>
-          <FlagText text={valueText} size="xs" />
+      {compactValue && (
+        <span className={label ? "shrink-0 font-semibold" : "truncate font-medium"}>
+          <FlagText text={compactValue} size="xs" />
         </span>
       )}
       {cell.badge && (
         <span
-          className={`rounded px-1 py-px font-mono text-[9.5px] font-semibold leading-none ${
+          className={`font-mono text-[9.5px] font-semibold leading-none opacity-85 ${
             isDNSUnlock
               ? ""
               : cell.badgeTone === "warn"
-                ? "bg-[var(--warn-soft)] text-[var(--warn)]"
-                : "bg-[var(--surface)]/85 text-[var(--muted)]"
+                ? "text-[var(--warn)]"
+                : "text-[var(--muted)]"
           }`}
-          style={
-            isDNSUnlock
-              ? {
-                  backgroundColor: `color-mix(in srgb, ${chrome.dnsBorder} 35%, ${chrome.dnsBg})`,
-                  color: chrome.dnsFg,
-                }
-              : undefined
-          }
+          style={isDNSUnlock ? { color: chrome.dnsFg } : undefined}
         >
           {cell.badge}
         </span>
@@ -391,11 +400,11 @@ export function BandwidthBar({
 
   return (
     <div
-      className={`inline-flex flex-col gap-1 tabular-nums ${
-        compact ? "min-w-[78px]" : "min-w-[96px]"
+      className={`inline-flex flex-col items-end gap-1 tabular-nums ${
+        compact ? "min-w-[72px]" : "min-w-[88px]"
       }`}
     >
-      <div className="flex items-center gap-1 leading-none">
+      <div className="flex items-center justify-end gap-1 leading-none">
         {isPeak && (
           <span
             aria-hidden="true"
@@ -404,26 +413,23 @@ export function BandwidthBar({
           />
         )}
         <span
-          className="rounded px-1.5 py-0.5 text-[12px] font-semibold"
-          style={{
-            backgroundColor: cell.bg,
-            color: cell.fg,
-          }}
+          className="text-[12px] font-semibold"
+          style={{ color: cell.fg }}
         >
           {label}
-          <span className="ml-0.5 text-[10px] font-medium opacity-80">
+          <span className="ml-0.5 text-[10px] font-normal opacity-75">
             {speedUnit}
           </span>
         </span>
         {showThreads && (threads ?? 0) > 1 && (
-          <span className="rounded-md border border-[var(--line)] bg-[var(--surface-2)] px-1.5 py-px font-mono text-[10px] font-semibold text-[var(--muted)]">
+          <span className="font-mono text-[10px] font-medium text-[var(--muted)]">
             {threads}T
           </span>
         )}
       </div>
-      <span className="h-1 w-full overflow-hidden rounded-full bg-[var(--surface-3)]/70">
+      <span className="h-[3px] w-full overflow-hidden rounded-full bg-[var(--surface-3)]/65">
         <span
-          className="block h-full rounded-full transition-[width] duration-300"
+          className="ml-auto block h-full rounded-full transition-[width] duration-300"
           style={fillStyle}
         />
       </span>
@@ -545,7 +551,7 @@ function NetworkAttributionCell({
         </span>
       )}
       {parsed.asn && (
-        <span className="shrink-0 rounded border border-[var(--line)] bg-[var(--surface-2)]/85 px-1.5 py-px font-mono text-[10.5px] font-medium text-[var(--ink-2)] tabular-nums">
+        <span className="shrink-0 font-mono text-[11px] font-normal text-[var(--muted)] tabular-nums">
           {parsed.asn}
         </span>
       )}
@@ -555,7 +561,7 @@ function NetworkAttributionCell({
         </span>
       )}
       {parsed.extraCount > 0 && (
-        <span className="shrink-0 rounded-md bg-[var(--brand-soft)] px-1.5 py-px font-mono text-[10px] font-semibold text-[var(--brand-ink)] tabular-nums">
+        <span className="shrink-0 rounded bg-[var(--brand-soft)] px-1 py-px font-mono text-[10px] font-semibold text-[var(--brand-ink)] tabular-nums">
           +{parsed.extraCount}
         </span>
       )}

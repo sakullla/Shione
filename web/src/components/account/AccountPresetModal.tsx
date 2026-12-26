@@ -379,7 +379,7 @@ export function AccountPresetModal({
         </div>
 
         {/* Preset Test Items */}
-        <div className="space-y-2.5">
+        <div className="space-y-3 border-t border-[var(--line)] pt-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-[var(--ink)]">
               {t("测试项目")} ({presetForm.items.length})
@@ -396,7 +396,7 @@ export function AccountPresetModal({
                         items: [...(qp.items || [])],
                       }))
                     }
-                    className="rounded-full border border-[var(--line)] bg-[var(--surface-2)]/70 px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-2)] transition-colors hover:border-[var(--brand-line)] hover:text-[var(--brand-ink)]"
+                    className="rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-2)] transition-colors hover:border-[var(--brand-line)] hover:text-[var(--brand-ink)]"
                   >
                     {qp.name}
                   </button>
@@ -406,15 +406,14 @@ export function AccountPresetModal({
           </div>
 
           {catalog ? (
-            <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/35 p-3.5">
-              <div className="mb-3">
-                <SearchInput
-                  size="sm"
-                  value={presetItemSearch}
-                  onChange={setPresetItemSearch}
-                  placeholder={t("搜索检测项名称或 ID…")}
-                />
-              </div>
+            <div className="space-y-3">
+              <SearchInput
+                size="sm"
+                value={presetItemSearch}
+                onChange={setPresetItemSearch}
+                placeholder={t("搜索检测项名称或 ID…")}
+                containerClassName="sm:max-w-xs"
+              />
               <div className="max-h-56 space-y-3 overflow-y-auto pr-1">
                 {groupedPresetItems.map(([cat, list]) => (
                   <div key={cat}>
@@ -458,7 +457,7 @@ export function AccountPresetModal({
 
         {/* Preset Required Backends */}
         {catalog && catalog.backends.length > 0 && (
-          <div className="space-y-2">
+          <div className="space-y-2 border-t border-[var(--line)] pt-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold text-[var(--ink)]">
                 {t("测速后端")} *
@@ -476,8 +475,8 @@ export function AccountPresetModal({
               </span>
             </div>
             {presetForm.backends.length === 0 && (
-              <div className="flex items-center gap-1.5 rounded-xl border border-[var(--warn-line)] bg-[var(--warn-soft)]/60 px-3 py-2 text-xs text-[var(--ink)]">
-                <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--warn)]" />
+              <div className="flex items-center gap-1.5 text-xs text-[var(--warn)]">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                 <span>{t("请先选择至少 1 个在线测速后端。")}</span>
               </div>
             )}
@@ -492,12 +491,13 @@ export function AccountPresetModal({
           </div>
         )}
 
-        {/* Collapsible Filter & Params */}
-        <div className="overflow-hidden rounded-xl border border-[var(--line)]">
+        {/* Collapsible Filter & Params (Hairline Divided) */}
+        <div className="border-t border-[var(--line)] pt-4">
           <button
             type="button"
+            aria-expanded={presetAdvOpen}
             onClick={() => setPresetAdvOpen((v) => !v)}
-            className="flex w-full items-center justify-between px-4 py-3 text-left text-xs font-semibold text-[var(--ink)] transition-colors hover:bg-[var(--surface-2)]/45"
+            className="flex w-full items-center justify-between py-1 text-left text-xs font-semibold text-[var(--ink)] transition-colors hover:text-[var(--brand-ink)]"
           >
             <span>{t("节点筛选与执行参数（可选）")}</span>
             {presetAdvOpen ? (
@@ -508,7 +508,7 @@ export function AccountPresetModal({
           </button>
 
           {presetAdvOpen && (
-            <div className="space-y-4 border-t border-[var(--line)] bg-[var(--surface-2)]/20 p-4">
+            <div className="mt-3 space-y-4">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="space-y-1 text-xs font-medium text-[var(--ink-2)]">
                   <span>{t("仅保留名称包含（逗号分隔）")}</span>
@@ -772,7 +772,7 @@ export function AccountPresetModal({
               </div>
 
               {presetForm.backends.length >= 2 && (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--line)] pt-3.5">
                   <div className="space-y-0.5">
                     <div className="text-xs font-semibold text-[var(--ink)]">
                       {t("多后端调度模式")}
@@ -804,12 +804,14 @@ export function AccountPresetModal({
           )}
         </div>
 
-        <Toggle
-          checked={presetForm.is_default}
-          onChange={(v) => setPresetForm((p) => ({ ...p, is_default: v }))}
-          label={t("标记为默认预设")}
-          description={t("空间未自定义默认测试项时作为默认回落使用。")}
-        />
+        <div className="border-t border-[var(--line)] pt-4">
+          <Toggle
+            checked={presetForm.is_default}
+            onChange={(v) => setPresetForm((p) => ({ ...p, is_default: v }))}
+            label={t("标记为默认预设")}
+            description={t("空间未自定义默认测试项时作为默认回落使用。")}
+          />
+        </div>
       </form>
     </Modal>
   );

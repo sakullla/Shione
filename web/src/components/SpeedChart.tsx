@@ -42,12 +42,11 @@ const VIEW_W = 420;
 const VIEW_H = 164;
 const PLOT = { x: 46, y: 14, width: 360, height: 116 };
 
-type ChartVisualMode = "combined" | "spline" | "bars";
-
 export interface SpeedChartProps {
   download?: Measurement | null;
   upload?: Measurement | null;
   speedUnit?: SpeedUnit;
+  /** @deprecated Drawer controls speed unit; kept for prop compatibility. */
   onSpeedUnitChange?: (unit: SpeedUnit) => void;
   colorScales?: ResolvedColorScales;
 }
@@ -56,7 +55,6 @@ export function SpeedChart({
   download,
   upload,
   speedUnit = DEFAULT_SPEED_UNIT,
-  onSpeedUnitChange,
   colorScales,
 }: SpeedChartProps) {
   const scales = resolveChartScales(colorScales);
@@ -65,7 +63,6 @@ export function SpeedChart({
   const ulSeries = useMemo(() => normalizeSpeedSeries(upload), [upload]);
 
   const [dirMode, setDirMode] = useState<"both" | "download" | "upload">("both");
-  const [visualMode, setVisualMode] = useState<ChartVisualMode>("combined");
   const [activeSec, setActiveSec] = useState<number | null>(null);
 
   if (!dlSeries && !ulSeries) return null;
@@ -147,9 +144,7 @@ export function SpeedChart({
     setActiveSec(nearest);
   };
 
-  const showBars = visualMode === "combined" || visualMode === "bars";
-  const showSpline = visualMode === "combined" || visualMode === "spline";
-  const barOpacity = visualMode === "combined" ? 0.52 : 0.92;
+  const barOpacity = 0.48;
   const bothActive = Boolean(visibleDl && visibleUl);
 
   const renderSeriesBars = (
@@ -235,14 +230,12 @@ export function SpeedChart({
   }
 
   return (
-    <div data-testid="speed-chart" className="card-surface rounded-xl p-3.5 sm:p-4">
-      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold tracking-tight text-[var(--ink)]">
-          <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-[var(--brand-soft)] text-[var(--brand)]">
-            <Gauge className="h-3.5 w-3.5" />
-          </span>
+    <div data-testid="speed-chart" className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
+          <Gauge className="h-3.5 w-3.5 text-[var(--brand)]" />
           <span>{t("逐秒速度时序图")}</span>
-          <span className="inline-flex items-center gap-2 text-[11px] font-medium text-[var(--muted)]">
+          <span className="inline-flex items-center gap-2 font-medium normal-case tracking-normal text-[var(--muted)]">
             {visibleDl && (
               <span className="inline-flex items-center gap-1">
                 <span className="h-1.5 w-1.5 rounded-full bg-[var(--brand)]" />
@@ -258,39 +251,25 @@ export function SpeedChart({
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          <SegmentedControl<ChartVisualMode>
+        {dlSeries && ulSeries && (
+          <SegmentedControl<"both" | "download" | "upload">
             size="sm"
-            ariaLabel={t("逐秒速度时序图")}
-            value={visualMode}
-            onChange={setVisualMode}
+            value={dirMode}
+            onChange={(next) => {
+              setDirMode(next);
+              setActiveSec(null);
+            }}
             options={[
-              { value: "combined", label: t("柱+曲线") },
-              { value: "spline", label: t("曲线") },
-              { value: "bars", label: t("热力柱") },
+              { value: "both", label: t("全部") },
+              { value: "download", label: t("下载") },
+              { value: "upload", label: t("上传") },
             ]}
           />
-
-          {dlSeries && ulSeries && (
-            <SegmentedControl<"both" | "download" | "upload">
-              size="sm"
-              value={dirMode}
-              onChange={(next) => {
-                setDirMode(next);
-                setActiveSec(null);
-              }}
-              options={[
-                { value: "both", label: t("全部") },
-                { value: "download", label: t("下载") },
-                { value: "upload", label: t("上传") },
-              ]}
-            />
-          )}
-        </div>
+        )}
       </div>
 
       {/* Interactive SVG chart */}
-      <div className="relative select-none rounded-lg border border-[var(--line)] bg-[var(--bg)]/65 px-2.5 pt-2.5 pb-2">
+      <div className="relative select-none rounded-lg bg-[var(--surface-2)]/40 px-2 pt-2.5 pb-2">
         <svg
           viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
           role="img"
@@ -378,13 +357,13 @@ export function SpeedChart({
           ))}
 
           {/* Per-second heatmap bars layer */}
-          {showBars && visibleDl &&
+          {visibleDl &&
             renderSeriesBars(
               visibleDl,
               bothActive ? "left" : "full",
               "dl"
             )}
-          {showBars && visibleUl &&
+          {visibleUl &&
             renderSeriesBars(
               visibleUl,
               bothActive ? "right" : "full",
@@ -394,9 +373,6 @@ export function SpeedChart({
           {/* Download spline & avg reference */}
           {visibleDl && dlGeom && (
             <>
-              {showSpline && visualMode === "spline" && (
-                <path d={dlGeom.splineAreaPath} fill={`url(#dl-grad-${uid})`} />
-              )}
               <line
                 x1={PLOT.x}
                 y1={yForMbps(visibleDl.avgMbps)}
@@ -407,16 +383,14 @@ export function SpeedChart({
                 strokeDasharray="4 3"
                 strokeWidth="1.2"
               />
-              {showSpline && (
-                <path
-                  d={dlGeom.splinePath}
-                  fill="none"
-                  stroke="var(--brand)"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              )}
+              <path
+                d={dlGeom.splinePath}
+                fill="none"
+                stroke="var(--brand)"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
               {dlGeom.coords.map((point, i, coords) =>
                 coords.length > 1 &&
                 (!i || point.sec - coords[i - 1].sec > 1.5) &&
@@ -440,9 +414,6 @@ export function SpeedChart({
           {/* Upload spline & avg reference */}
           {visibleUl && ulGeom && (
             <>
-              {showSpline && visualMode === "spline" && (
-                <path d={ulGeom.splineAreaPath} fill={`url(#ul-grad-${uid})`} />
-              )}
               <line
                 x1={PLOT.x}
                 y1={yForMbps(visibleUl.avgMbps)}
@@ -453,16 +424,14 @@ export function SpeedChart({
                 strokeDasharray="4 3"
                 strokeWidth="1.2"
               />
-              {showSpline && (
-                <path
-                  d={ulGeom.splinePath}
-                  fill="none"
-                  stroke="var(--ok)"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              )}
+              <path
+                d={ulGeom.splinePath}
+                fill="none"
+                stroke="var(--ok)"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
               {ulGeom.coords.map((point, i, coords) =>
                 coords.length > 1 &&
                 (!i || point.sec - coords[i - 1].sec > 1.5) &&
@@ -519,10 +488,10 @@ export function SpeedChart({
           )}
         </svg>
 
-        <div className="mt-1.5 flex min-h-[24px] flex-wrap items-center justify-between gap-2 px-1 text-[11px] tabular-nums">
+        <div className="mt-1.5 flex min-h-[22px] flex-wrap items-center justify-between gap-2 px-1 text-[11px] tabular-nums">
           {activeSec !== null ? (
-            <div className="inline-flex flex-wrap items-center gap-2.5 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2.5 py-0.5 shadow-[var(--shadow-xs)]">
-              <span className="font-semibold text-[var(--ink)]">
+            <div className="inline-flex flex-wrap items-center gap-2.5 text-[var(--ink)]">
+              <span className="font-semibold">
                 {t("第 {0} 秒", activeSec)}
               </span>
               {activeDl && (
@@ -543,32 +512,16 @@ export function SpeedChart({
               {t("悬停或点击图表查看逐秒实时速率（虚线为均值）")}
             </span>
           )}
-          {onSpeedUnitChange ? (
-            <button
-              type="button"
-              onClick={() =>
-                onSpeedUnitChange(speedUnit === "MB/s" ? "Mbps" : "MB/s")
-              }
-              title={t("点击切换速度单位")}
-              className="rounded-md border border-[var(--line)] bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--ink-2)] transition-colors hover:border-[var(--brand-line)] hover:text-[var(--brand-ink)]"
-            >
-              {speedUnit}
-            </button>
-          ) : (
-            <span className="font-mono text-[10px] text-[var(--muted)]">
-              {speedUnit}
-            </span>
-          )}
+          <span className="font-mono text-[10px] text-[var(--muted)]">
+            {speedUnit}
+          </span>
         </div>
       </div>
 
-      {/* Per-series summary telemetry (avg, peak, min, stddev, duration, transfer) */}
-      <div className="mt-3 space-y-2 text-[11px] tabular-nums">
+      {/* Per-series summary telemetry (flat hairline rows) */}
+      <div className="divide-y divide-[var(--line)]/70 text-[11px] tabular-nums">
         {statItems.map(({ key, label, color, series }) => (
-          <div
-            key={key}
-            className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/45 px-3 py-2.5"
-          >
+          <div key={key} className="py-2 first:pt-0 last:pb-0">
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink)]">
                 <span
@@ -576,11 +529,8 @@ export function SpeedChart({
                   style={{ backgroundColor: color }}
                 />
                 {label}
-                <span className="rounded-md bg-[var(--surface)] px-1.5 py-px font-mono text-[10px] font-medium text-[var(--muted)] ring-1 ring-[var(--line)]">
-                  {series.threads}T
-                </span>
-                <span className="rounded-md bg-[var(--surface)] px-1.5 py-px font-mono text-[10px] font-medium text-[var(--muted)] ring-1 ring-[var(--line)]">
-                  {series.durationSec}s
+                <span className="font-mono text-[10.5px] font-normal text-[var(--muted)]">
+                  {series.threads}T · {series.durationSec}s
                 </span>
               </span>
               {series.payloadBytes > 0 && (
@@ -589,7 +539,7 @@ export function SpeedChart({
                 </span>
               )}
             </div>
-            <div className="mt-2 grid grid-cols-3 gap-2 border-t border-[var(--line)]/70 pt-2">
+            <div className="mt-1.5 grid grid-cols-3 gap-2">
               <div className="min-w-0">
                 <div className="text-[10px] text-[var(--muted)]">{t("平均")}</div>
                 <div className="mt-0.5 truncate text-xs font-semibold text-[var(--ink)]">

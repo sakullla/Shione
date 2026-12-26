@@ -49,15 +49,19 @@ export function SpeedLimitsFields({
   return (
     <div className="space-y-3">
       {(title || subtitle || globalReference) && (
-        <div>
+        <div className="space-y-0.5">
           {title && (
-            <div className="text-xs font-semibold text-[var(--ink)]">{title}</div>
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+              {title}
+            </div>
           )}
           {subtitle && (
-            <p className="mt-0.5 text-[11px] text-[var(--muted)]">{subtitle}</p>
+            <p className="text-[11px] leading-relaxed text-[var(--muted)]">
+              {subtitle}
+            </p>
           )}
           {globalReference && (
-            <p className="mt-0.5 text-[11px] tabular-nums text-[var(--muted)]">
+            <p className="text-[11px] tabular-nums text-[var(--muted)]">
               {t(
                 "当前全局参考：下载 {0}s/{1}T（上限 {2}s/{3}T）· 上传 {4}s/{5}T（上限 {6}s/{7}T）",
                 globalReference.default_download_seconds || 15,
