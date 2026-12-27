@@ -158,6 +158,32 @@ func TestSparseSpeedTraceLeavesTimeGaps(t *testing.T) {
 	}
 }
 
+// The last window is stamped when the transfer stops, a few milliseconds past
+// the full second. It must render the same waveform as an exact final second.
+func TestLateFinalSpeedWindowKeepsWaveform(t *testing.T) {
+	face, err := loadedFont()
+	if err != nil {
+		t.Fatal(err)
+	}
+	render := func(last time.Duration) []byte {
+		m := model.MetricView{Status: model.StatusSuccess, HasValue: true, Value: 130}
+		for i := 1; i <= 15; i++ {
+			m.Samples = append(m.Samples, model.Sample{Offset: time.Duration(i) * time.Second, Value: float64(80 + i*37%100)})
+		}
+		m.Samples[14].Offset = last
+		img := image.NewRGBA(image.Rect(0, 0, 140, 48))
+		drawSpeedSeriesCell(sheetCanvas{img: img, face: face, pal: paletteForOptions(Options{})}, 0, 0, 140, 48, m, 400, Options{})
+		return img.Pix
+	}
+	exact := render(15 * time.Second)
+	if !slices.Equal(exact, render(15*time.Second+3*time.Millisecond)) {
+		t.Error("late final window changed the waveform")
+	}
+	if slices.Equal(exact, render(16*time.Second)) {
+		t.Error("a missing second must keep its gap")
+	}
+}
+
 func TestGroupedDiagnosticsPreserveAffectedNodesAndOmissions(t *testing.T) {
 	face, err := loadedFont()
 	if err != nil {

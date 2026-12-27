@@ -115,8 +115,14 @@ func validSamples(samples []model.Sample) int {
 	return n
 }
 
-// Native speed samples end at one-second intervals (the final partial
-// interval may be shorter). Older workers sometimes omit offsets entirely.
+// maxSampleGap is the longest distance between two adjacent one-second speed
+// samples that still counts as continuous. The final window is stamped when the
+// transfer actually stops, usually a little past the full second, while one
+// missing sample leaves a gap of at least two seconds.
+const maxSampleGap = 1500 * time.Millisecond
+
+// Native speed samples end at one-second intervals (the final interval may be
+// slightly shorter or longer). Older workers sometimes omit offsets entirely.
 func sparseTrace(samples []model.Sample) bool {
 	if len(samples) < 2 {
 		return true
@@ -127,7 +133,7 @@ func sparseTrace(samples []model.Sample) bool {
 		}
 		if i > 0 {
 			delta := s.Offset - samples[i-1].Offset
-			if delta > time.Second || delta < 0 {
+			if delta > maxSampleGap || delta < 0 {
 				return true
 			}
 		}
@@ -156,7 +162,7 @@ func drawSparseTrace(c sheetCanvas, samples []model.Sample, x, width int, yAt fu
 		px := float64(x+3) + f*float64(max(0, width-6))
 		py := yAt(s.Value)
 		col := c.pal.speedHeatCell(s.Value).barTop
-		if connected && s.Offset-samples[i-1].Offset <= time.Second && px > lastX {
+		if connected && s.Offset-samples[i-1].Offset <= maxSampleGap && px > lastX {
 			c.lineSegment(lastX, lastY, px, py, 1.6, col, 0.95)
 		}
 		c.circle(px, py, 2.4, col)
