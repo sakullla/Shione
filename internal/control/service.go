@@ -498,6 +498,21 @@ func (c *Controller) RegisterBackend(ctx context.Context, actorID string, in Bac
 		}
 		speed = *in.SpeedLimits
 	}
+	// Saving a local or agent backend without targets of its own means it uses
+	// the shared detection targets. Remote and koipy backends keep their own.
+	if len(in.Targets) == 0 {
+		kind := in.Kind
+		if kind == "" && loadErr == nil {
+			kind = existing.Kind
+		}
+		if kind == "" || kind == model.BackendLocal || kind == model.BackendAgent {
+			shared, _, err := c.LoadStoredTargets(ctx)
+			if err != nil {
+				return Backend{}, err
+			}
+			in.Targets = shared
+		}
+	}
 	if loadErr == nil && existing.Kind == model.BackendAgent {
 		if in.Kind != "" && in.Kind != model.BackendAgent {
 			return Backend{}, requestError(CodeInvalid, "the kind of an agent backend cannot be changed")

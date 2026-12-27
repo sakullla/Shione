@@ -231,20 +231,59 @@ func TestAgentEnrollRedeemsOnceWithDistinctRefusals(t *testing.T) {
 	if updated.Kind != model.BackendAgent || updated.State != model.BackendOffline || updated.Name != "renamed" || updated.MaxConcurrentNodes != 4 || updated.Version != "v9.9.9" {
 		t.Fatalf("updated agent = %+v", updated)
 	}
-	views, err := env.ctrl.AdminBackends(ctx, "root")
-	if err != nil {
-		t.Fatal(err)
+	targetURL := func(id string) string {
+		t.Helper()
+		b, err := env.ctrl.store.loadBackend(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(b.Targets) != 1 {
+			return ""
+		}
+		return b.Targets[0].URL
 	}
-	for _, v := range views {
-		if v.ID == backendID && (!v.TargetsMissing || v.Version != "v9.9.9") {
-			t.Fatalf("agent view without targets = %+v", v.BackendView)
+	saveShared := func(url string) {
+		t.Helper()
+		if _, err := env.ctrl.SaveTargets(ctx, "root", []TargetSpec{{Purpose: "latency", URL: url}}); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if _, err := env.ctrl.RegisterBackend(ctx, "root", BackendInput{ID: backendID, Targets: []engine.Target{{Purpose: "latency", URL: "http://127.0.0.1:9"}}}); err != nil {
+	// Saving without own targets uses the shared ones and keeps following them.
+	if got := targetURL(backendID); got != "http://127.0.0.1:9" {
+		t.Fatalf("agent saved without targets uses %q, want the shared target", got)
+	}
+	saveShared("http://127.0.0.1:10")
+	if got := targetURL(backendID); got != "http://127.0.0.1:10" {
+		t.Fatalf("agent did not follow the shared targets: %q", got)
+	}
+	// Own targets survive a shared change until they are cleared again.
+	if _, err := env.ctrl.RegisterBackend(ctx, "root", BackendInput{ID: backendID, Targets: []engine.Target{{Purpose: "latency", URL: "http://127.0.0.1:11"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := env.ctrl.store.loadBackend(backendID); backendView(b).TargetsMissing {
-		t.Fatal("targets_missing set after targets were saved")
+	saveShared("http://127.0.0.1:12")
+	if got := targetURL(backendID); got != "http://127.0.0.1:11" {
+		t.Fatalf("own agent targets were replaced: %q", got)
+	}
+	if _, err := env.ctrl.RegisterBackend(ctx, "root", BackendInput{ID: backendID}); err != nil {
+		t.Fatal(err)
+	}
+	if got := targetURL(backendID); got != "http://127.0.0.1:12" {
+		t.Fatalf("cleared agent targets = %q, want the shared target", got)
+	}
+	// Local backends inherit too; remote ones configure their own targets.
+	for _, tc := range []struct {
+		in   BackendInput
+		want string
+	}{
+		{BackendInput{ID: "inherit-local", Kind: model.BackendLocal}, "http://127.0.0.1:12"},
+		{BackendInput{ID: "inherit-remote", Kind: model.BackendRemote, Address: "http://127.0.0.1:1"}, ""},
+	} {
+		if _, err := env.ctrl.RegisterBackend(ctx, "root", tc.in); err != nil {
+			t.Fatal(err)
+		}
+		if got := targetURL(tc.in.ID); got != tc.want {
+			t.Fatalf("%s target = %q, want %q", tc.in.ID, got, tc.want)
+		}
 	}
 
 	// Deleting the backend deletes its credential in the same change.
