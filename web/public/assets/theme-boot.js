@@ -133,7 +133,19 @@
       return null;
     }
 
-    if (!across(muted)) muted = ink;
+    // Telegram's stock hint gray is often below 4.5:1. Darken it only as far as
+    // needed: falling back to ink makes placeholders look like typed text.
+    if (!across(muted)) {
+      var hint = muted || surface;
+      muted = ink;
+      for (var step = 1; step < 20; step++) {
+        var candidate = mixHex(ink, hint, step / 20);
+        if (across(candidate)) {
+          muted = candidate;
+          break;
+        }
+      }
+    }
     var ink2Candidate = mixHex(surface, ink, 0.18);
     var ink2 = across(ink2Candidate) ? ink2Candidate : ink;
 

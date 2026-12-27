@@ -128,7 +128,17 @@ it("drops unreadable Telegram overrides at startup and on a later host change", 
     navigator: { language: "zh" },
   });
   assert.equal(root.dataset.tgTheme, "1");
-  assert.equal(styles.get("--muted"), "#111");
+  // An unreadable hint is darkened until it passes, but stays apart from ink.
+  const luminance = (hex: string) => {
+    const [r, g, b] = [1, 3, 5].map((i) => {
+      const v = parseInt(hex.slice(i, i + 2), 16) / 255;
+      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const mutedLum = luminance(styles.get("--muted")!);
+  assert.ok((luminance(styles.get("--surface-3")!) + 0.05) / (mutedLum + 0.05) >= 4.5);
+  assert.ok((mutedLum + 0.05) / (luminance("#111111") + 0.05) >= 2);
   assert.equal(styles.get("--brand"), "#2563eb");
   assert.equal(styles.get("--brand-ink"), "#1d4ed8");
   assert.equal(styles.get("--brand-on"), "#ffffff");

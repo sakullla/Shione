@@ -732,6 +732,15 @@ export function InviteReportView({
     }
   }
 
+  // Hooks must stay above the early returns below: the first render has no
+  // taskStatus yet, so a later hook would change the hook count and crash.
+  const drawerNavList = useMemo(() => {
+    if (!drawerNodeId) return displayedRows;
+    return displayedRows.some((r) => r.nodeId === drawerNodeId)
+      ? displayedRows
+      : rows;
+  }, [drawerNodeId, displayedRows, rows]);
+
   if (taskError) {
     const desc = describeInviteError(taskError);
     return (
@@ -764,12 +773,6 @@ export function InviteReportView({
   const drawerRow = drawerNodeId
     ? rows.find((r) => r.nodeId === drawerNodeId) || null
     : null;
-  const drawerNavList = useMemo(() => {
-    if (!drawerNodeId) return displayedRows;
-    return displayedRows.some((r) => r.nodeId === drawerNodeId)
-      ? displayedRows
-      : rows;
-  }, [drawerNodeId, displayedRows, rows]);
   const drawerNodeIdx = drawerNodeId
     ? drawerNavList.findIndex((r) => r.nodeId === drawerNodeId)
     : -1;
